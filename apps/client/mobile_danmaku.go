@@ -38,8 +38,10 @@ func (o commentOptions) normalized() commentOptions {
 }
 
 type commentRule struct {
-	Keyword, Type string
-	Enabled       bool
+	Keyword string `json:"keyword"`
+	Type    string `json:"type"`
+	Enabled bool   `json:"enabled"`
+	ID      string `json:"id,omitempty"`
 }
 
 func filterComments(items []timedComment, rules []commentRule) []timedComment {
@@ -138,7 +140,7 @@ func renderComments(state *ui.Signal[platformVideoState], chrome androidPlayback
 		})
 	})
 }
-func (a *app) commentSettings(d *searchResult, style *ui.Signal[commentOptions], comments *ui.Signal[[]timedComment]) {
+func (a *app) commentSettings(d *searchResult, style *ui.Signal[commentOptions], track *commentTrack) {
 	open := ui.NewSignal(false)
 	ui.Button("弹幕设置").Style(touchStyle).OnClick(func() { open.Set(true) })
 	mobile.Sheet(open, mobile.SheetOptions{Label: "弹幕设置", Detents: []float32{.82}}, func() {
@@ -184,6 +186,7 @@ func (a *app) commentSettings(d *searchResult, style *ui.Signal[commentOptions],
 					ui.TextInput(block).Placeholder("本机屏蔽词").Style(equalCellStyle, s.MinHeight(44))
 					ui.Button("应用").OnClick(func() { o := style.Peek(); o.Block = strings.TrimSpace(block.Peek()); update(o) })
 				})
+				a.commentRuleEditor(track)
 				ui.Text("手动匹配弹幕").Style(titleStyle)
 				selected := ui.NewSignal(0)
 				draft, query := ui.NewSignal(d.Title), ui.NewSignal("")
@@ -237,7 +240,7 @@ func (a *app) commentSettings(d *searchResult, style *ui.Signal[commentOptions],
 												t.status.Set(humanError(err))
 												return
 											}
-											comments.Set(items)
+											track.load(items)
 											open.Set(false)
 										}
 									})

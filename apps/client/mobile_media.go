@@ -139,21 +139,21 @@ func commentsAt(items []timedComment, second int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (c *apiClient) comments(ctx context.Context, title string, index int) ([]timedComment, error) {
+func (c *apiClient) comments(ctx context.Context, title string, index int) (commentBatch, error) {
 	data, err := c.do(ctx, "POST", "/api/danmaku/match", map[string]string{"fileName": fmt.Sprintf("%s 第%d集", title, index+1)})
 	if err != nil {
-		return nil, err
+		return commentBatch{}, err
 	}
 	var matches struct{ Matches []struct{ EpisodeID int } }
 	if json.Unmarshal(data, &matches) != nil || len(matches.Matches) == 0 || matches.Matches[0].EpisodeID <= 0 {
-		return nil, errors.New("没有匹配的弹幕")
+		return commentBatch{}, errors.New("没有匹配的弹幕")
 	}
 	return c.episodeComments(ctx, matches.Matches[0].EpisodeID)
 }
-func (c *apiClient) episodeComments(ctx context.Context, id int) ([]timedComment, error) {
+func (c *apiClient) episodeComments(ctx context.Context, id int) (commentBatch, error) {
 	out, err := requestJSON[struct{ Comments []struct{ P, M string } }](ctx, c, "/api/danmaku/comment?episodeId="+strconv.Itoa(id))
 	if err != nil {
-		return nil, err
+		return commentBatch{}, err
 	}
 	var items []timedComment
 	for _, v := range out.Comments {
@@ -164,25 +164,23 @@ func (c *apiClient) episodeComments(ctx context.Context, id int) ([]timedComment
 		}
 	}
 	slices.SortStableFunc(items, func(a, b timedComment) int { return a.Second - b.Second })
-	if rules, err := requestJSON[struct{ Rules []commentRule }](ctx, c, "/api/danmaku-filter"); err == nil {
-		items = filterComments(items, rules.Rules)
-	}
 	if len(items) == 0 {
-		return nil, errors.New("当前分集暂无弹幕")
+		return commentBatch{}, errors.New("当前分集暂无弹幕")
 	}
-	return items, nil
+	config, _ := requestJSON[commentConfig](ctx, c, commentFilterPath)
+	return commentBatch{items, config.Rules}, nil
 }
 
-func (a *app) commentButton(d *searchResult, index int, comments *ui.Signal[[]timedComment]) {
+func (a *app) commentButton(d *searchResult, index int, track *commentTrack) {
 	t := a.task()
 	ui.Button(func() string {
-		if len(comments.Get()) > 0 {
+		if len(track.raw.Get()) > 0 {
 			return "关闭弹幕"
 		}
 		return "加载弹幕"
 	}).Style(touchStyle).Disabled(t.busy).OnClick(func() {
-		if len(comments.Peek()) > 0 {
-			comments.Set([]timedComment{})
+		if len(track.raw.Peek()) > 0 {
+			track.load(commentBatch{items: []timedComment{}})
 			return
 		}
 		t.busy.Set(true)
@@ -196,7 +194,7 @@ func (a *app) commentButton(d *searchResult, index int, comments *ui.Signal[[]ti
 					t.status.Set(humanError(err))
 					return
 				}
-				comments.Set(items)
+				track.load(items)
 			}
 		})
 	})

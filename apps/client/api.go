@@ -409,6 +409,12 @@ func (c *apiClient) open(ctx context.Context, method, path, accept string, in an
 		client.Timeout = 90 * time.Second
 		return client.Do(req)
 	}
+	if strings.HasPrefix(path, "/api/ai-comments?") {
+		// Generation sends whitespace heartbeats until the final JSON arrives.
+		client := *c.http
+		client.Timeout = aiCommentTimeout
+		return client.Do(req)
+	}
 	return c.http.Do(req)
 }
 
