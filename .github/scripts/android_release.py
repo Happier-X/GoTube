@@ -205,6 +205,10 @@ def release_notes(commit, version, code):
     return "\n".join(notes)
 
 
+def latest_tag():
+    return command("gh", "api", "repos/{owner}/{repo}/releases/latest", "--jq", ".tag_name")
+
+
 def publish(pending, commit, tag):
     if ref(pending) != commit:
         raise RuntimeError("Release ref missing or changed")
@@ -223,6 +227,8 @@ def publish(pending, commit, tag):
     if info and not info["isDraft"]:
         if (head, tagged) != (commit, commit):
             raise RuntimeError("Public release is missing its matching main and tag")
+        if latest_tag() != tag:
+            command("gh", "release", "edit", tag, "--latest=true")
         print(info["url"])
         return
     expected, assets = verify_assets(info or {"assets": []}, version, code, local=True)
@@ -242,7 +248,7 @@ def publish(pending, commit, tag):
             f"--force-with-lease={tag_ref}:", "origin", f"{commit}:{MAIN}", f"{commit}:{tag_ref}")
     elif ref(MAIN) != commit or ref(tag_ref) != commit:
         raise RuntimeError("Published refs changed before opening the draft")
-    command("gh", "release", "edit", tag, "--draft=false", "--prerelease=false", "--latest=false")
+    command("gh", "release", "edit", tag, "--draft=false", "--prerelease=false", "--latest=true")
     print(release(tag)["url"])
 
 
@@ -282,6 +288,9 @@ def verify(pending, commit, tag):
         raise RuntimeError("Cloudflare APK metadata mismatch")
     download(update_url, DIST / apk)
     verify_assets(info, version, manifest["VersionCode"], local=True)
+    latest = latest_tag()
+    if latest != tag:
+        raise RuntimeError(f"GitHub Latest points to {latest}, expected {tag}")
     if ref(pending):
         git("push", f"--force-with-lease={pending}:{commit}", "origin", f":{pending}")
     print(f"Android {version} published and verified: {info['url']}")

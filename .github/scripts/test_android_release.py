@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from typing import Any
 import unittest
 from unittest import mock
 
@@ -43,7 +44,7 @@ class AndroidReleaseTest(unittest.TestCase):
         refs = {release.MAIN: head}
         pending = release.PENDING + "123"
         tag = "client-v1.9.54"
-        released = {}
+        released: dict[str, Any] = {}
         commands = []
         local = release.command
 
@@ -66,6 +67,9 @@ class AndroidReleaseTest(unittest.TestCase):
                     return ""
                 return local(tool, *args)
             self.assertEqual(tool, "gh")
+            if args[0] == "api":
+                self.assertEqual(args[1:], ("repos/{owner}/{repo}/releases/latest", "--jq", ".tag_name"))
+                return released["latest"]
             self.assertEqual(args[0], "release")
             commands.append(args[1])
             if args[1] == "list":
@@ -73,6 +77,7 @@ class AndroidReleaseTest(unittest.TestCase):
             self.assertEqual(args[2], tag)
             if args[1] == "create":
                 self.assertIn("--draft", args)
+                self.assertIn("--latest=false", args)
                 self.assertIn("更新播放和换源", args[-1])
                 self.assertNotIn("更新首页和推荐", args[-1])
                 released.update(isDraft=True, isPrerelease=False, targetCommitish=refs[pending],
@@ -83,7 +88,13 @@ class AndroidReleaseTest(unittest.TestCase):
                                                    digest="sha256:" + release.digest(path), size=path.stat().st_size))
             else:
                 self.assertEqual(args[1], "edit")
-                self.assertIn("--latest=false", args)
+                self.assertIn("--latest=true", args)
+                if released["isDraft"]:
+                    self.assertIn("--draft=false", args)
+                    self.assertIn("--prerelease=false", args)
+                else:
+                    self.assertEqual(args[3:], ("--latest=true",))
+                released["latest"] = tag
                 released["isDraft"] = False
             return ""
 
@@ -114,6 +125,13 @@ class AndroidReleaseTest(unittest.TestCase):
                 size=meta["Size"], sha256=sha))
             (release.DIST / "latest.json").write_text(json.dumps(latest), encoding="utf-8")
             with mock.patch.object(release, "download"):
+                released["latest"] = "client-v1.9.53"
+                with self.assertRaisesRegex(RuntimeError, "GitHub Latest"):
+                    release.verify(pending, commit, tag)
+                self.assertEqual(refs[pending], commit)
+                release.publish(pending, commit, tag)
+                release.publish(pending, commit, tag)
+                self.assertEqual(commands[4:], ["edit"])
                 release.verify(pending, commit, tag)
             self.assertNotIn(pending, refs)
 
