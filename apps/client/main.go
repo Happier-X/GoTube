@@ -925,12 +925,13 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 		}
 		chrome.subtitles = ui.NewSignalFunc([]subtitleCue(nil), nil)
 		chrome.comments = ui.NewSignalFunc([]timedComment(nil), nil)
+		track := &commentTrack{visible: chrome.comments, raw: ui.NewSignalFunc([]timedComment(nil), nil)}
 		if !detail.short && !client.scope.special(detail.Source) && prefs.autoComments(a.mobileConfig.Peek()) {
 			a.load(func(ctx context.Context, c *apiClient) func() {
 				items, err := c.comments(ctx, detail.Title, index)
 				return func() {
 					if err == nil && chrome.comments.Peek() == nil {
-						chrome.comments.Set(items)
+						track.load(items)
 					}
 				}
 			})
@@ -959,8 +960,8 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 			}
 			ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 				a.correctionButton(detail, choice.episodes)
-				a.commentButton(detail, index, chrome.comments)
-				a.commentSettings(detail, chrome.commentStyle, chrome.comments)
+				a.commentButton(detail, index, track)
+				a.commentSettings(detail, chrome.commentStyle, track)
 				a.phoneDownloadButton(*detail, index, false)
 				a.phoneDownloadButton(*detail, index, true)
 				a.projectionTools(chrome.subtitles, chrome.subtitleDelay, chrome.render)

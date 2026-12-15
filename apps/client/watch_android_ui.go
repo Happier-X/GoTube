@@ -121,6 +121,7 @@ func (a *app) androidWatchDetails(detail *searchResult, index int, choice androi
 							ui.Text(desc).Style(mutedStyle)
 						}
 						a.tmdbSheet(detail, choice.selectEpisode)
+						a.watchExtras(detail)
 						if detail.DoubanID > 0 {
 							a.doubanInfo(fmt.Sprint(detail.DoubanID))
 						}

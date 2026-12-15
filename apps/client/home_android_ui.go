@@ -131,6 +131,8 @@ type androidHomeConfig struct {
 	DanmakuAutoLoadDefault                                                                           *bool
 	TvboxSubscribeEnabled                                                                            bool
 	externalRoomPending                                                                              bool
+	RecommendationDataSource                                                                         string
+	AIEnableComments                                                                                 bool
 	EnableComments                                                                                   bool
 	SiteName, TMDBImageBaseURL                                                                       string
 	CanWatchLive, AdvancedRecommendationEnabled                                                      bool

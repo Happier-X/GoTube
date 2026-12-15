@@ -31,7 +31,7 @@ func TestShortSwipeAndCancel(t *testing.T) {
 }
 func TestDanmakuScheduling(t *testing.T) {
 	items := []timedComment{{0, "old"}, {4, "spam12"}, {5, ".*"}, {6, "a"}, {6, "b"}, {8, "local"}, {9, "c"}, {11, "future"}}
-	out := filterComments(items, []commentRule{{"spam[0-9]+", "regex", true}, {".*", "normal", true}, {"[", "regex", true}, {"a", "normal", false}})
+	out := filterComments(items, []commentRule{{Keyword: "spam[0-9]+", Type: "regex", Enabled: true}, {Keyword: ".*", Type: "normal", Enabled: true}, {Keyword: "[", Type: "regex", Enabled: true}, {Keyword: "a", Type: "normal"}})
 	if len(out) != 6 {
 		t.Fatal(out)
 	}

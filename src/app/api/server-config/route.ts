@@ -87,6 +87,9 @@ export async function GET(request: NextRequest) {
       EnableOfflineDownload: process.env.NEXT_PUBLIC_ENABLE_OFFLINE_DOWNLOAD === 'true',
       DanmakuAutoLoadDefault: true,
       EnableComments: false,
+      RecommendationDataSource: 'Mixed',
+      AIEnabled: false,
+      AIEnableComments: false,
       LiveEnabled: liveEnabled,
       CanManageOfflineDownload: canManageOfflineDownload,
       CanWatchLive: canWatchLive,
@@ -126,7 +129,11 @@ export async function GET(request: NextRequest) {
     ),
     TelegramBotUsername: config.TelegramConfig?.botUsername || process.env.TELEGRAM_BOT_USERNAME || '',
     DanmakuAutoLoadDefault: config.SiteConfig.DanmakuAutoLoadDefault !== false,
-    // The clients hide 豆瓣短评 and 相关推荐 when this is off, as the web does.
+    RecommendationDataSource:
+      config.SiteConfig.RecommendationDataSource === 'Douban' ||
+      config.SiteConfig.RecommendationDataSource === 'TMDB'
+        ? config.SiteConfig.RecommendationDataSource
+        : 'Mixed',
     EnableComments: config.SiteConfig.EnableComments === true,
     LiveEnabled: liveEnabled,
     ManageUsersRole: manageUsersRole,
@@ -145,6 +152,9 @@ export async function GET(request: NextRequest) {
     // AI配置（只暴露功能开关，不暴露API密钥等敏感信息）
     AdvancedRecommendationEnabled: (await listEnabledSourceScripts()).length > 0,
     AIEnabled: config.AIConfig?.Enabled || false,
+    AIEnableComments: Boolean(
+      featureAccess.ai_ask && config.AIConfig?.Enabled && config.AIConfig.EnableAIComments
+    ),
     AIEnableHomepageEntry: config.AIConfig?.EnableHomepageEntry || false,
     AIEnableVideoCardEntry: config.AIConfig?.EnableVideoCardEntry || false,
     AIEnablePlayPageEntry: config.AIConfig?.EnablePlayPageEntry || false,
