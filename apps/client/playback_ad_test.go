@@ -1,0 +1,113 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func TestPlaybackAdBlockUsesSiteMediaURL(t *testing.T) {
+	const site, source = "https://site.example", "demo+源"
+	const original = "https://cdn.example/video.m3u8?auth=a%2Bb"
+	const publicToken = "public+token/令牌"
+	proxy := "/api/proxy-m3u8?" + url.Values{
+		"url": {original}, "source": {source}, "token": {publicToken}, "proxySegments": {"true"},
+	}.Encode()
+	store := &deviceStore{dir: t.TempDir()}
+	client := newAPIClient(site, "login-session")
+	client.playbackSettings = store
+	calls := 0
+	client.http = &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
+		calls++
+		want := "true"
+		if calls == 2 {
+			want = "false"
+		}
+		if req.URL.Path != "/api/source-detail" || req.URL.Query().Get("adblock") != want ||
+			req.URL.Query().Get("source") != source || req.Header.Get("Authorization") != "Bearer login-session" {
+			t.Fatalf("unexpected playback detail request (%s, adblock=%q)", req.URL.Path, req.URL.Query().Get("adblock"))
+		}
+		media := proxy
+		if calls == 2 {
+			media += "&adblock=false"
+		}
+		body, err := json.Marshal(searchResult{
+			ID: "1", Source: source, ProxyMode: true, Episodes: []string{original}, PlaybackURLs: []string{media},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return updateResponse(200, string(body)), nil
+	})}
+
+	item := searchResult{ID: "1", Source: source}
+	result := client.resolveAndroid(context.Background(), item, item, 0, false, false, false)
+	if result.media != site+proxy || result.problem != "" || result.direct != "" ||
+		result.detail.Episodes[0] != original || strings.Contains(result.media, "login-session") ||
+		!supportedPreload(result.media, site) {
+		t.Fatalf("unexpected route for proxied playback: %+v", result)
+	}
+	if err := store.saveSettings(settings{DisablePlaybackAdBlock: true}); err != nil {
+		t.Fatal(err)
+	}
+	result = client.resolveAndroid(context.Background(), item, item, 0, false, false, false)
+	if result.media != site+proxy+"&adblock=false" || result.problem != "" || result.direct != "" {
+		t.Fatalf("switch did not disable filtering while keeping the proxy: %+v", result)
+	}
+}
+
+func TestScriptPlaybackAdBlockKeepsResolvedOriginal(t *testing.T) {
+	const original = "https://cdn.example/index.m3u8"
+	path := "/api/proxy-m3u8?" + url.Values{"url": {original}, "source": {"script:demo:default"}}.Encode()
+	client := newAPIClient("https://site.example/base", "login-session")
+	client.playbackSettings = &deviceStore{dir: t.TempDir()}
+	client.http = &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/base/api/source-script/play" || req.URL.Query().Get("adblock") != "true" {
+			t.Fatalf("unexpected script request: %s", req.URL.Path)
+		}
+		out, err := json.Marshal(map[string]string{"url": original, "playbackUrl": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return updateResponse(200, string(out)), nil
+	})}
+	detail := searchResult{Source: "script:demo:default", Episodes: []string{"/api/source-script/play?key=demo"}}
+	if err := client.resolveScript(context.Background(), &detail, 0); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Episodes[0] != original || client.vodURL(&detail, 0) != client.base+path {
+		t.Fatalf("unexpected script result: %+v", detail)
+	}
+}
+
+func TestPlaybackAdBlockRejectsInvalidMediaAlternatives(t *testing.T) {
+	const original = "https://cdn.example/play.m3u8"
+	client := newAPIClient("https://site.example", "login-session")
+	for _, media := range []string{
+		"",
+		"https://other.example/api/proxy-m3u8?url=" + original,
+		"//other.example/api/proxy-m3u8?url=" + original,
+		"/api/proxy/vod/m3u8?url=" + original,
+		"/api/proxy-m3u8?url=https://user:password@cdn.example/index.m3u8",
+		"/api/proxy-m3u8?url=file:///index.m3u8",
+		"/api/proxy-m3u8?url=",
+	} {
+		detail := searchResult{Episodes: []string{original}, PlaybackURLs: []string{media}}
+		if got := client.vodURL(&detail, 0); got != original {
+			t.Errorf("%q replaced the original with %q", media, got)
+		}
+	}
+
+	for _, detail := range []searchResult{
+		{live: true, Episodes: []string{original}},
+		{Source: "directplay", Episodes: []string{original}},
+	} {
+		detail.PlaybackURLs = []string{"/api/proxy-m3u8?url=" + original}
+		if got := client.vodURL(&detail, 0); got != original {
+			t.Errorf("unexpected change to live or direct playback: %q", got)
+		}
+	}
+}

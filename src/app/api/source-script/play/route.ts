@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
+import { EPISODE_RESPONSE_HEADERS } from '@/lib/episode-freshness';
+import { appHlsPlaybackURL, appPlaybackAdBlock } from '@/lib/server/app-hls';
 import {
+  buildScriptSourceValue,
   parseScriptPlayUrlValue,
+  parseScriptSourceValue,
   resolveSavedScriptPlayUrl,
 } from '@/lib/source-script';
 
@@ -20,7 +24,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: '未授权' }, { status: 401 });
     }
 
-    const { searchParams } = new URL(request.url);
+    const site = new URL(request.url);
+    const { searchParams } = site;
     const key = searchParams.get('key');
     const sourceId = searchParams.get('sourceId');
     const episodeIndexRaw = searchParams.get('episodeIndex');
@@ -33,7 +38,10 @@ export async function GET(request: NextRequest) {
 
     const episodeIndex = Number.parseInt(episodeIndexRaw, 10);
     if (!Number.isInteger(episodeIndex) || episodeIndex < 0) {
-      return NextResponse.json({ error: '无效的 episodeIndex' }, { status: 400 });
+      return NextResponse.json(
+        { error: '无效的 episodeIndex' },
+        { status: 400 }
+      );
     }
 
     const playUrl = parseScriptPlayUrlValue(playUrlEncoded);
@@ -53,6 +61,26 @@ export async function GET(request: NextRequest) {
     }
 
     if (format === 'json') {
+      const adBlock = appPlaybackAdBlock(request);
+      if (adBlock !== undefined) {
+        const requestedSource = searchParams.get('source') || '';
+        const source =
+          parseScriptSourceValue(requestedSource)?.scriptKey === key
+            ? requestedSource
+            : buildScriptSourceValue(key, sourceId);
+        const playbackUrl = appHlsPlaybackURL(
+          result.url,
+          site,
+          source,
+          adBlock,
+          false,
+          result.type === 'hls' || result.type === 'm3u8'
+        );
+        return NextResponse.json(
+          { ...result, playbackUrl },
+          { headers: EPISODE_RESPONSE_HEADERS }
+        );
+      }
       return NextResponse.json(result);
     }
 

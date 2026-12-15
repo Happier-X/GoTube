@@ -154,6 +154,9 @@ func newApp() *app {
 
 // saveRenewedToken 把 /api/auth/refresh 换到的新 token 写回本地会话。
 func (a *app) bindSession(client *apiClient) {
+	if runtime.GOOS == "android" {
+		client.playbackSettings = a.store
+	}
 	client.onRenew = func(token string) {
 		a.win.Update(func() {
 			if a.api == client && a.signedIn.Get() && a.store.loadSettings().SiteURL == client.base {
@@ -951,6 +954,7 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 					for _, q := range detail.qualities {
 						copyDetail := *detail
 						copyDetail.Episodes = []string{q.URL}
+						copyDetail.PlaybackURLs = nil
 						target := client.vodURL(&copyDetail, 0)
 						if platformMediaURLProblem(target, client.base) == "" {
 							ui.Button(q.Name).Style(touchStyle).Disabled(func() bool { return selected.Get() == target }).OnClick(func() { selected.Set(target) })

@@ -58,6 +58,19 @@ func (a *app) playbackOptions(phone bool) {
 		}
 	})
 	if phone {
+		adBlock := ui.NewSignal(!prefs.DisablePlaybackAdBlock)
+		ui.Button(func() string {
+			if adBlock.Get() {
+				return "播放去广告 · 开"
+			}
+			return "播放去广告 · 关"
+		}).Style(touchStyle).OnClick(func() {
+			next := !adBlock.Peek()
+			if save(func(p *settings) { p.DisablePlaybackAdBlock = !next }) {
+				adBlock.Set(next)
+			}
+		})
+		ui.Text("适用于管理员启用去广告的点播源和支持 HLS 的脚本源，下次打开播放时生效。").Style(mutedStyle)
 		cache := ui.NewSignal(prefs.NextEpisodePreCache)
 		ui.Button(func() string {
 			if cache.Get() {

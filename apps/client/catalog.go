@@ -250,6 +250,14 @@ func playPath(source, id string, index int, position int64) string {
 }
 
 func (c *apiClient) vodURL(detail *searchResult, index int) string {
+	if index < 0 || index >= len(detail.Episodes) {
+		return ""
+	}
+	if !detail.live && detail.Source != "directplay" && index < len(detail.PlaybackURLs) {
+		if media := c.siteHLSPlaybackURL(detail.PlaybackURLs[index]); media != "" {
+			return media
+		}
+	}
 	raw := strings.TrimSpace(detail.Episodes[index])
 	site, siteErr := url.Parse(c.base + "/")
 	parsed, err := url.Parse(raw)
@@ -267,6 +275,18 @@ func (c *apiClient) vodURL(detail *searchResult, index int) string {
 	}
 	params := url.Values{"url": {raw}, "source": {detail.Source}}
 	return c.base + "/api/proxy/vod/m3u8?" + params.Encode()
+}
+
+func (c *apiClient) siteHLSPlaybackURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || u.Path != "/api/proxy-m3u8" {
+		return ""
+	}
+	if original, err := url.Parse(u.Query().Get("url")); err != nil || original.User != nil ||
+		original.Hostname() == "" || (original.Scheme != "https" && original.Scheme != "http") {
+		return ""
+	}
+	return c.base + u.RequestURI()
 }
 
 type liveItem struct {
