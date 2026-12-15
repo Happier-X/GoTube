@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -135,7 +134,7 @@ func supportedPreload(raw, site string) bool {
 		return false
 	}
 	u, err := url.Parse(raw)
-	return err == nil && (isDirectVideoFile(u.Path) || strings.HasSuffix(strings.ToLower(u.Path), ".m3u8"))
+	return err == nil && (isDirectVideoFile(u.Path) || isPlaylist(raw) || isSiteHLSPlayback(raw, site))
 }
 
 func nearEpisodeEnd(position, duration time.Duration) bool {

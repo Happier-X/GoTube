@@ -42,17 +42,26 @@ func (c *apiClient) resolveScript(ctx context.Context, d *searchResult, index in
 	}
 	q := u.Query()
 	q.Set("format", "json")
+	if c.playbackSettings != nil {
+		q.Set("adblock", c.playbackAdBlock())
+		q.Set("source", d.Source)
+	}
 	out, err := requestJSON[struct {
-		URL       string
-		Qualities []streamQuality
+		URL         string
+		PlaybackURL string
+		Qualities   []streamQuality
 	}](ctx, c, "/api/source-script/play?"+q.Encode())
 	if err != nil {
 		return err
 	}
-	if !isAllowedPlaybackURL(out.URL) {
+	if !isAllowedPlaybackURL(out.URL) && c.siteHLSPlaybackURL(out.PlaybackURL) == "" {
 		return errors.New("解析地址不可用")
 	}
 	d.Episodes[index] = out.URL
+	if out.PlaybackURL != "" {
+		d.PlaybackURLs = make([]string, len(d.Episodes))
+		d.PlaybackURLs[index] = out.PlaybackURL
+	}
 	for _, v := range out.Qualities {
 		if v.Name != "" && isAllowedPlaybackURL(v.URL) {
 			d.qualities = append(d.qualities, v)

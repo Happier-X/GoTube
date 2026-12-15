@@ -9,31 +9,45 @@ export function resolveM3u8Links(
   proxyOrigin: string,
   token: string,
   adBlockEnabled: boolean,
-  proxySegments: boolean
+  proxySegments: boolean,
+  paths?: {
+    playlist: (url: string) => string;
+    segment: (url: string) => string;
+  }
 ): string {
   const lines = m3u8Content.split('\n');
   const resolvedLines: string[] = [];
-  const base = new URL(baseUrl);
-  const baseDir = base.href.substring(0, base.href.lastIndexOf('/') + 1);
-
-  const absolute = (uri: string): string => {
-    if (uri.startsWith('http://') || uri.startsWith('https://')) return uri;
-    if (uri.startsWith('/')) return base.protocol + '//' + base.host + uri;
-    return new URL(uri, baseDir).href;
-  };
+  const absolute = (uri: string): string => new URL(uri, baseUrl).href;
+  const needsSegmentProxy = source === 'directplay' || proxySegments;
 
   const playlistProxy = (url: string): string => {
+    if (!/^https?:/i.test(url)) return url;
+    if (paths) return proxyOrigin + paths.playlist(url);
     const tokenParam = token ? '&token=' + encodeURIComponent(token) : '';
     const adBlockParam = adBlockEnabled ? '' : '&adblock=false';
     const proxySegmentsParam = proxySegments ? '&proxySegments=true' : '';
-    return proxyOrigin + '/api/proxy-m3u8?url=' + encodeURIComponent(url) +
+    return (
+      proxyOrigin +
+      '/api/proxy-m3u8?url=' +
+      encodeURIComponent(url) +
       (source ? '&source=' + encodeURIComponent(source) : '') +
-      tokenParam + adBlockParam + proxySegmentsParam;
+      tokenParam +
+      adBlockParam +
+      proxySegmentsParam
+    );
   };
 
-  const segmentProxy = (url: string): string =>
-    proxyOrigin + '/api/proxy/vod/segment?url=' + encodeURIComponent(url) +
-      '&source=' + encodeURIComponent(source);
+  const segmentProxy = (url: string): string => {
+    if (!/^https?:/i.test(url)) return url;
+    if (paths) return proxyOrigin + paths.segment(url);
+    return (
+      proxyOrigin +
+      '/api/proxy/vod/segment?url=' +
+      encodeURIComponent(url) +
+      '&source=' +
+      encodeURIComponent(source)
+    );
+  };
 
   let isNextLineUrl = false;
 
@@ -44,24 +58,21 @@ export function resolveM3u8Links(
       const uriMatch = line.match(/URI="([^"]+)"/);
       if (uriMatch?.[1]) {
         const uri = absolute(uriMatch[1]);
-        const next = source === 'directplay' || proxySegments ? segmentProxy(uri) : uri;
+        const next = needsSegmentProxy ? segmentProxy(uri) : uri;
         line = line.replace(/URI="[^"]+"/, 'URI="' + next + '"');
       }
       resolvedLines.push(line);
       continue;
     }
 
-    if (line.startsWith('#EXT-X-MEDIA:')) {
+    if (
+      line.startsWith('#EXT-X-MEDIA:') ||
+      line.startsWith('#EXT-X-I-FRAME-STREAM-INF:')
+    ) {
       const uriMatch = line.match(/URI="([^"]+)"/);
       if (uriMatch?.[1]) {
         const uri = absolute(uriMatch[1]);
-        const isPlaylist = uri.includes('.m3u8');
-        const next = isPlaylist
-          ? playlistProxy(uri)
-          : source === 'directplay' || proxySegments
-            ? segmentProxy(uri)
-            : uri;
-        line = line.replace(/URI="[^"]+"/, 'URI="' + next + '"');
+        line = line.replace(/URI="[^"]+"/, 'URI="' + playlistProxy(uri) + '"');
       }
       resolvedLines.push(line);
       continue;
@@ -79,9 +90,9 @@ export function resolveM3u8Links(
     }
 
     let url = absolute(line.trim());
-    if (url.includes('.m3u8') || isNextLineUrl) {
+    if (/\.m3u8?(?:[?#]|$)/i.test(url) || isNextLineUrl) {
       url = playlistProxy(url);
-    } else if (source === 'directplay' || proxySegments) {
+    } else if (needsSegmentProxy) {
       url = segmentProxy(url);
     }
     resolvedLines.push(url);

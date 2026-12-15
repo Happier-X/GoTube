@@ -94,7 +94,7 @@ Windows 脚本构建 0.3.3 预览 APK，临时切换构建配置并启用局域�
 
 - `videoplayer.New` 接收媒体 URL 和 `AutoPlay`、`Loop`、`Muted`。官方公开 API 提供播放、暂停、跳转、音量、倍速和销毁，以及就绪、播放、结束、位置、时长、视频尺寸和错误状态。界面只能提示初次打开媒体，插件没有提供缓冲百分比或重新缓冲状态。
 - MediaPlayer 负责重定向、HLS 分片和解码。片源及其依赖资源须可经 HTTPS 访问。实际格式兼容性取决于设备，建议分别验收 HLS 和 MP4。
-- 官方 API 没有媒体请求头、运行中音轨、画质和字幕选择。依赖 Cookie、Authorization 或自定义 Referer 的源可能无法播放。站点自己的 `/api/proxy/vod/` 会提示换源，应用不会把登录凭据交给播放器或拼进媒体 URL。
+- 官方播放器 API 无法附加媒体请求头。Android 点播使用站点详情返回的 HLS 播放地址，片段代理通过限时媒体签名鉴权。需要自定义 Cookie 或 Authorization 的上游仍需由片源处理。
 - 应用在进入后台时请求暂停并记录进度，在回到前台后恢复仍处于播放意图的媒体。离开页面或重试会销毁旧播放器。Android 安装更新、当地日历、返回键和全屏系统栏由 `moonandroid` 处理。
 - MyGo 构建工具从 Go 导入依赖中发现官方插件，并生成 Kotlin 源码和注册表。应用自身的插件清单只声明 `moonandroid`。
 
@@ -122,7 +122,7 @@ Windows 脚本构建 0.3.3 预览 APK，临时切换构建配置并启用局域�
 | 续期 | `POST /api/auth/refresh` | 带 `Authorization: Bearer`；单密码模式还要求请求带 `auth` cookie，否则 401 | `src/app/api/auth/refresh/route.ts:34`、`:44-60` |
 | 播放记录 | `POST /api/playrecords` | 体为 `{key, record}`，`key = source + "+" + id` | `src/app/api/playrecords/route.ts:59`、`:79`；`src/lib/db.client.ts:657-659` |
 | 播放记录字段 | `PlayRecord` | `title, source_name, cover, year, index(1 基), total_episodes, play_time(秒), total_time(秒), save_time(毫秒), search_title` | `src/lib/types.ts:4-22`；`src/app/play/page.tsx:6624`（`index + 1`） |
-| 客户端去广告代理 | `source-detail` 的 UA 分支 | UA 小写包含 `moontvplus app` 或 `oriontv` 时，把 m3u8 改写成 `/api/proxy-m3u8` | `src/app/api/source-detail/route.ts:57`、`:71` |
+| Android 播放去广告 | `GET /api/source-detail?...&adblock=true`、`GET /api/source-script/play?...&adblock=true` | 播放设置默认开启，管理员选中的采集源和适用的脚本 HLS 使用站点过滤规则，原始分集地址随响应保留 | `src/lib/server/app-hls.ts` |
 
 **只复用了上述契约，没有复制 TS/Rust 代码。** 本客户端没有做：首页推荐、豆瓣、收藏、直播、短剧、弹幕、字幕、代理模式改写、特殊源（`special=1`）过滤、SRT/ASS、多源换源。`special=1` 未使用，因此搜索/详情返回的普通源集合与网页默认行为一致；特殊源在服务端是按账号过滤的，首版不声明支持。
 
@@ -198,7 +198,7 @@ apps/client/
 | 字幕（SRT/VTT/ASS） | 不支持 | 需要字幕轨道能力；ASS 可能要 WebView/libass |
 | 弹幕 | 不支持 | 需要渲染层与发送链路 |
 | 画质/码率切换 | 不支持 | `MediaPlayer` 不暴露轨道；Media3 才可控 |
-| 代理模式（`proxyMode`） | 不支持 | 网页对 `proxyMode` 源改写为 `/api/proxy/vod/m3u8?...`（`src/app/play/page.tsx:3398-3399`）；该代理要 `auth` cookie，播放器请求头需平台层支持。首版直连 `episodes[]` 原始 m3u8，防盗链源可能 403 |
+| 代理模式（`proxyMode`） | Android HLS 支持 | 使用 `/api/proxy-m3u8` 和签名分段地址，关闭去广告仍保留分段代理 |
 | 客户端去广告代理（UA 分支） | 不启用 | 见第 2 节 UA 决策 |
 | 站内相对播放地址 | 不支持 | 只接受 `https://` 绝对直链；http 直链、站内相对地址都给明确提示（`ACCEPTANCE.md` §1.2） |
 | 首页推荐/收藏/直播/短剧/多源换源/特殊源 | 不支持 | 首版只做一条路径 |

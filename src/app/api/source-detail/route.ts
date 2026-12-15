@@ -6,6 +6,7 @@ import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { getDetailFromApiV2 } from '@/lib/downstream';
 import { EPISODE_RESPONSE_HEADERS } from '@/lib/episode-freshness';
+import { appHlsPlaybackURL, appPlaybackAdBlock } from '@/lib/server/app-hls';
 import {
   executeSavedSourceScript,
   normalizeScriptDetailResult,
@@ -74,16 +75,16 @@ function applyClientAdProxyToEpisodes(
 
   const origin = getRequestSiteOrigin(request);
   return episodes.map((episode) => {
-    if (!episode || typeof episode !== 'string') return episode;
-    if (
-      episode.includes('/api/proxy-m3u8') ||
-      episode.includes('/api/proxy/vod/m3u8')
-    ) {
+    if (typeof episode !== 'string' || !/^https?:\/\//i.test(episode))
       return episode;
-    }
-    // 仅处理 http(s) 直链 m3u8，站内相对播放地址不改写
-    if (!/^https?:\/\//i.test(episode)) return episode;
-    return `${origin}/api/proxy-m3u8?url=${encodeURIComponent(episode)}`;
+    const path = appHlsPlaybackURL(
+      episode,
+      new URL(origin),
+      sourceCode,
+      true,
+      false
+    );
+    return path ? origin + path : episode;
   });
 }
 
@@ -97,10 +98,12 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const { searchParams } = new URL(request.url);
+  const site = new URL(request.url);
+  const { searchParams } = site;
   const id = searchParams.get('id');
   const sourceCode = searchParams.get('source');
   const specialOnly = searchParams.get('special') === '1';
+  const appAdBlock = appPlaybackAdBlock(request);
 
   if (!id || !sourceCode) {
     return NextResponse.json({ error: '缺少必要参数' }, { status: 400 });
@@ -141,7 +144,17 @@ export async function GET(request: NextRequest) {
         result: detailExecution.result,
       });
 
-      return NextResponse.json(normalized, { headers: EPISODE_RESPONSE_HEADERS });
+      return NextResponse.json(
+        {
+          ...normalized,
+          ...(appAdBlock !== undefined && {
+            playbackUrls: normalized.episodes.map((episode) =>
+              appHlsPlaybackURL(episode, site, sourceCode, appAdBlock, false)
+            ),
+          }),
+        },
+        { headers: EPISODE_RESPONSE_HEADERS }
+      );
     } catch (error) {
       return NextResponse.json(
         { error: (error as Error).message },
@@ -176,6 +189,24 @@ export async function GET(request: NextRequest) {
     const clientAdEnabled = (adminConfig.ClientAdSourceApis || []).includes(
       sourceCode
     );
+    if (appAdBlock !== undefined) {
+      return NextResponse.json(
+        {
+          ...resultWithProxy,
+          playbackUrls: result.episodes.map((episode) =>
+            appHlsPlaybackURL(
+              episode,
+              site,
+              sourceCode,
+              appAdBlock && clientAdEnabled,
+              resultWithProxy.proxyMode
+            )
+          ),
+        },
+        { headers: EPISODE_RESPONSE_HEADERS }
+      );
+    }
+
     resultWithProxy.episodes =
       applyClientAdProxyToEpisodes(
         request,

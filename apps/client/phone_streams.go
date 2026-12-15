@@ -97,8 +97,13 @@ func readVariants(ctx context.Context, fetch movieFetch, raw string) ([]streamQu
 	}
 	return variants, first, nil
 }
+func isSiteHLSPlayback(raw, site string) bool {
+	base := strings.TrimRight(site, "/")
+	return base != "" && strings.HasPrefix(raw, base+"/api/proxy-m3u8?")
+}
+
 func (a *app) hlsPicker(master string, selected *ui.Signal[string]) {
-	if !isPlaylist(master) || mediaURLProblem(master, a.api.base) != "" {
+	if (!isPlaylist(master) && !isSiteHLSPlayback(master, a.api.base)) || mediaURLProblem(master, a.api.base) != "" {
 		return
 	}
 	choices := ui.NewSignalFunc([]streamQuality(nil), nil)

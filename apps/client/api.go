@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -66,6 +67,7 @@ type searchResult struct {
 	Source        string   `json:"source"`
 	SourceName    string   `json:"source_name"`
 	Episodes      []string `json:"episodes"`
+	PlaybackURLs  []string `json:"playbackUrls"`
 	EpisodeTitles []string `json:"episodes_titles"`
 	Weight        float64  `json:"weight"`
 	ProxyMode     bool     `json:"proxyMode"`
@@ -121,14 +123,15 @@ func isSessionFailure(err error) bool {
 }
 
 type apiClient struct {
-	scope       *sourceScope
-	base        string
-	http        *http.Client
-	mu          sync.RWMutex
-	token       string
-	renewMu     sync.Mutex
-	historyMu   sync.Mutex
-	historyTail chan struct{}
+	scope            *sourceScope
+	base             string
+	http             *http.Client
+	mu               sync.RWMutex
+	token            string
+	renewMu          sync.Mutex
+	historyMu        sync.Mutex
+	historyTail      chan struct{}
+	playbackSettings sessionStore
 	// onRenew 在续期拿到新 token 后调用，用来把新会话写回本地存储；可为 nil。
 	onRenew func(string)
 }
@@ -286,6 +289,9 @@ func (c *apiClient) detailMetadata(ctx context.Context, source, id string, fresh
 	if fresh {
 		path = "/api/source-detail?source=" + url.QueryEscape(source) +
 			"&id=" + url.QueryEscape(id) + "&fresh=1"
+		if c.playbackSettings != nil {
+			path += "&adblock=" + c.playbackAdBlock()
+		}
 	}
 	if c.scope.special(source) {
 		if !c.scope.enabled() {
@@ -302,6 +308,10 @@ func (c *apiClient) detailMetadata(ctx context.Context, source, id string, fresh
 		return searchResult{}, fmt.Errorf("详情响应格式无效：%w", err)
 	}
 	return out, nil
+}
+
+func (c *apiClient) playbackAdBlock() string {
+	return strconv.FormatBool(!c.playbackSettings.loadSettings().DisablePlaybackAdBlock)
 }
 
 // Web history stores a direct link as a Base58-encoded URL in the record ID.
