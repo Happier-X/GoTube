@@ -28,17 +28,7 @@ func (a *app) androidPlaybackBack(picking *ui.Signal[bool]) {
 		picking.Set(false)
 		return
 	}
-	if a.fullscreen.Peek() {
-		if a.exitFullscreen != nil {
-			a.exitFullscreen()
-		}
-		return
-	}
-	if a.router.CanGoBack() {
-		a.router.Back()
-	} else {
-		a.router.Replace("/")
-	}
+	a.androidBack()
 }
 
 func (a *app) androidPlaybackBackShortcut(picking *ui.Signal[bool]) {

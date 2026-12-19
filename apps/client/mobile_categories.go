@@ -111,11 +111,15 @@ func (a *app) customPage() {
 func aggregateBadges(sources []searchResult, year string) phoneBadges {
 	names := map[string]bool{}
 	counts := map[int]int{}
+	var episodeOrder []int
 	for _, s := range sources {
 		if s.SourceName != "" {
 			names[s.SourceName] = true
 		}
 		if n := len(s.Episodes); n > 0 {
+			if counts[n] == 0 {
+				episodeOrder = append(episodeOrder, n)
+			}
 			counts[n]++
 		}
 	}
@@ -132,28 +136,70 @@ func aggregateBadges(sources []searchResult, year string) phoneBadges {
 	if len(names) > 0 {
 		b.source = fmt.Sprintf("%d 个片源", len(names))
 	}
-	for _, s := range sources {
-		if n := len(s.Episodes); counts[n] > counts[b.episodes] {
+	bestCount := 0
+	for _, n := range episodeOrder {
+		if counts[n] > bestCount {
 			b.episodes = n
+			bestCount = counts[n]
 		}
 	}
 	return b
 }
 
-func (a *app) mobileResults(matches, all []searchResult) {
-	type key struct{ title, year string }
-	group := func(v searchResult) key { return key{strings.ToLower(strings.TrimSpace(v.Title)), v.Year} }
-	groups := map[key][]searchResult{}
-	for _, v := range all {
-		k := group(v)
-		if k.title != "" && k.year != "" && k.year != "unknown" {
-			groups[k] = append(groups[k], v)
+func findSearchGroup(groups []searchGroup, target searchResult) (searchGroup, bool) {
+	if target.Source != "" || target.ID != "" {
+		for _, group := range groups {
+			for _, item := range group.items {
+				if item.Source == target.Source && item.ID == target.ID {
+					return group, true
+				}
+			}
 		}
 	}
+	key := searchGroupKey(target)
+	for _, group := range groups {
+		if group.key == key {
+			return group, true
+		}
+	}
+	for _, group := range groups {
+		for _, item := range group.items {
+			if item.SourceName == target.SourceName && item.Title == target.Title && item.Year == target.Year {
+				return group, true
+			}
+		}
+	}
+	return searchGroup{}, false
+}
+
+func (a *app) mobileResults(matches, all []searchResult) {
+	groups := aggregateSearchGroups(all)
+	selected := make([]searchGroup, 0, len(matches))
+	seen := map[string]bool{}
+	for _, match := range matches {
+		group, ok := findSearchGroup(groups, match)
+		if !ok {
+			selected = append(selected, searchGroup{key: fmt.Sprintf("single-%d", len(selected)), items: []searchResult{match}})
+			continue
+		}
+		if seen[group.key] {
+			continue
+		}
+		seen[group.key] = true
+		selected = append(selected, group)
+	}
+	a.mobileGroupResults(selected)
+}
+
+func (a *app) mobileGroupResults(groups []searchGroup) {
 	open := ui.NewSignal(false)
 	var choices []searchResult
-	mobileGrid(matches, 8, func(item searchResult) {
-		sources := groups[group(item)]
+	mobileGrid(groups, 8, func(group searchGroup) {
+		if len(group.items) == 0 {
+			return
+		}
+		item := group.items[0]
+		sources := group.items
 		if len(sources) < 2 {
 			a.resultCard(item)
 			return

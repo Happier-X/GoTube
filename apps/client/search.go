@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +10,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,18 +20,61 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func (c *apiClient) streamSearch(ctx context.Context, query string, onSource func([]searchResult)) error {
-	return c.streamScoped(ctx, query, false, onSource)
+func searchAPIPath(base, query string, special, fresh, refresh bool) string {
+	path := base + "?q=" + url.QueryEscape(query)
+	if fresh {
+		path += "&fresh=1"
+	}
+	if refresh {
+		path += "&refresh=1"
+	}
+	if special {
+		path += "&special=1"
+	}
+	return path
+}
+
+func normalizeSearchQuery(query string) string {
+	return strings.Join(strings.Fields(query), " ")
+}
+
+func mergeSearchResults(previous, incoming []searchResult) []searchResult {
+	merged := make([]searchResult, 0, len(previous)+len(incoming))
+	index := make(map[string]int, len(previous)+len(incoming))
+	add := func(item searchResult) {
+		key := item.Source + "+" + item.ID
+		if i, ok := index[key]; ok {
+			merged[i] = item
+			return
+		}
+		index[key] = len(merged)
+		merged = append(merged, item)
+	}
+	for _, item := range previous {
+		add(item)
+	}
+	for _, item := range incoming {
+		add(item)
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
+}
+
+func (c *apiClient) streamSearch(ctx context.Context, query string, refresh bool, onSource func([]searchResult)) error {
+	return c.streamScopedOptions(ctx, query, false, true, refresh, onSource)
 }
 
 func (c *apiClient) streamScoped(ctx context.Context, query string, special bool, onSource func([]searchResult)) error {
-	path := "/api/search/ws?q=" + url.QueryEscape(query)
-	if special {
-		if !c.scope.enabled() {
-			return errSpecialDisabled
-		}
-		path += "&special=1"
+	return c.streamScopedOptions(ctx, query, special, false, false, onSource)
+}
+
+func (c *apiClient) streamScopedOptions(ctx context.Context, query string, special, fresh, refresh bool, onSource func([]searchResult)) error {
+	if special && !c.scope.enabled() {
+		return errSpecialDisabled
 	}
+	path := searchAPIPath("/api/search/ws", query, special, fresh, refresh)
 	token := c.currentToken()
 	response, err := c.open(ctx, http.MethodGet, path, "text/event-stream", nil)
 	if err != nil {
@@ -47,7 +93,7 @@ func (c *apiClient) streamScoped(ctx context.Context, query string, special bool
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed ||
 		(response.StatusCode == http.StatusOK && !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream")) {
-		results, err := c.searchScoped(ctx, query, special)
+		results, err := c.searchScopedOptions(ctx, query, special, fresh, refresh)
 		if err == nil {
 			onSource(results)
 		}
@@ -220,22 +266,480 @@ func (a *app) searchHints(onEdit *func()) {
 }
 
 const (
-	allSources   = "全部来源"
-	allYears     = "全部年份"
-	allTypes     = "全部类型"
-	defaultOrder = "默认排序"
-	newestFirst  = "年份从新到旧"
-	oldestFirst  = "年份从旧到新"
+	allSources        = "全部来源"
+	allTitles         = "全部标题"
+	allYears          = "全部年份"
+	allTypes          = "全部类型"
+	unknownYearOption = "未知"
+	defaultOrder      = "默认排序"
+	newestFirst       = "年份从新到旧"
+	oldestFirst       = "年份从旧到新"
 )
 
+var (
+	searchTitleNoise    = regexp.MustCompile(`[\s\x{3000}]`)
+	searchTitleBrackets = regexp.MustCompile(`[()（）\[\]【】{}「」『』<>《》]`)
+	searchTitleIgnore   = regexp.MustCompile(`[^\w\x{4e00}-\x{9fa5}]`)
+	searchEpisodeNumber = regexp.MustCompile(`(?i)第\d+集|第\d+话|EP?\d+`)
+	searchYearPattern   = regexp.MustCompile(`^\d{4}$`)
+)
+
+func normalizeSearchTitle(title string) string {
+	title = searchTitleNoise.ReplaceAllString(title, "")
+	title = searchTitleBrackets.ReplaceAllString(title, "")
+	return searchTitleIgnore.ReplaceAllString(title, "")
+}
+
+func searchResultType(item searchResult) string {
+	typeName := strings.ToLower(item.TypeName)
+	if strings.Contains(typeName, "电影") || strings.Contains(typeName, "movie") ||
+		(strings.HasSuffix(typeName, "片") && !strings.Contains(typeName, "动漫")) {
+		return "movie"
+	}
+	if strings.Contains(typeName, "剧") || strings.Contains(typeName, "动漫") ||
+		strings.Contains(typeName, "综艺") || strings.Contains(typeName, "anime") {
+		return "tv"
+	}
+	if len(item.EpisodeTitles) > 0 && searchEpisodeNumber.MatchString(item.EpisodeTitles[0]) {
+		return "tv"
+	}
+	if len(item.Episodes) == 1 {
+		return "movie"
+	}
+	return "tv"
+}
+
+func searchResultYearValid(year string) bool {
+	return year != "" && strings.TrimSpace(year) != "" && year != "unknown" && searchYearPattern.MatchString(year)
+}
+
+func searchExactResults(items []searchResult, query string, exact bool) []searchResult {
+	query = strings.TrimSpace(query)
+	if !exact || query == "" {
+		return items
+	}
+	normalizedQuery := strings.ToLower(query)
+	visible := make([]searchResult, 0, len(items))
+	for _, item := range items {
+		if item.Title == "" || strings.Contains(strings.ToLower(item.Title), normalizedQuery) {
+			visible = append(visible, item)
+		}
+	}
+	return visible
+}
+
+type searchGroup struct {
+	key   string
+	items []searchResult
+}
+
+func aggregateSearchGroups(items []searchResult) []searchGroup {
+	type preliminaryGroup struct {
+		key   string
+		items []searchResult
+	}
+	preliminary := make([]preliminaryGroup, 0)
+	preliminaryIndex := map[string]int{}
+	for _, item := range items {
+		key := normalizeSearchTitle(item.Title) + "-" + searchResultType(item)
+		if i, ok := preliminaryIndex[key]; ok {
+			preliminary[i].items = append(preliminary[i].items, item)
+			continue
+		}
+		preliminaryIndex[key] = len(preliminary)
+		preliminary = append(preliminary, preliminaryGroup{key: key, items: []searchResult{item}})
+	}
+	groups := make([]searchGroup, 0, len(preliminary))
+	for _, group := range preliminary {
+		years := make([]string, 0)
+		byYear := map[string][]searchResult{}
+		withoutYear := make([]searchResult, 0)
+		for _, item := range group.items {
+			if searchResultYearValid(item.Year) {
+				if _, ok := byYear[item.Year]; !ok {
+					years = append(years, item.Year)
+				}
+				byYear[item.Year] = append(byYear[item.Year], item)
+			} else {
+				withoutYear = append(withoutYear, item)
+			}
+		}
+		if len(years) > 0 {
+			for _, year := range years {
+				merged := append(slices.Clone(byYear[year]), withoutYear...)
+				groups = append(groups, searchGroup{key: group.key + "-" + year, items: merged})
+			}
+		} else if len(withoutYear) > 0 {
+			groups = append(groups, searchGroup{key: group.key + "-unknown", items: withoutYear})
+		}
+	}
+	return groups
+}
+
+func searchGroupKey(item searchResult) string {
+	key := normalizeSearchTitle(item.Title) + "-" + searchResultType(item)
+	if searchResultYearValid(item.Year) {
+		return key + "-" + item.Year
+	}
+	return key + "-unknown"
+}
+
+func groupDisplayYear(group searchGroup) string {
+	if len(group.items) == 0 {
+		return "unknown"
+	}
+	year := group.items[0].Year
+	if strings.TrimSpace(year) == "" || year == "unknown" {
+		return "unknown"
+	}
+	return year
+}
+
+func searchSourceMatches(item searchResult, source string) bool {
+	if source == "" || source == allSources {
+		return true
+	}
+	return searchSource(item) == source || item.Source == source
+}
+
+func normalizedSearchYearFilter(year string) string {
+	if year == unknownYearOption {
+		return "unknown"
+	}
+	return year
+}
+
+func searchItemYearMatches(year, filter string) bool {
+	filter = normalizedSearchYearFilter(filter)
+	if filter == "" || filter == allYears {
+		return true
+	}
+	return year == filter
+}
+
+func filterSearchItems(items []searchResult, source, title, year string) []searchResult {
+	visible := make([]searchResult, 0, len(items))
+	for _, item := range items {
+		if !searchSourceMatches(item, source) {
+			continue
+		}
+		if title != "" && title != allTitles && title != allTypes && item.Title != title {
+			continue
+		}
+		if !searchItemYearMatches(item.Year, year) {
+			continue
+		}
+		visible = append(visible, item)
+	}
+	return visible
+}
+
+func searchGroupMatches(group searchGroup, source, title, year string) bool {
+	if len(group.items) == 0 {
+		return false
+	}
+	if source != "" && source != allSources {
+		matched := false
+		for _, item := range group.items {
+			if searchSourceMatches(item, source) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if title != "" && title != allTitles && title != allTypes && group.items[0].Title != title {
+		return false
+	}
+	filterYear := normalizedSearchYearFilter(year)
+	if filterYear != "" && filterYear != allYears && groupDisplayYear(group) != filterYear {
+		return false
+	}
+	return true
+}
+
+func filterSearchGroups(groups []searchGroup, source, title, year string) []searchGroup {
+	visible := make([]searchGroup, 0, len(groups))
+	for _, group := range groups {
+		if searchGroupMatches(group, source, title, year) {
+			visible = append(visible, group)
+		}
+	}
+	return visible
+}
+
+func searchYearNumber(year string) (int, bool) {
+	value := strings.TrimSpace(year)
+	if value == "" {
+		return 0, false
+	}
+	end := 0
+	if value[0] == '+' || value[0] == '-' {
+		end++
+	}
+	digits := end
+	for end < len(value) && value[end] >= '0' && value[end] <= '9' {
+		end++
+	}
+	if end == digits {
+		return 0, false
+	}
+	number, err := strconv.Atoi(value[:end])
+	if err != nil {
+		return 0, false
+	}
+	return number, true
+}
+
+func compareSearchYears(a, b, order string) int {
+	if order == "" || order == defaultOrder {
+		return 0
+	}
+	aNum, aOK := searchYearNumber(a)
+	bNum, bOK := searchYearNumber(b)
+	if !aOK && !bOK {
+		return 0
+	}
+	if !aOK {
+		return 1
+	}
+	if !bOK {
+		return -1
+	}
+	if order == oldestFirst {
+		return cmp.Compare(aNum, bNum)
+	}
+	return cmp.Compare(bNum, aNum)
+}
+
+func sortSearchResults(items []searchResult, query, order string) {
+	if order == "" || order == defaultOrder {
+		return
+	}
+	query = strings.TrimSpace(query)
+	slices.SortStableFunc(items, func(a, b searchResult) int {
+		if result := compareSearchYears(a.Year, b.Year, order); result != 0 {
+			return result
+		}
+		aExact := a.Title == query
+		bExact := b.Title == query
+		if aExact != bExact {
+			if aExact {
+				return -1
+			}
+			return 1
+		}
+		if order == oldestFirst {
+			return cmp.Compare(a.Title, b.Title)
+		}
+		return cmp.Compare(b.Title, a.Title)
+	})
+}
+
+func sortSearchGroups(groups []searchGroup, query, order string) {
+	if order == "" || order == defaultOrder {
+		return
+	}
+	query = strings.TrimSpace(query)
+	slices.SortStableFunc(groups, func(a, b searchGroup) int {
+		if len(a.items) == 0 || len(b.items) == 0 {
+			return 0
+		}
+		aItem, bItem := a.items[0], b.items[0]
+		if result := compareSearchYears(aItem.Year, bItem.Year, order); result != 0 {
+			return result
+		}
+		aExact := aItem.Title == query
+		bExact := bItem.Title == query
+		if aExact != bExact {
+			if aExact {
+				return -1
+			}
+			return 1
+		}
+		if order == oldestFirst {
+			return cmp.Compare(aItem.Title, bItem.Title)
+		}
+		return cmp.Compare(bItem.Title, aItem.Title)
+	})
+}
+
+func sortSearchBatchForNoOrder(items []searchResult, query string) []searchResult {
+	query = strings.TrimSpace(query)
+	sorted := slices.Clone(items)
+	slices.SortStableFunc(sorted, func(a, b searchResult) int {
+		aExact := strings.TrimSpace(a.Title) == query
+		bExact := strings.TrimSpace(b.Title) == query
+		if aExact != bExact {
+			if aExact {
+				return -1
+			}
+			return 1
+		}
+		aNum, aValid := searchYearNumber(a.Year)
+		bNum, bValid := searchYearNumber(b.Year)
+		if aValid != bValid {
+			if aValid {
+				return -1
+			}
+			return 1
+		}
+		if aValid && bValid {
+			return cmp.Compare(bNum, aNum)
+		}
+		return 0
+	})
+	return sorted
+}
+
+func sortedSearchOptionValues(all string, values []string) []string {
+	seen := map[string]bool{all: true}
+	options := make([]string, 1, len(values)+1)
+	options[0] = all
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		options = append(options, value)
+	}
+	slices.Sort(options[1:])
+	return options
+}
+
+func searchSourceOptions(items []searchResult) []string {
+	values := make([]string, 0, len(items))
+	for _, item := range items {
+		values = append(values, searchSource(item))
+	}
+	return sortedSearchOptionValues(allSources, values)
+}
+
+func searchGroupSourceOptions(groups []searchGroup) []string {
+	values := make([]string, 0)
+	for _, group := range groups {
+		for _, item := range group.items {
+			values = append(values, searchSource(item))
+		}
+	}
+	return sortedSearchOptionValues(allSources, values)
+}
+
+func searchTitleOptions(items []searchResult) []string {
+	values := make([]string, 0, len(items))
+	for _, item := range items {
+		values = append(values, item.Title)
+	}
+	return sortedSearchOptionValues(allTitles, values)
+}
+
+func searchGroupTitleOptions(groups []searchGroup) []string {
+	values := make([]string, 0, len(groups))
+	for _, group := range groups {
+		if len(group.items) > 0 {
+			values = append(values, group.items[0].Title)
+		}
+	}
+	return sortedSearchOptionValues(allTitles, values)
+}
+
+func sortedSearchYearOptions(all string, years []string) []string {
+	seen := map[string]bool{}
+	known := make([]string, 0, len(years))
+	hasUnknown := false
+	for _, year := range years {
+		if strings.TrimSpace(year) == "" {
+			continue
+		}
+		if year == "unknown" {
+			hasUnknown = true
+			continue
+		}
+		if seen[year] {
+			continue
+		}
+		seen[year] = true
+		known = append(known, year)
+	}
+	slices.SortFunc(known, func(a, b string) int {
+		aNum, aOK := searchYearNumber(a)
+		bNum, bOK := searchYearNumber(b)
+		if aOK && bOK {
+			return cmp.Compare(bNum, aNum)
+		}
+		if aOK != bOK {
+			if aOK {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a, b)
+	})
+	options := make([]string, 1, len(known)+2)
+	options[0] = all
+	options = append(options, known...)
+	if hasUnknown {
+		options = append(options, unknownYearOption)
+	}
+	return options
+}
+
+func searchYearOptions(items []searchResult) []string {
+	years := make([]string, 0, len(items))
+	for _, item := range items {
+		years = append(years, item.Year)
+	}
+	return sortedSearchYearOptions(allYears, years)
+}
+
+func searchGroupYearOptions(groups []searchGroup) []string {
+	years := make([]string, 0, len(groups))
+	for _, group := range groups {
+		years = append(years, groupDisplayYear(group))
+	}
+	return sortedSearchYearOptions(allYears, years)
+}
+
+func searchFilterRow(source, title, year, order *ui.Signal[string], exactItems func() []searchResult, aggregate func() bool) {
+	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
+		ui.Select(source, func() []string {
+			items := exactItems()
+			if aggregate() {
+				groups := filterSearchGroups(aggregateSearchGroups(items), allSources, title.Get(), year.Get())
+				return searchGroupSourceOptions(groups)
+			}
+			return searchSourceOptions(filterSearchItems(items, allSources, title.Get(), year.Get()))
+		}).Label("来源").Style(touchStyle, s.MaxWidth(s.Fill))
+		ui.Select(title, func() []string {
+			items := exactItems()
+			if aggregate() {
+				groups := filterSearchGroups(aggregateSearchGroups(items), source.Get(), allTitles, year.Get())
+				return searchGroupTitleOptions(groups)
+			}
+			return searchTitleOptions(filterSearchItems(items, source.Get(), allTitles, year.Get()))
+		}).Label("标题").Style(touchStyle, s.MaxWidth(s.Fill))
+		ui.Select(year, func() []string {
+			items := exactItems()
+			if aggregate() {
+				groups := filterSearchGroups(aggregateSearchGroups(items), source.Get(), title.Get(), allYears)
+				return searchGroupYearOptions(groups)
+			}
+			return searchYearOptions(filterSearchItems(items, source.Get(), title.Get(), allYears))
+		}).Label("年份").Style(touchStyle, s.MaxWidth(s.Fill))
+		ui.Select(order, []string{defaultOrder, newestFirst, oldestFirst}).Label("排序").Style(touchStyle, s.MaxWidth(s.Fill))
+	})
+}
+
 func (a *app) searchResultsView() {
-	source, year, kind := ui.NewSignal(allSources), ui.NewSignal(allYears), ui.NewSignal(allTypes)
+	source, title, year := ui.NewSignal(allSources), ui.NewSignal(allTitles), ui.NewSignal(allYears)
 	order, showFilters := ui.NewSignal(defaultOrder), ui.NewSignal(false)
 	ui.Effect(func() {
 		a.submittedQuery.Get()
 		source.Set(allSources)
+		title.Set(allTitles)
 		year.Set(allYears)
-		kind.Set(allTypes)
 		order.Set(defaultOrder)
 	})
 
@@ -243,7 +747,7 @@ func (a *app) searchResultsView() {
 		ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 			ui.Text("搜索结果").Style(titleStyle, s.Grow(1))
 			if a.mobileConfig != nil {
-				ui.ButtonBase().Label("强制刷新搜索结果").Style(s.Width(40), s.Height(40), s.Align(s.Center), s.Justify(s.Center)).Disabled(a.busy).OnClick(func() { a.query.Set(a.submittedQuery.Peek()); a.searchNow() }).Children(func() {
+				ui.ButtonBase().Label("强制刷新搜索结果").Style(s.Width(40), s.Height(40), s.Align(s.Center), s.Justify(s.Center)).Disabled(a.busy).OnClick(func() { a.query.Set(a.submittedQuery.Peek()); a.searchNowWithRefresh(true) }).Children(func() {
 					ui.Icon(playbackIcon("M20 11a8 8 0 1 0-1 6 M20 4v7h-7")).Style(s.Width(18), s.Height(18), mutedStyle)
 				})
 			}
@@ -260,45 +764,52 @@ func (a *app) searchResultsView() {
 					a.searchToggle("聚合", a.aggregateSearch, func(p *settings, value bool) { p.AggregateSearch = value })
 					a.searchToggle("按片名过滤", a.exactSearch, func(p *settings, value bool) { p.ExactSearch = value })
 				})
-				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
-					values := []struct {
-						label, all string
-						target     *ui.Signal[string]
-						value      func(searchResult) string
-					}{
-						{"来源", allSources, source, searchSource},
-						{"年份", allYears, year, func(item searchResult) string { return item.Year }},
-						{"类型", allTypes, kind, func(item searchResult) string { return item.TypeName }},
-					}
-					for _, option := range values {
-						ui.Select(option.target, func() []string {
-							return searchOptions(a.results.Get(), option.all, option.value)
-						}).Label(option.label).Style(touchStyle, s.MaxWidth(s.Fill))
-					}
-					ui.Select(order, []string{defaultOrder, newestFirst, oldestFirst}).Label("排序").Style(touchStyle, s.MaxWidth(s.Fill))
-				})
+				searchFilterRow(source, title, year, order, func() []searchResult {
+					return searchExactResults(a.results.Get(), a.submittedQuery.Get(), a.exactSearch.Get())
+				}, func() bool { return a.aggregateSearch.Get() })
 			})
 		})
 		ui.Dynamic(func() {
 			items := a.results.Get()
-			matches := filterSearchResults(items, a.submittedQuery.Get(), source.Get(), year.Get(), kind.Get(),
-				order.Get(), a.exactSearch.Get(), a.aggregateSearch.Get())
+			query := a.submittedQuery.Get()
+			exactItems := searchExactResults(items, query, a.exactSearch.Get())
+			if a.aggregateSearch.Get() {
+				groups := filterSearchGroups(aggregateSearchGroups(exactItems), source.Get(), title.Get(), year.Get())
+				sortSearchGroups(groups, query, order.Get())
+				if a.busy.Get() {
+					ui.Text("正在搜索…").Style(mutedStyle)
+				} else if a.searched.Get() && len(groups) == 0 {
+					ui.Text("未找到相关结果").Style(mutedStyle)
+				}
+				if len(groups) > 0 {
+					ui.Text(fmt.Sprintf("%d 条结果 / 筛选前 %d 条", len(groups), len(exactItems))).Style(mutedStyle)
+					if a.mobileConfig != nil {
+						a.mobileGroupResults(groups)
+					} else {
+						cards := make([]searchResult, 0, len(groups))
+						for _, group := range groups {
+							if len(group.items) > 0 {
+								cards = append(cards, group.items[0])
+							}
+						}
+						mediaGrid(cards, a.resultCard)
+					}
+				}
+				return
+			}
+			matches := filterSearchItems(exactItems, source.Get(), title.Get(), year.Get())
+			sortSearchResults(matches, query, order.Get())
 			if a.busy.Get() {
 				ui.Text("正在搜索…").Style(mutedStyle)
 			} else if a.searched.Get() && len(matches) == 0 {
 				ui.Text("未找到相关结果").Style(mutedStyle)
 			}
 			if len(matches) > 0 {
-				ui.Text(fmt.Sprintf("%d 条结果 / 筛选前 %d 条", len(matches), len(items))).Style(mutedStyle)
-				if a.mobileConfig != nil && a.aggregateSearch.Get() {
-					all := filterSearchResults(items, a.submittedQuery.Get(), source.Get(), year.Get(), kind.Get(), order.Get(), a.exactSearch.Get(), false)
-					a.mobileResults(matches, all)
+				ui.Text(fmt.Sprintf("%d 条结果 / 筛选前 %d 条", len(matches), len(exactItems))).Style(mutedStyle)
+				if a.mobileConfig != nil {
+					mobileGrid(matches, 8, a.resultCard)
 				} else {
-					if a.mobileConfig != nil {
-						mobileGrid(matches, 8, a.resultCard)
-					} else {
-						mediaGrid(matches, a.resultCard)
-					}
+					mediaGrid(matches, a.resultCard)
 				}
 			}
 		})
@@ -340,45 +851,24 @@ func searchOptions(items []searchResult, all string, value func(searchResult) st
 }
 
 func filterSearchResults(items []searchResult, query, source, year, kind, order string, exact, aggregate bool) []searchResult {
-	query = strings.ToLower(strings.TrimSpace(query))
-	seen := make(map[[2]string]bool)
-	visible := make([]searchResult, 0, len(items))
-	for _, item := range items {
-		if (source != allSources && searchSource(item) != source) ||
-			(year != allYears && item.Year != year) ||
-			(kind != allTypes && item.TypeName != kind) {
-			continue
-		}
-		title := strings.ToLower(strings.TrimSpace(item.Title))
-		if exact && !strings.Contains(title, query) {
-			continue
-		}
-		key := [2]string{title, item.Year}
-		if aggregate && title != "" && item.Year != "" && item.Year != "unknown" {
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-		}
-		visible = append(visible, item)
+	exactItems := searchExactResults(items, query, exact)
+	title := allTitles
+	if kind != "" && kind != allTypes && kind != allTitles {
+		title = kind
 	}
-	if order != defaultOrder {
-		slices.SortStableFunc(visible, func(a, b searchResult) int {
-			if a.Year == "" || a.Year == "unknown" {
-				if b.Year == "" || b.Year == "unknown" {
-					return 0
-				}
-				return 1
+	if aggregate {
+		groups := filterSearchGroups(aggregateSearchGroups(exactItems), source, title, year)
+		sortSearchGroups(groups, query, order)
+		visible := make([]searchResult, 0, len(groups))
+		for _, group := range groups {
+			if len(group.items) > 0 {
+				visible = append(visible, group.items[0])
 			}
-			if b.Year == "" || b.Year == "unknown" {
-				return -1
-			}
-			if order == oldestFirst {
-				return strings.Compare(a.Year, b.Year)
-			}
-			return strings.Compare(b.Year, a.Year)
-		})
+		}
+		return visible
 	}
+	visible := filterSearchItems(exactItems, source, title, year)
+	sortSearchResults(visible, query, order)
 	return visible
 }
 func (a *app) mobileSearchField(edit func()) {

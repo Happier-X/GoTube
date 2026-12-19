@@ -44,7 +44,7 @@ func limitComments(in []timedComment, n int) []timedComment {
 }
 
 func phoneCloudFlags(p *settings) map[string]*bool {
-	return map[string]*bool{"saveLivePlayRecords": &p.SaveLive, "liveAutoSpeedTest": &p.LiveSpeed, "disableDuanjuVertical": &p.NoVertical, "tmdb_backdrop_disabled": &p.DisableBackdrop, "disableEpisodeTitleFetch": &p.DisableEpisodeTitles, "nextEpisodePreCache": &p.NextEpisodePreCache}
+	return map[string]*bool{"saveLivePlayRecords": &p.SaveLive, "liveAutoSpeedTest": &p.LiveSpeed, "disableDuanjuVertical": &p.NoVertical, "tmdb_backdrop_disabled": &p.DisableBackdrop, "disableEpisodeTitleFetch": &p.DisableEpisodeTitles, "nextEpisodePreCache": &p.NextEpisodePreCache, "exactSearch": &p.ExactSearch, "defaultAggregateSearch": &p.AggregateSearch}
 }
 func readPhoneSettings(p *settings, data map[string]string) int {
 	n := 0
@@ -165,8 +165,6 @@ func mergePhoneSettings(current cloudSettings, p settings) (map[string]string, e
 	for k, v := range phoneCloudFlags(&p) {
 		data[k] = strconv.FormatBool(*v)
 	}
-	data["exactSearch"] = strconv.FormatBool(p.ExactSearch)
-	data["defaultAggregateSearch"] = strconv.FormatBool(p.AggregateSearch)
 	data[continueWatchingKey] = strconv.FormatBool(!p.HideContinueWatching)
 	data["quickForwardSeconds"] = strconv.FormatInt(p.quickSeconds(), 10)
 	data["seekStepSeconds"] = strconv.FormatInt(p.seekSeconds(), 10)

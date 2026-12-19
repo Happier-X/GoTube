@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -281,6 +280,9 @@ func (a *app) signedInRoutes() {
 			}
 		})
 		ui.OnCleanup(func() { a.setVideoFullscreen(false) })
+	}
+	if runtime.GOOS == "android" {
+		a.androidBackShortcut()
 	}
 	a.router.View(func(r *ui.Route) {
 		switch {
@@ -1209,10 +1211,17 @@ func (a *app) signOut() {
 }
 
 func (a *app) searchNow() {
-	query := strings.TrimSpace(a.query.Get())
+	a.searchNowWithRefresh(false)
+}
+
+func (a *app) searchNowWithRefresh(refresh bool) {
+	query := normalizeSearchQuery(a.query.Get())
 	if query == "" {
 		a.notice.Set("请输入片名")
 		return
+	}
+	if a.query.Get() != query {
+		a.query.Set(query)
 	}
 
 	a.notice.Set("")
@@ -1235,11 +1244,12 @@ func (a *app) searchNow() {
 			defer stop()
 			_, _ = client.do(historyCtx, http.MethodPost, "/api/searchhistory", map[string]string{"keyword": query})
 		}()
-		err := client.streamSearch(ctx, query, func(batch []searchResult) {
+		err := client.streamSearch(ctx, query, refresh, func(batch []searchResult) {
+			batch = sortSearchBatchForNoOrder(batch, query)
 			a.win.Update(func() {
 				if a.api == client && current.Err() == nil {
 					a.resultsClient = client
-					a.results.Set(append(slices.Clone(a.results.Get()), batch...))
+					a.results.Set(mergeSearchResults(a.results.Get(), batch))
 				}
 			})
 		})

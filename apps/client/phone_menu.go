@@ -28,7 +28,7 @@ func phoneBackground(value func() string, shared ...bool) {
 			if len(shared) > 0 && shared[0] {
 				opacity = .45
 			}
-			netimage.Image(urls[rand.IntN(len(urls))], netimage.Options{MaxSide: 1280}).PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Opacity(opacity))
+			netimage.Image(urls[rand.IntN(len(urls))], netimage.Options{MaxSide: 720, NoFade: true}).PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Opacity(opacity))
 			if len(shared) > 0 && shared[0] {
 				view := ui.Current()
 				ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Dynamic(func() s.Attr {

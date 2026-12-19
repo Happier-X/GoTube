@@ -63,13 +63,7 @@ func (a *app) mobileBrowseShell(title string, content func()) {
 						}
 					})
 					if title == "电视直播" {
-						headerButton("返回上一级", upIcon, s.Palette.Text, func() {
-							if a.router.CanGoBack() {
-								a.router.Back()
-							} else {
-								a.router.Replace("/")
-							}
-						})
+						headerButton("返回上一级", upIcon, s.Palette.Text, a.androidBack)
 					}
 				})
 				ui.ButtonBase().Label("返回首页").Style(equalCellStyle).OnClick(func() {

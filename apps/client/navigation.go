@@ -1,12 +1,8 @@
 package main
 
 import (
-	"context"
-	"log"
 	"runtime"
-	"time"
 
-	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -28,7 +24,7 @@ func (a *app) androidSubpage(title string, content func()) {
 			ui.Row().Style(rowStyle, s.MinHeight(56), s.Padding(0, 12), s.Shrink(0), s.Background(s.Palette.Surface)).Children(func() {
 				ui.ButtonBase().Label("返回上一级").KeepFocus().
 					Style(s.Width(48), s.Height(48), s.Shrink(0), s.Align(s.Center), s.Justify(s.Center)).
-					OnClick(androidNavigateUp).Children(func() {
+					OnClick(a.androidBack).Children(func() {
 					ui.Icon(upIcon).Style(s.Width(24), s.Height(24), s.TextColor(s.Palette.Text))
 				})
 				ui.Text(title).Style(titleStyle, s.SingleLine(true), s.Grow(1), s.MinWidth(0))
@@ -38,14 +34,31 @@ func (a *app) androidSubpage(title string, content func()) {
 	})
 }
 
-func androidNavigateUp() {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := mygo.Native(moonAndroidPlugin).Call(ctx, "navigateUp", nil, nil); err != nil {
-			log.Printf("Android 返回失败: %v", err)
+func (a *app) androidBack() {
+	if a.fullscreen != nil && a.fullscreen.Peek() {
+		if a.exitFullscreen != nil {
+			a.exitFullscreen()
 		}
-	}()
+		return
+	}
+	if a.router == nil {
+		return
+	}
+	path := a.router.Path()
+	if path == "/" {
+		return
+	}
+	if a.router.CanGoBack() {
+		a.router.Back()
+		return
+	}
+	a.router.Replace("/")
+}
+
+func (a *app) androidBackShortcut() {
+	ui.Show(func() bool { return a.router != nil && a.router.Path() != "/" }, func() {
+		ui.Shortcut(0, ui.KeyBack, a.androidBack)
+	})
 }
 
 func (a *app) contentTitle(title string) {

@@ -20,8 +20,6 @@ import androidx.lifecycle.LifecycleOwner
 import java.util.UUID
 import android.view.WindowInsets
 import androidx.activity.ComponentActivity
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 import java.util.Calendar
@@ -89,20 +87,6 @@ class MoonAndroidPlugin : MyGoPlugin {
         attrs.screenBrightness = (levelStart + delta).coerceIn(.02f, 1f)
         window.attributes = attrs
         return (attrs.screenBrightness * 100).roundToInt()
-    }
-
-    private fun navigateUp(reply: PluginReply) {
-        val activity = PluginHost.activity as? ComponentActivity
-            ?: return reply.failure(PluginFailure("NoActivity", "Android activity is unavailable"))
-        val decor = activity.window.decorView
-        val ime = WindowInsetsCompat.Type.ime()
-        if (ViewCompat.getRootWindowInsets(decor)?.isVisible(ime) == true) {
-            WindowInsetsControllerCompat(activity.window, decor).hide(ime)
-        } else {
-            // Share MyGoActivity's lifecycle-owned callback with the system back gesture/key.
-            activity.onBackPressedDispatcher.onBackPressed()
-        }
-        reply.success(null)
     }
 
     @Suppress("DEPRECATION")
@@ -390,7 +374,6 @@ class MoonAndroidPlugin : MyGoPlugin {
             "saveVideoFrame" -> return saveVideoFrame(reply)
             "pickSubtitle" -> return pickSubtitle(reply)
             "castSettings", "telegram", "telegramBind", "openLive", "siteLogin" -> return launchAction(method, args, reply)
-            "navigateUp" -> return navigateUp(reply)
             "fullscreen" -> setFullscreen(args.optBoolean("enabled"))
             else -> return reply.failure(PluginFailure("NoMethod", method))
         }

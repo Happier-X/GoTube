@@ -131,6 +131,70 @@ func TestPlaybackBackClosesDialogAndFullscreenBeforeRoute(t *testing.T) {
 	}
 }
 
+func TestAndroidBackShortcutFallsBackToHomeWithoutHistory(t *testing.T) {
+	a := &app{router: ui.NewRouter("/browse/movie"), fullscreen: ui.NewSignal(false)}
+	tester := ui.NewTester(func() {
+		a.androidBackShortcut()
+		a.router.View(func(*ui.Route) {})
+	}, 420, 780)
+	defer tester.Close()
+
+	tester.Key(0, ui.KeyBack)
+	tester.Advance(time.Second)
+	if got := a.router.Path(); got != "/" {
+		t.Fatalf("back without history returned to %q", got)
+	}
+}
+
+func TestAndroidBackShortcutUsesHistoryFirst(t *testing.T) {
+	a := &app{router: ui.NewRouter("/browse/movie"), fullscreen: ui.NewSignal(false)}
+	tester := ui.NewTester(func() {
+		a.androidBackShortcut()
+		a.router.View(func(*ui.Route) {})
+	}, 420, 780)
+	defer tester.Close()
+
+	a.router.Push("/detail/demo/1")
+	tester.Advance(time.Second)
+	tester.Key(0, ui.KeyBack)
+	tester.Advance(time.Second)
+	if got := a.router.Path(); got != "/browse/movie" {
+		t.Fatalf("back with history returned to %q", got)
+	}
+}
+
+func TestAndroidBackShortcutLeavesHomeAlone(t *testing.T) {
+	a := &app{router: ui.NewRouter("/"), fullscreen: ui.NewSignal(false)}
+	handled := false
+	tester := ui.NewTester(func() {
+		ui.Shortcut(0, ui.KeyBack, func() { handled = true })
+		a.androidBackShortcut()
+		a.router.View(func(*ui.Route) {})
+	}, 420, 780)
+	defer tester.Close()
+
+	tester.Key(0, ui.KeyBack)
+	if !handled || a.router.Path() != "/" {
+		t.Fatalf("home intercepted back: handled=%t path=%q", handled, a.router.Path())
+	}
+}
+
+func TestAndroidSubpageBackButtonUpdatesRoute(t *testing.T) {
+	a := &app{router: ui.NewRouter("/detail/demo/1"), fullscreen: ui.NewSignal(false)}
+	tester := ui.NewTester(func() {
+		a.androidSubpage("详情", func() { ui.Text("内容") })
+	}, 420, 780)
+	defer tester.Close()
+
+	if err := tester.Click("返回上一级"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(time.Second)
+	if got := a.router.Path(); got != "/" {
+		t.Fatalf("top back button returned to %q", got)
+	}
+}
+
 func TestHistoryMutationsRespectSubmissionOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := &apiClient{}

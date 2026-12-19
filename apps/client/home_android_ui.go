@@ -224,6 +224,7 @@ func (a *app) androidHomeSection(section homeSection, tmdbBase func() string) {
 	switch section.id {
 	case "hotDuanju":
 		homeOptional(a, "/api/duanju/recommends", func(items []searchResult) {
+			items = items[:min(20, len(items))]
 			a.homeHeading(section.title, section.more)
 			homeShelf(section.title, 96, items, a.shortCard)
 		})
@@ -233,6 +234,7 @@ func (a *app) androidHomeSection(section homeSection, tmdbBase func() string) {
 			slices.SortStableFunc(items, func(a, b upcomingTitle) int {
 				return strings.Compare(firstNonempty(a.Date, "9999"), firstNonempty(b.Date, "9999"))
 			})
+			items = items[:min(20, len(items))]
 			a.homeHeading(section.title, section.more)
 			homeShelf(section.title, 96, items, func(item upcomingTitle) {
 				poster := ""
@@ -251,9 +253,7 @@ func (a *app) androidHomeSection(section homeSection, tmdbBase func() string) {
 			listPage(a, func(ctx context.Context, client *apiClient) ([]recommendation, error) {
 				return client.recommendations(ctx, kind)
 			}, func() { reload.Set(reload.Peek() + 1) }, func(items []recommendation) {
-				if kind != "anime" {
-					items = items[:min(20, len(items))]
-				}
+				items = items[:min(20, len(items))]
 				homeShelf(section.title, 96, items, func(item recommendation) {
 					a.ratedCard(item.Title, item.Year, item.Poster, item.Rate)
 				})
@@ -345,10 +345,14 @@ func (b phoneBadges) card(title, meta, poster string, ratio, progress float64, o
 	}
 	button.Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Box().Style(s.Width(s.Fill), s.AspectRatio(ratio), s.Radius(12), s.Overflow(s.Clip), s.Background(s.Palette.Border)).Children(func() {
-				if isAllowedPlaybackURL(poster) {
-					netimage.Image(poster, netimage.Options{MaxSide: 360}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(12))
-				}
+			cover := ui.Box().Style(s.Width(s.Fill), s.AspectRatio(ratio), s.Radius(12), s.Overflow(s.Clip), s.Background(s.Palette.Border))
+			near := cover.InView(ui.InViewOptions{Margin: s.Pad(240)})
+			cover.Children(func() {
+				ui.Show(near.Get, func() {
+					if isAllowedPlaybackURL(poster) {
+						netimage.Image(poster, netimage.Options{MaxSide: 360, NoFade: true}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(12))
+					}
+				})
 				b.draw()
 			})
 			if progress >= 0 {

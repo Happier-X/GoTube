@@ -251,13 +251,14 @@ func (c *apiClient) search(ctx context.Context, query string) ([]searchResult, e
 }
 
 func (c *apiClient) searchScoped(ctx context.Context, query string, special bool) ([]searchResult, error) {
-	path := "/api/search?q=" + url.QueryEscape(query)
-	if special {
-		if !c.scope.enabled() {
-			return nil, errSpecialDisabled
-		}
-		path += "&special=1"
+	return c.searchScopedOptions(ctx, query, special, false, false)
+}
+
+func (c *apiClient) searchScopedOptions(ctx context.Context, query string, special, fresh, refresh bool) ([]searchResult, error) {
+	if special && !c.scope.enabled() {
+		return nil, errSpecialDisabled
 	}
+	path := searchAPIPath("/api/search", query, special, fresh, refresh)
 	data, err := c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
@@ -268,7 +269,7 @@ func (c *apiClient) searchScoped(ctx context.Context, query string, special bool
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("搜索响应格式无效：%w", err)
 	}
-	return c.scope.filter(out.Results, special), nil
+	return c.scope.filter(mergeSearchResults(nil, out.Results), special), nil
 }
 
 // detail 取详情；fresh 为真时走播放页专用的 /api/source-detail 并带 fresh=1，

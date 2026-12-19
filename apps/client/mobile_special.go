@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -126,13 +125,20 @@ func (a *app) specialSearch() {
 	}
 	keyword, query := ui.NewSignal(""), ui.NewSignal("")
 	refresh := ui.NewSignal(0)
+	forceRefresh := false
 	submit := func() {
-		q := strings.TrimSpace(keyword.Peek())
-		if q != "" && q == query.Peek() {
-			refresh.Set(refresh.Peek() + 1)
-		} else {
-			query.Set(q)
+		q := normalizeSearchQuery(keyword.Peek())
+		if q == "" {
+			return
 		}
+		keyword.Set(q)
+		if q == query.Peek() {
+			forceRefresh = true
+			refresh.Set(refresh.Peek() + 1)
+			return
+		}
+		forceRefresh = false
+		query.Set(q)
 	}
 	ui.Column().Style(pageStyle).Children(func() {
 		ui.Row().Style(rowStyle).Children(func() {
@@ -154,22 +160,38 @@ func (a *app) specialSearch() {
 						ui.Text("输入片名搜索当前账号可用的特殊源").Style(mutedStyle)
 						return
 					}
-					listPage(a, func(ctx context.Context, c *apiClient) ([]searchResult, error) { return c.searchScoped(ctx, q, true) }, submit, func(items []searchResult) {
-						sources := searchOptions(items, allSources, searchSource)
-						source := ui.NewSignal(sources[0])
-						ui.Select(source, sources).Style(touchStyle)
+					requestedRefresh := forceRefresh
+					listPage(a, func(ctx context.Context, c *apiClient) ([]searchResult, error) {
+						return c.searchScopedOptions(ctx, q, true, true, requestedRefresh)
+					}, submit, func(items []searchResult) {
+						source, title, year := ui.NewSignal(allSources), ui.NewSignal(allTitles), ui.NewSignal(allYears)
+						order := ui.NewSignal(defaultOrder)
 						ui.Dynamic(func() {
-							all := filterSearchResults(items, q, source.Get(), allYears, allTypes, defaultOrder, a.exactSearch.Get(), false)
-							if len(all) == 0 {
-								ui.Text("没有匹配的结果").Style(mutedStyle)
+							exactItems := searchExactResults(items, q, a.exactSearch.Get())
+							if a.aggregateSearch.Get() {
+								groups := aggregateSearchGroups(exactItems)
+								searchFilterRow(source, title, year, order, func() []searchResult { return exactItems }, func() bool { return true })
+								ui.Dynamic(func() {
+									matches := filterSearchGroups(groups, source.Get(), title.Get(), year.Get())
+									sortSearchGroups(matches, q, order.Get())
+									if len(matches) == 0 {
+										ui.Text("没有匹配的结果").Style(mutedStyle)
+										return
+									}
+									a.mobileGroupResults(matches)
+								})
 								return
 							}
-							if a.aggregateSearch.Get() {
-								matches := filterSearchResults(items, q, source.Get(), allYears, allTypes, defaultOrder, a.exactSearch.Get(), true)
-								a.mobileResults(matches, all)
-							} else {
-								mobileGrid(all, 8, a.resultCard)
-							}
+							searchFilterRow(source, title, year, order, func() []searchResult { return exactItems }, func() bool { return false })
+							ui.Dynamic(func() {
+								matches := filterSearchItems(exactItems, source.Get(), title.Get(), year.Get())
+								sortSearchResults(matches, q, order.Get())
+								if len(matches) == 0 {
+									ui.Text("没有匹配的结果").Style(mutedStyle)
+									return
+								}
+								mobileGrid(matches, 8, a.resultCard)
+							})
 						})
 					})
 				})

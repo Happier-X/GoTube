@@ -43,8 +43,8 @@ type settings struct {
 	Comments               commentOptions `json:"comments,omitzero"`
 	AnnouncementDigest     string         `json:"announcement_digest,omitempty"`
 	HomeModules            []homeModule   `json:"home_modules,omitempty"`
-	ExactSearch            bool           `json:"exact_search,omitempty"`
-	AggregateSearch        bool           `json:"aggregate_search,omitempty"`
+	ExactSearch            bool           `json:"exact_search"`
+	AggregateSearch        bool           `json:"aggregate_search"`
 	HideContinueWatching   bool           `json:"hide_continue_watching,omitempty"`
 	SiteURL                string         `json:"site_url"`
 	Username               string         `json:"username"`
@@ -58,6 +58,35 @@ type settings struct {
 	SeekSeconds            int64          `json:"seek_seconds,omitempty"`
 	IntroSeconds           int64          `json:"intro_seconds,omitempty"`
 	OutroSeconds           int64          `json:"outro_seconds,omitempty"`
+}
+
+func defaultSettings() settings {
+	return settings{ExactSearch: true, AggregateSearch: true}
+}
+
+// UnmarshalJSON keeps the web defaults (both search options on) for older
+// settings files, while persisting an explicit false once the user turns it off.
+func (s *settings) UnmarshalJSON(data []byte) error {
+	type alias settings
+	aux := struct {
+		*alias
+		ExactSearch     *bool `json:"exact_search"`
+		AggregateSearch *bool `json:"aggregate_search"`
+	}{alias: (*alias)(s)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if aux.ExactSearch == nil {
+		s.ExactSearch = true
+	} else {
+		s.ExactSearch = *aux.ExactSearch
+	}
+	if aux.AggregateSearch == nil {
+		s.AggregateSearch = true
+	} else {
+		s.AggregateSearch = *aux.AggregateSearch
+	}
+	return nil
 }
 
 // sessionStore 是会话存储的平台边界：换 Keychain / keystore / 加密文件只改实现。
@@ -117,13 +146,15 @@ func (d *deviceStore) importNSHSession() error {
 			return err
 		}
 	}
-	return d.saveSettings(settings{
-		SiteURL: legacy["server"], Username: legacy["username"], LastQuery: legacy["last_search"],
-	})
+	saved := defaultSettings()
+	saved.SiteURL = legacy["server"]
+	saved.Username = legacy["username"]
+	saved.LastQuery = legacy["last_search"]
+	return d.saveSettings(saved)
 }
 
 func (d *deviceStore) loadSettings() settings {
-	var s settings
+	s := defaultSettings()
 	path := d.settingsPath()
 	if path == "" {
 		return s
@@ -134,7 +165,7 @@ func (d *deviceStore) loadSettings() settings {
 	}
 	if err := json.Unmarshal(data, &s); err != nil {
 		log.Printf("站点设置文件无法解析，按未配置处理：%v", err)
-		return settings{}
+		return defaultSettings()
 	}
 	return s
 }
