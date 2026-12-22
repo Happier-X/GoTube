@@ -1,9 +1,11 @@
 'use client';
 
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
 import { BackButton } from './BackButton';
+import { useCinemaNavigation } from './CinemaNavigation';
 import MobileBottomNav from './MobileBottomNav';
 import MobileHeader from './MobileHeader';
 import Sidebar from './Sidebar';
@@ -20,6 +22,9 @@ interface PageLayoutProps {
 
 const PageLayout = ({ children, activePath = '/', hideNavigation = false }: PageLayoutProps) => {
   const router = useRouter();
+  const { entries, tabs } = useCinemaNavigation();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const openSettings = () => setSettingsOpen(true);
   const [backgroundImage, setBackgroundImage] = useState('');
   const shouldShowSharedBackground = !hideNavigation && activePath !== '/play';
 
@@ -77,13 +82,20 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false }: Page
         {!hideNavigation && (
           <MobileHeader showBackButton={['/play', '/live'].includes(activePath)} />
         )}
+        {!hideNavigation && (
+          <div className='cinema-toolbar cinema-account-toolbar flex items-center gap-1 rounded-full px-1.5 py-1'>
+            <ThemeToggle />
+            <UserMenu isSettingsOpen={settingsOpen} setIsSettingsOpen={setSettingsOpen} />
+            <UpdateNotification />
+          </div>
+        )}
 
         {/* 主要布局容器 */}
         <div className='relative z-10 flex md:grid md:grid-cols-[auto_1fr] w-full min-h-screen md:min-h-auto'>
           {/* 侧边栏 - 桌面端显示，移动端隐藏 */}
           {!hideNavigation && (
             <div className='hidden md:block'>
-              <Sidebar />
+              <Sidebar entries={entries} onSettings={openSettings} settingsOpen={settingsOpen} />
             </div>
           )}
 
@@ -96,15 +108,6 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false }: Page
               </div>
             )}
 
-            {/* 桌面端顶部按钮 */}
-            {!hideNavigation && (
-              <div className='cinema-toolbar absolute top-4 right-6 z-20 hidden md:flex items-center gap-1 rounded-full ui-surface px-1.5 py-1'>
-                <ThemeToggle />
-                <UserMenu />
-                <UpdateNotification />
-              </div>
-            )}
-
             {/* 主内容 */}
             <main
               className={hideNavigation ? 'flex-1 min-h-0' : 'flex-1 md:min-h-0 mb-14 md:mb-0 md:mt-0 mt-[calc(3rem+var(--safe-top))]'}
@@ -112,6 +115,13 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false }: Page
                 paddingBottom: hideNavigation ? 0 : 'calc(3.5rem + env(safe-area-inset-bottom))',
               }}
             >
+              {!hideNavigation && tabs.length > 0 && (
+                <nav className='cinema-subnav scrollbar-hide' aria-label={tabs[0].href === '/live' ? '直播分类' : '片库分类'}>
+                  {tabs.map(({ href, label, active }) => (
+                    <Link key={href} href={href} aria-current={active ? 'page' : undefined}>{label}</Link>
+                  ))}
+                </nav>
+              )}
               {children}
             </main>
           </div>
@@ -120,7 +130,7 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false }: Page
         {/* 移动端底部导航 */}
         {!hideNavigation && (
           <div className='md:hidden'>
-            <MobileBottomNav activePath={activePath} />
+            <MobileBottomNav entries={entries} onSettings={openSettings} settingsOpen={settingsOpen} />
           </div>
         )}
       </div>

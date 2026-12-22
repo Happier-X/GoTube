@@ -1,5 +1,6 @@
 'use client';
 
+import clsx from 'clsx';
 import { AlertTriangle, Check, History, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -20,7 +21,7 @@ type PlayRecordItem = PlayRecord & {
 
 interface PlayRecordsPanelProps {
   isOpen: boolean;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
 const parseKey = (key: string) => {
@@ -167,17 +168,17 @@ export default function PlayRecordsPanel({
 
   return (
     <>
-      <div
+      {onClose && <div
         className='fixed inset-0 bg-black/50 backdrop-blur-sm z-[1000]'
         onClick={onClose}
-      />
+      />}
 
-      <div className='fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-4xl max-h-[85vh] bg-white dark:bg-gray-900 rounded-xl shadow-xl z-[1001] flex flex-col overflow-hidden'>
+      <div className={clsx('flex flex-col rounded-xl', onClose ? 'fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-4xl max-h-[85vh] bg-white dark:bg-gray-900 shadow-xl z-[1001] overflow-hidden' : 'cinema-library-panel')}>
         <div className='flex items-center justify-between px-6 py-4 border-b border-gray-200 dark:border-gray-700'>
           <div className='flex items-center gap-2'>
             <History className='w-5 h-5 text-sky-500' />
             <h3 className='text-lg font-bold text-gray-800 dark:text-gray-200'>
-              播放记录
+              {onClose ? '播放记录' : '观影历史'}
             </h3>
             {playRecords.length > 0 && (
               <span className='px-2 py-0.5 text-xs font-medium bg-sky-100 text-sky-800 dark:bg-sky-900/30 dark:text-sky-300 rounded-full'>
@@ -228,17 +229,17 @@ export default function PlayRecordsPanel({
                   </button>
                 </>
               ))}
-            <button
+            {onClose && <button
               onClick={onClose}
               className='w-8 h-8 p-1 rounded-full flex items-center justify-center text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors'
               aria-label='Close'
             >
               <X className='w-full h-full' />
-            </button>
+            </button>}
           </div>
         </div>
 
-        <div className='flex-1 overflow-y-auto p-6'>
+        <div className={clsx('flex-1', onClose ? 'overflow-y-auto p-6' : 'p-3 sm:p-6')}>
           {loading ? (
             <div className='flex items-center justify-center py-12'>
               <div className='w-8 h-8 border-4 border-sky-500 border-t-transparent rounded-full animate-spin'></div>

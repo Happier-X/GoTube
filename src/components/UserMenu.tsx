@@ -31,6 +31,7 @@ import {
   Star,
   Tablet,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -60,18 +61,22 @@ import Toast, { ToastProps } from './Toast';
 import TVRemotePanel from './tv/TVRemotePanel';
 import { useVersionCheck } from './VersionCheckProvider';
 import { VersionPanel } from './VersionPanel';
+import { useWatchRoomContextSafe } from './WatchRoomProvider';
 
 interface AuthInfo {
   username?: string;
   role?: 'owner' | 'admin' | 'user';
 }
 
-export const UserMenu: React.FC = () => {
+export const UserMenu: React.FC<{
+  isSettingsOpen: boolean;
+  setIsSettingsOpen: (open: boolean) => void;
+}> = ({ isSettingsOpen, setIsSettingsOpen }) => {
   const router = useRouter();
+  const watchRoom = useWatchRoomContextSafe();
   const { updateStatus, isChecking } = useVersionCheck();
   const [isOpen, setIsOpen] = useState(false);
   const [isProfileCenterOpen, setIsProfileCenterOpen] = useState(false);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
   const [isSubscribeOpen, setIsSubscribeOpen] = useState(false);
   const [isVersionPanelOpen, setIsVersionPanelOpen] = useState(false);
@@ -1679,6 +1684,22 @@ export const UserMenu: React.FC = () => {
     setIsCloudBackupDropdownOpen(false);
   };
 
+  useEffect(() => {
+    if (!isSettingsOpen) return;
+    setIsOpen(false);
+    const previousFocus = document.activeElement;
+    const focus = requestAnimationFrame(() => document.getElementById('cinema-settings-close')?.focus());
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsSettingsOpen(false);
+    };
+    document.addEventListener('keydown', escape);
+    return () => {
+      cancelAnimationFrame(focus);
+      document.removeEventListener('keydown', escape);
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+    };
+  }, [isSettingsOpen, setIsSettingsOpen]);
+
   // 设置相关的处理函数
   const handleAggregateToggle = (value: boolean) => {
     setDefaultAggregateSearch(value);
@@ -2967,6 +2988,15 @@ export const UserMenu: React.FC = () => {
           </button>
 
           {/* 设置按钮 */}
+          {watchRoom?.isEnabled && (
+            <button
+              onClick={() => { setIsOpen(false); router.push('/watch-room'); }}
+              className='w-full px-3 py-2 text-left flex items-center gap-2.5 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-sm'
+            >
+              <Users className='w-4 h-4 text-gray-500 dark:text-gray-400' />
+              <span className='font-medium'>观影室</span>
+            </button>
+          )}
           <button
             onClick={handleSettings}
             className='w-full px-3 py-2 text-left flex items-center gap-2.5 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-sm'
@@ -3087,7 +3117,7 @@ export const UserMenu: React.FC = () => {
       />
 
       {/* 设置面板 */}
-      <div className='fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-xl max-h-[90vh] bg-white dark:bg-gray-900 rounded-xl shadow-xl z-[1001] flex flex-col'>
+      <div role='dialog' aria-modal='true' aria-label='本地设置' className='fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-xl max-h-[90vh] bg-white dark:bg-gray-900 rounded-xl shadow-xl z-[1001] flex flex-col'>
         {/* 内容容器 - 独立的滚动区域 */}
         <div
           className='flex-1 px-4 py-6 md:p-6 overflow-y-auto'
@@ -3156,6 +3186,7 @@ export const UserMenu: React.FC = () => {
               )}
             </div>
             <button
+              id='cinema-settings-close'
               onClick={handleCloseSettings}
               className='w-8 h-8 p-1 rounded-full flex items-center justify-center text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors'
               aria-label='Close'

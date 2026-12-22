@@ -2,7 +2,8 @@
 
 'use client';
 
-import { AlertTriangle,Star, X } from 'lucide-react';
+import clsx from 'clsx';
+import { AlertTriangle, Star, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -30,7 +31,7 @@ interface FavoriteItem {
 
 interface FavoritesPanelProps {
   isOpen: boolean;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
 export const FavoritesPanel: React.FC<FavoritesPanelProps> = ({
@@ -124,13 +125,13 @@ export const FavoritesPanel: React.FC<FavoritesPanelProps> = ({
   return (
     <>
       {/* 背景遮罩 */}
-      <div
+      {onClose && <div
         className='fixed inset-0 bg-black/50 backdrop-blur-sm z-[1000]'
         onClick={onClose}
-      />
+      />}
 
       {/* 收藏面板 */}
-      <div className='fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-4xl max-h-[85vh] bg-white dark:bg-gray-900 rounded-xl shadow-xl z-[1001] flex flex-col overflow-hidden'>
+      <div className={clsx('flex flex-col rounded-xl', onClose ? 'fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-4xl max-h-[85vh] bg-white dark:bg-gray-900 shadow-xl z-[1001] overflow-hidden' : 'cinema-library-panel')}>
         {/* 标题栏 */}
         <div className='flex items-center justify-between px-6 py-4 border-b border-gray-200 dark:border-gray-700'>
           <div className='flex items-center gap-2'>
@@ -153,18 +154,18 @@ export const FavoritesPanel: React.FC<FavoritesPanelProps> = ({
                 清空全部
               </button>
             )}
-            <button
+            {onClose && <button
               onClick={onClose}
               className='w-8 h-8 p-1 rounded-full flex items-center justify-center text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors'
               aria-label='Close'
             >
               <X className='w-full h-full' />
-            </button>
+            </button>}
           </div>
         </div>
 
         {/* 收藏列表 */}
-        <div className='flex-1 overflow-y-auto p-6'>
+        <div className={clsx('flex-1', onClose ? 'overflow-y-auto p-6' : 'p-3 sm:p-6')}>
           {loading ? (
             <div className='flex items-center justify-center py-12'>
               <div className='w-8 h-8 border-4 border-yellow-500 border-t-transparent rounded-full animate-spin'></div>
