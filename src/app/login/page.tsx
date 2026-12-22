@@ -338,7 +338,7 @@ function LoginPageClient() {
 
   return (
     <div
-      className='relative min-h-screen flex items-center justify-center px-4 overflow-hidden'
+      className='cinema-web cinema-login relative min-h-screen flex items-center justify-center px-4 py-12 overflow-hidden'
       style={backgroundImage ? {
         backgroundImage: `url(${backgroundImage})`,
         backgroundSize: 'cover',
@@ -349,8 +349,8 @@ function LoginPageClient() {
       <div className='absolute top-4 right-4'>
         <ThemeToggle />
       </div>
-      <div className='relative z-10 w-full max-w-md rounded-3xl bg-gradient-to-b from-white/90 via-white/70 to-white/40 dark:from-zinc-900/90 dark:via-zinc-900/70 dark:to-zinc-900/40 shadow-2xl p-10 dark:border dark:border-zinc-800'>
-        <h1 className='text-green-600 tracking-tight text-center text-3xl font-extrabold mb-8 bg-clip-text drop-shadow-sm'>
+      <div className='cinema-login-panel relative z-10 w-full max-w-md rounded-2xl p-6 sm:p-10'>
+        <h1 className='cinema-brand tracking-tight text-center text-3xl font-extrabold mb-8'>
           {siteName}
         </h1>
         <form onSubmit={handleSubmit} className='space-y-8'>
@@ -440,7 +440,7 @@ function LoginPageClient() {
               !password || loading || (shouldAskUsername && !username) ||
               (siteConfig?.LoginRequireTurnstile && !turnstileToken)
             }
-            className='inline-flex w-full justify-center rounded-lg bg-green-600 py-3 text-base font-semibold text-white shadow-lg transition-all duration-200 hover:from-green-600 hover:to-blue-600 disabled:cursor-not-allowed disabled:opacity-50'
+            className='cinema-button cinema-button-primary w-full disabled:cursor-not-allowed disabled:opacity-50'
           >
             {loading ? '登录中...' : '登录'}
           </button>

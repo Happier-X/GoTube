@@ -21,6 +21,7 @@ import { DoubanItem } from '@/lib/types';
 import { base58Encode, processImageUrl } from '@/lib/utils';
 
 import AIChatPanel from '@/components/AIChatPanel';
+import CinemaHero, { CinemaFeature } from '@/components/CinemaHero';
 import ContinueWatching from '@/components/ContinueWatching';
 import FireworksCanvas from '@/components/FireworksCanvas';
 import HttpWarningDialog from '@/components/HttpWarningDialog';
@@ -49,7 +50,9 @@ function HomeClient() {
     BangumiCalendarData[]
   >([]);
   const [loading, setLoading] = useState(true);
-  const { announcement, announcementDisplayMode } = useSite();
+  const { announcement, announcementDisplayMode, siteName } = useSite();
+  const [heroItems, setHeroItems] = useState<CinemaFeature[]>([]);
+  const [activeHero, setActiveHero] = useState<CinemaFeature>();
   // 首页模块配置状态
   const [homeModules, setHomeModules] = useState<HomeModule[]>([
     { id: 'hotMovies', name: '热门电影', enabled: true, order: 0 },
@@ -67,13 +70,40 @@ function HomeClient() {
   const [showAIChat, setShowAIChat] = useState(false);
   const [aiEnabled, setAiEnabled] = useState(false);
   const [aiDefaultMessageNoVideo, setAiDefaultMessageNoVideo] = useState(
-    '你好！我是MoonTVPlus的AI影视助手。想看什么电影或剧集？需要推荐吗？'
+    '你好！我是 GoTube 的 AI 影视助手。想看什么电影或剧集？需要推荐吗？'
   );
   const [sourceSearchEnabled, setSourceSearchEnabled] = useState(true);
   const [showDirectPlayDialog, setShowDirectPlayDialog] = useState(false);
   const [directPlayUrl, setDirectPlayUrl] = useState('');
   const [directPlaySubmitting, setDirectPlaySubmitting] = useState(false);
   const [toast, setToast] = useState<ToastProps | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/tmdb/trending', { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const result = await response.json();
+        if (result.code !== 200 || !Array.isArray(result.list) || controller.signal.aborted) return;
+        setHeroItems(
+          (result.list as TMDBItem[])
+            .filter((item) => item.title && item.backdrop_path)
+            .slice(0, 6)
+            .map((item) => ({
+              title: item.title,
+              type: item.media_type,
+              backdrop: getTMDBImageUrl(item.backdrop_path ?? null, 'w1280'),
+              year: item.release_date?.match(/^[0-9]{4}/)?.[0],
+              rate: item.vote_average > 0 ? item.vote_average.toFixed(1) : undefined,
+              description: item.overview,
+            }))
+        );
+      })
+      .catch(() => {
+        // The stage can still use the regular home recommendations.
+      });
+    return () => controller.abort();
+  }, []);
 
   const handleDirectPlay = () => {
     setDirectPlayUrl('');
@@ -410,6 +440,8 @@ function HomeClient() {
                     <div
                       key={movie.id}
                       className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
+                      onMouseEnter={() => setActiveHero({ ...movie, type: 'movie' })}
+                      onFocus={() => setActiveHero({ ...movie, type: 'movie' })}
                     >
                       <VideoCard
                         id={movie.id}
@@ -586,6 +618,8 @@ function HomeClient() {
                     <div
                       key={tvShow.id}
                       className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
+                      onMouseEnter={() => setActiveHero({ ...tvShow, type: 'tv' })}
+                      onFocus={() => setActiveHero({ ...tvShow, type: 'tv' })}
                     >
                       <VideoCard
                         id={tvShow.id}
@@ -693,16 +727,47 @@ function HomeClient() {
     }
   };
 
+  const featuredMovie = hotMovies[0];
+  const featuredShow = hotTvShows[0];
+  const fallbackFeature: CinemaFeature | undefined = featuredMovie
+    ? { ...featuredMovie, type: 'movie' }
+    : featuredShow
+    ? { ...featuredShow, type: 'tv' }
+    : undefined;
+
   return (
     <PageLayout>
       <FireworksCanvas />
-      {/* 桌面端为主题和账号入口留出紧凑顶栏，移动端沿用固定页头。 */}
-      <div className='px-2 sm:px-10 pt-3 md:pt-16 pb-4 sm:pb-8 overflow-visible'>
-        <div className='ui-page'>
+      <CinemaHero
+        feature={activeHero || heroItems[0] || fallbackFeature}
+        title={siteName}
+        loading={loading}
+      >
+        <Link href='/douban?type=movie' className='cinema-button'>浏览影片</Link>
+      </CinemaHero>
+      <div className='ui-page cinema-home-content'>
+        {heroItems.length > 1 && (
+          <div className='cinema-feature-list' role='group' aria-label='精选影片'>
+            {heroItems.map((item, index) => (
+              <button
+                key={item.title + index}
+                type='button'
+                className='cinema-feature-option'
+                aria-pressed={(activeHero || heroItems[0]) === item}
+                onMouseEnter={() => setActiveHero(item)}
+                onFocus={() => setActiveHero(item)}
+                onClick={() => setActiveHero(item)}
+              >
+                {item.title}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className='cinema-home-sections'>
           {/* 首页内容 */}
           <>
             {/* 源站寻片和AI问片入口 */}
-            <div className='flex items-center justify-end gap-2 mb-6'>
+            <div className='cinema-utilities'>
               <button
                 onClick={handleDirectPlay}
                 className='ui-pill text-gray-600 hover:text-green-600 dark:text-gray-300 dark:hover:text-green-400'

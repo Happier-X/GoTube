@@ -10123,13 +10123,10 @@ function PlayPageClient() {
       {/* TMDB背景图 */}
       {tmdbBackdrop && (
         <div
-          className='fixed inset-0 z-0'
+          className='cinema-play-backdrop fixed inset-0 z-0 pointer-events-none'
+          aria-hidden='true'
           style={{
             backgroundImage: `url(${tmdbBackdrop})`,
-            backgroundSize: 'cover',
-            backgroundPosition: 'center',
-            backgroundRepeat: 'no-repeat',
-            filter: 'blur(5px) brightness(0.7)',
           }}
         />
       )}
@@ -10270,7 +10267,7 @@ function PlayPageClient() {
         </div>
       )}
 
-      <div className='relative z-10 flex flex-col gap-3 py-4 px-5 lg:px-[3rem] 2xl:px-20'>
+      <div className='cinema-play-content relative z-10 flex flex-col gap-3 py-4 px-5 lg:px-[3rem] 2xl:px-20'>
         {/* 第一行：影片标题 */}
         <div className='py-1'>
           <h1 className={`text-xl font-semibold flex items-center gap-2 flex-wrap ${tmdbBackdrop ? 'text-white' : 'text-gray-900 dark:text-gray-100'}`}>
@@ -10358,7 +10355,7 @@ function PlayPageClient() {
                 }`}
             >
               {/* 播放器容器 */}
-              <div className='relative w-full h-[300px] lg:flex-1 lg:min-h-0'>
+              <div className='relative w-full aspect-video lg:aspect-auto lg:flex-1 lg:min-h-0'>
                 <div
                   ref={artRef}
                   className='bg-black w-full h-full rounded-xl overflow-hidden shadow-lg'

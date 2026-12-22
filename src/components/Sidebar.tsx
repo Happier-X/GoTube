@@ -2,7 +2,7 @@
 
 'use client';
 
-import { Blend, Cat, Clover, Film, Globe, Home, Menu, Search, Star, Tv, TvMinimalPlay, Users } from 'lucide-react';
+import { Blend, Cat, Clover, Film, Globe, Home, Menu, Play, Search, Star, Tv, TvMinimalPlay, Users } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import {
@@ -35,9 +35,10 @@ const Logo = () => {
   return (
     <Link
       href='/'
-      className='flex items-center justify-center h-16 select-none hover:opacity-80 transition-opacity duration-200'
+      className='cinema-brand flex items-center gap-2 select-none hover:opacity-80 transition-opacity duration-200'
     >
-      <span className='text-2xl font-bold text-green-600 tracking-tight'>
+      <span className='cinema-brand-mark' aria-hidden='true'><Play size={15} fill='currentColor' /></span>
+      <span className='truncate text-xl font-bold tracking-tight'>
         {siteName}
       </span>
     </Link>
@@ -46,7 +47,6 @@ const Logo = () => {
 
 interface SidebarProps {
   onToggle?: (collapsed: boolean) => void;
-  activePath?: string;
 }
 
 // 在浏览器环境下通过全局变量缓存折叠状态，避免组件重新挂载时出现初始值闪烁
@@ -61,14 +61,11 @@ declare global {
   }
 }
 
-const Sidebar = ({ onToggle, activePath = '/' }: SidebarProps) => {
+const Sidebar = ({ onToggle }: SidebarProps) => {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const watchRoomContext = useWatchRoomContextSafe();
 
-  if (pathname === '/watch-room/screen') {
-    return null;
-  }
   // 若同一次 SPA 会话中已经读取过折叠状态，则直接复用，避免闪烁
   const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
     if (
@@ -84,7 +81,7 @@ const Sidebar = ({ onToggle, activePath = '/' }: SidebarProps) => {
   useLayoutEffect(() => {
     const saved = localStorage.getItem('sidebarCollapsed');
     if (saved !== null) {
-      const val = JSON.parse(saved);
+      const val = saved === 'true';
       setIsCollapsed(val);
       window.__sidebarCollapsed = val;
     }
@@ -100,18 +97,6 @@ const Sidebar = ({ onToggle, activePath = '/' }: SidebarProps) => {
       }
     }
   }, [isCollapsed]);
-
-  const [active, setActive] = useState(activePath);
-
-  useEffect(() => {
-    // 立即根据当前路径更新状态，不等待页面加载
-    const getCurrentFullPath = () => {
-      const queryString = searchParams.toString();
-      return queryString ? `${pathname}?${queryString}` : pathname;
-    };
-    const fullPath = getCurrentFullPath();
-    setActive(fullPath);
-  }, [pathname, searchParams]);
 
   const handleToggle = useCallback(() => {
     const newState = !isCollapsed;
@@ -237,122 +222,56 @@ const Sidebar = ({ onToggle, activePath = '/' }: SidebarProps) => {
     setMenuItems(items);
   }, [watchRoomContext?.isEnabled]);
 
+  if (pathname === '/watch-room/screen') return null;
+
+  const renderLink = (item: (typeof menuItems)[number], isActive: boolean) => (
+    <Link
+      key={item.href}
+      href={item.href}
+      aria-current={isActive ? 'page' : undefined}
+      aria-label={isCollapsed ? item.label : undefined}
+      title={isCollapsed ? item.label : undefined}
+      className='cinema-nav-link'
+    >
+      <item.icon size={19} aria-hidden='true' />
+      {!isCollapsed && <span>{item.label}</span>}
+    </Link>
+  );
+
   return (
     <SidebarContext.Provider value={contextValue}>
-      {/* 在移动端隐藏侧边栏 */}
       <div className='hidden md:flex'>
         <aside
           data-sidebar
-          className={`fixed top-0 left-0 h-screen ui-surface border-y-0 border-l-0 transition-all duration-300 z-10 ${isCollapsed ? 'w-16' : 'w-64'
-            }`}
-          style={{
-            backdropFilter: 'blur(20px)',
-            WebkitBackdropFilter: 'blur(20px)',
-          }}
+          data-collapsed={isCollapsed}
+          className={`cinema-sidebar fixed inset-y-0 left-0 z-20 flex flex-col transition-[width] duration-300 ${isCollapsed ? 'w-16' : 'w-64'}`}
         >
-          <div className='flex h-full flex-col'>
-            {/* 顶部 Logo 区域 */}
-            <div className='relative h-16'>
-              <div
-                className={`absolute inset-0 flex items-center justify-center transition-opacity duration-200 ${isCollapsed ? 'opacity-0' : 'opacity-100'
-                  }`}
-              >
-                <div className='w-[calc(100%-4rem)] flex justify-center'>
-                  {!isCollapsed && <Logo />}
-                </div>
-              </div>
-              <button
-                onClick={handleToggle}
-                className={`absolute top-1/2 -translate-y-1/2 flex items-center justify-center w-8 h-8 rounded-lg text-gray-500 hover:text-gray-700 hover:bg-gray-100/50 transition-colors duration-200 z-10 dark:text-gray-400 dark:hover:text-gray-200 dark:hover:bg-gray-700/50 ${isCollapsed ? 'left-1/2 -translate-x-1/2' : 'right-2'
-                  }`}
-              >
-                <Menu className='h-4 w-4' />
-              </button>
-            </div>
-
-            {/* 首页和搜索导航 */}
-            <nav className='px-2 mt-4 space-y-1'>
-              <Link
-                href='/'
-                prefetch={false}
-                onClick={(e) => {
-                  // 确保点击事件立即生效，不被其他状态更新阻塞
-                  e.currentTarget.blur();
-                }}
-                data-active={active === '/'}
-                className={`group relative flex items-center justify-start gap-3 rounded-xl px-2 py-2 pl-4 min-h-[40px] text-sm font-medium text-gray-600 transition-all duration-200 hover:bg-gray-500/10 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-gray-100 data-[active=true]:bg-green-600 data-[active=true]:text-white data-[active=true]:shadow-sm before:absolute before:left-0 before:top-1/2 before:h-5 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-green-600 before:opacity-0 before:transition-opacity data-[active=true]:before:opacity-100 dark:data-[active=true]:bg-green-600 ${isCollapsed ? 'w-full max-w-none mx-0' : 'mx-0'
-                  }`}
-              >
-                <div className='w-4 h-4 flex items-center justify-center shrink-0'>
-                  <Home className='h-4 w-4 text-gray-400 transition-colors group-hover:text-gray-700 group-data-[active=true]:text-white dark:text-gray-500 dark:group-hover:text-gray-200' />
-                </div>
-                {!isCollapsed && (
-                  <span className='whitespace-nowrap transition-opacity duration-200 opacity-100'>
-                    首页
-                  </span>
-                )}
-              </Link>
-              <Link
-                href={searchHref}
-                data-active={active === searchHref}
-                className={`group relative flex items-center justify-start gap-3 rounded-xl px-2 py-2 pl-4 min-h-[40px] text-sm font-medium text-gray-600 transition-all duration-200 hover:bg-gray-500/10 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-gray-100 data-[active=true]:bg-green-600 data-[active=true]:text-white data-[active=true]:shadow-sm before:absolute before:left-0 before:top-1/2 before:h-5 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-green-600 before:opacity-0 before:transition-opacity data-[active=true]:before:opacity-100 dark:data-[active=true]:bg-green-600 ${isCollapsed ? 'w-full max-w-none mx-0' : 'mx-0'
-                  }`}
-              >
-                <div className='w-4 h-4 flex items-center justify-center shrink-0'>
-                  <Search className='h-4 w-4 text-gray-400 transition-colors group-hover:text-gray-700 group-data-[active=true]:text-white dark:text-gray-500 dark:group-hover:text-gray-200' />
-                </div>
-                {!isCollapsed && (
-                  <span className='whitespace-nowrap transition-opacity duration-200 opacity-100'>
-                    搜索
-                  </span>
-                )}
-              </Link>
-            </nav>
-
-            {/* 菜单项 */}
-            <div className='flex-1 overflow-y-auto px-2 pt-4'>
-              <div className='space-y-1'>
-                {menuItems.map((item) => {
-                  // 检查当前路径是否匹配这个菜单项
-                  const typeMatch = item.href.match(/type=([^&]+)/)?.[1];
-
-                  // 解码URL以进行正确的比较
-                  const decodedActive = decodeURIComponent(active);
-                  const decodedItemHref = decodeURIComponent(item.href);
-
-                  // 提取路径名（不包含查询参数）
-                  const activePathname = decodedActive.split('?')[0];
-                  const itemPathname = decodedItemHref.split('?')[0];
-
-                  const isActive =
-                    decodedActive === decodedItemHref ||
-                    (decodedActive.startsWith('/douban') &&
-                      decodedActive.includes(`type=${typeMatch}`)) ||
-                    // 对于没有type参数的路径，只比较路径名
-                    (!typeMatch && activePathname === itemPathname);
-                  const Icon = item.icon;
-                  return (
-                    <Link
-                      key={item.label}
-                      href={item.href}
-                      data-active={isActive}
-                      className={`group relative flex items-center justify-start gap-3 rounded-xl px-2 py-2 pl-4 min-h-[40px] text-sm font-medium text-gray-600 transition-all duration-200 hover:bg-gray-500/10 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-gray-100 data-[active=true]:bg-green-600 data-[active=true]:text-white data-[active=true]:shadow-sm before:absolute before:left-0 before:top-1/2 before:h-5 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-green-600 before:opacity-0 before:transition-opacity data-[active=true]:before:opacity-100 dark:data-[active=true]:bg-green-600 ${isCollapsed ? 'w-full max-w-none mx-0' : 'mx-0'
-                        }`}
-                    >
-                      <div className='w-4 h-4 flex items-center justify-center shrink-0'>
-                        <Icon className='h-4 w-4 text-gray-400 transition-colors group-hover:text-gray-700 group-data-[active=true]:text-white dark:text-gray-500 dark:group-hover:text-gray-200' />
-                      </div>
-                      {!isCollapsed && (
-                        <span className='whitespace-nowrap transition-opacity duration-200 opacity-100'>
-                          {item.label}
-                        </span>
-                      )}
-                    </Link>
-                  );
-                })}
-              </div>
-            </div>
+          <div className='cinema-sidebar-header'>
+            {!isCollapsed && <Logo />}
+            <button
+              type='button'
+              onClick={handleToggle}
+              className='cinema-sidebar-toggle'
+              aria-expanded={!isCollapsed}
+              aria-label={isCollapsed ? '展开导航' : '收起导航'}
+              title={isCollapsed ? '展开导航' : '收起导航'}
+            >
+              <Menu size={19} aria-hidden='true' />
+            </button>
           </div>
+          <nav className='cinema-sidebar-nav' aria-label='主导航'>
+            {renderLink({ icon: Home, label: '首页', href: '/' }, pathname === '/')}
+            {renderLink({ icon: Search, label: '搜索', href: searchHref }, pathname === searchHref)}
+            <div className='cinema-sidebar-divider' />
+            {menuItems.map((item) => {
+              const [itemPath, query] = item.href.split('?');
+              const type = new URLSearchParams(query).get('type');
+              return renderLink(
+                item,
+                pathname === itemPath && (!type || searchParams.get('type') === type)
+              );
+            })}
+          </nav>
         </aside>
         <div
           className={`transition-all duration-300 sidebar-offset ${isCollapsed ? 'w-16' : 'w-64'

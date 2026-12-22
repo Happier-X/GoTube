@@ -1522,21 +1522,23 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
 
   return (
     <PageLayout activePath={searchBase}>
-      <div className='ui-page py-4 sm:py-8 overflow-visible mb-10'>
+      <div className='ui-page cinema-search py-5 sm:py-8 md:pt-20 overflow-visible mb-10'>
         {/* 搜索框 */}
         <div className='mb-0'>
-          <form onSubmit={handleSearch} className='max-w-2xl mx-auto'>
+          <form onSubmit={handleSearch} className='cinema-search-form'>
+            <h1 className='cinema-search-title'>搜片</h1>
             <div className='relative'>
               <Search className='absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-gray-400 dark:text-gray-500' />
               <input
                 id='searchInput'
+                aria-label='搜索影片'
                 type='text'
                 value={searchQuery}
                 onChange={handleInputChange}
                 onFocus={handleInputFocus}
                 placeholder='搜索电影、电视剧...'
                 autoComplete='off'
-                className='h-12 w-full rounded-full border border-gray-200/60 bg-white/90 py-3 pl-11 pr-12 text-sm text-gray-700 shadow-sm transition-shadow placeholder-gray-400 focus:border-green-500 focus:bg-white focus:outline-none focus:ring-4 focus:ring-green-500/15 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:placeholder-gray-500 dark:focus:bg-gray-800'
+                className='cinema-search-input h-12 w-full py-3 pl-11 pr-12 text-sm'
               />
 
               {/* 清除按钮 */}

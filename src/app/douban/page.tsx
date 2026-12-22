@@ -15,6 +15,7 @@ import {
 import { DoubanItem, DoubanResult } from '@/lib/types';
 
 import BangumiScheduleTimeline from '@/components/BangumiScheduleTimeline';
+import CinemaHero from '@/components/CinemaHero';
 import DoubanCardSkeleton from '@/components/DoubanCardSkeleton';
 import DoubanCustomSelector from '@/components/DoubanCustomSelector';
 import DoubanSelector from '@/components/DoubanSelector';
@@ -24,6 +25,7 @@ import VideoCard from '@/components/VideoCard';
 function DoubanPageClient() {
   const searchParams = useSearchParams();
   const [doubanData, setDoubanData] = useState<DoubanItem[]>([]);
+  const [featuredItem, setFeaturedItem] = useState<DoubanItem>();
   const [loading, setLoading] = useState(false);
   const [currentPage, setCurrentPage] = useState(0);
   const [hasMore, setHasMore] = useState(true);
@@ -778,20 +780,24 @@ function DoubanPageClient() {
     primarySelection === '每日放送' &&
     viewMode === 'schedule';
 
+  const featured = !isScheduleView && !loading && selectorsReady
+    ? doubanData.find((item) => item === featuredItem) || doubanData[0]
+    : undefined;
+
   return (
     <PageLayout activePath={getActivePath()}>
-      <div className='px-4 sm:px-10 py-4 sm:py-8 overflow-visible'>
+      <div className='cinema-browse'>
+        <CinemaHero
+          feature={featured && { ...featured, type: type === 'movie' ? 'movie' : undefined }}
+          title={getPageTitle()}
+          description={getPageDescription()}
+          loading={loading}
+        >
+          <a href='#browse-filters' className='cinema-button'>筛选影片</a>
+        </CinemaHero>
+      <div className='ui-page py-4 sm:py-8 overflow-visible'>
         {/* 页面标题和选择器 */}
-        <div className='mb-6 sm:mb-8 space-y-4 sm:space-y-6'>
-          {/* 页面标题 */}
-          <div>
-            <h1 className='text-2xl sm:text-3xl font-bold text-gray-800 mb-1 sm:mb-2 dark:text-gray-200'>
-              {getPageTitle()}
-            </h1>
-            <p className='text-sm sm:text-base text-gray-600 dark:text-gray-400'>
-              {getPageDescription()}
-            </p>
-          </div>
+        <div id='browse-filters' className='mb-6 sm:mb-8 scroll-mt-16'>
 
           {/* 选择器组件 */}
           {type !== 'custom' ? (
@@ -828,7 +834,7 @@ function DoubanPageClient() {
             <BangumiScheduleTimeline weekday={selectedWeekday} />
           ) : (
             /* 内容网格 */
-            <div className='justify-start grid grid-cols-3 gap-x-3 gap-y-10 px-0 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] sm:gap-x-6 sm:gap-y-14'>
+            <div className='cinema-poster-grid'>
               {loading || !selectorsReady
                 ? // 显示骨架屏
                   skeletonData.map((index) => (
@@ -836,7 +842,12 @@ function DoubanPageClient() {
                   ))
                 : // 显示实际数据
                   doubanData.map((item, index) => (
-                    <div key={`${item.title}-${index}`} className='w-full'>
+                    <div
+                      key={`${item.title}-${index}`}
+                      className='w-full min-w-0'
+                      onMouseEnter={() => setFeaturedItem(item)}
+                      onFocus={() => setFeaturedItem(item)}
+                    >
                       <VideoCard
                         from='douban'
                         title={item.title}
@@ -885,6 +896,7 @@ function DoubanPageClient() {
             <div className='text-center text-gray-500 py-8'>暂无相关内容</div>
           )}
         </div>
+      </div>
       </div>
     </PageLayout>
   );

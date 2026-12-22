@@ -989,6 +989,16 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
             return false;
           }}
         >
+          <button
+            type='button'
+            className='sr-only cinema-card-keyboard'
+            onClick={(event) => {
+              event.stopPropagation();
+              handleClick();
+            }}
+          >
+            {isUpcoming ? '查看上映时间' : '播放'}：{actualTitle}
+          </button>
           {/* 海报容器：不在外层 overflow-hidden，避免裁切来源数量浮层 */}
           <div
             className={`relative ui-poster ${

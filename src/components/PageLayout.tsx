@@ -62,7 +62,7 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false }: Page
 
   return (
     <VersionCheckProvider>
-      <div className='relative w-full min-h-screen overflow-hidden'>
+      <div className='cinema-web relative w-full min-h-screen overflow-hidden' data-fullscreen={hideNavigation}>
         {shouldShowSharedBackground && backgroundImage && (
           <>
             <div
@@ -83,7 +83,7 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false }: Page
           {/* 侧边栏 - 桌面端显示，移动端隐藏 */}
           {!hideNavigation && (
             <div className='hidden md:block'>
-              <Sidebar activePath={activePath} />
+              <Sidebar />
             </div>
           )}
 
@@ -98,7 +98,7 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false }: Page
 
             {/* 桌面端顶部按钮 */}
             {!hideNavigation && (
-              <div className='absolute top-3 right-6 z-20 hidden md:flex items-center gap-1 rounded-full ui-surface px-1.5 py-1 shadow-sm'>
+              <div className='cinema-toolbar absolute top-4 right-6 z-20 hidden md:flex items-center gap-1 rounded-full ui-surface px-1.5 py-1'>
                 <ThemeToggle />
                 <UserMenu />
                 <UpdateNotification />
@@ -107,9 +107,9 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false }: Page
 
             {/* 主内容 */}
             <main
-              className='flex-1 md:min-h-0 mb-14 md:mb-0 md:mt-0 mt-[calc(3rem+var(--safe-top))]'
+              className={hideNavigation ? 'flex-1 min-h-0' : 'flex-1 md:min-h-0 mb-14 md:mb-0 md:mt-0 mt-[calc(3rem+var(--safe-top))]'}
               style={{
-                paddingBottom: 'calc(3.5rem + env(safe-area-inset-bottom))',
+                paddingBottom: hideNavigation ? 0 : 'calc(3.5rem + env(safe-area-inset-bottom))',
               }}
             >
               {children}
