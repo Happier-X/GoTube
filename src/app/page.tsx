@@ -2,12 +2,7 @@
 
 'use client';
 
-import {
-  Bot,
-  ChevronRight,
-  Link as LinkIcon,
-  ListVideo,
-} from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import Link from 'next/link';
 import { Suspense, useEffect, useState } from 'react';
 
@@ -18,9 +13,8 @@ import {
 import { getDoubanCategories } from '@/lib/douban.client';
 import { getTMDBImageUrl, TMDBItem } from '@/lib/tmdb.client';
 import { DoubanItem } from '@/lib/types';
-import { base58Encode, processImageUrl } from '@/lib/utils';
+import { processImageUrl } from '@/lib/utils';
 
-import AIChatPanel from '@/components/AIChatPanel';
 import CinemaHero, { CinemaFeature } from '@/components/CinemaHero';
 import ContinueWatching from '@/components/ContinueWatching';
 import FireworksCanvas from '@/components/FireworksCanvas';
@@ -28,7 +22,6 @@ import HttpWarningDialog from '@/components/HttpWarningDialog';
 import PageLayout from '@/components/PageLayout';
 import ScrollableRow from '@/components/ScrollableRow';
 import { useSite } from '@/components/SiteProvider';
-import Toast, { ToastProps } from '@/components/Toast';
 import VideoCard from '@/components/VideoCard';
 
 // 首页模块配置接口
@@ -51,8 +44,7 @@ function HomeClient() {
   >([]);
   const [loading, setLoading] = useState(true);
   const { announcement, announcementDisplayMode, siteName } = useSite();
-  const [heroItems, setHeroItems] = useState<CinemaFeature[]>([]);
-  const [activeHero, setActiveHero] = useState<CinemaFeature>();
+  const [heroFeature, setHeroFeature] = useState<CinemaFeature>();
   // 首页模块配置状态
   const [homeModules, setHomeModules] = useState<HomeModule[]>([
     { id: 'hotMovies', name: '热门电影', enabled: true, order: 0 },
@@ -67,16 +59,6 @@ function HomeClient() {
 
   const [showAnnouncement, setShowAnnouncement] = useState(false);
   const [showHttpWarning, setShowHttpWarning] = useState(true);
-  const [showAIChat, setShowAIChat] = useState(false);
-  const [aiEnabled, setAiEnabled] = useState(false);
-  const [aiDefaultMessageNoVideo, setAiDefaultMessageNoVideo] = useState(
-    '你好！我是 GoTube 的 AI 影视助手。想看什么电影或剧集？需要推荐吗？'
-  );
-  const [sourceSearchEnabled, setSourceSearchEnabled] = useState(true);
-  const [showDirectPlayDialog, setShowDirectPlayDialog] = useState(false);
-  const [directPlayUrl, setDirectPlayUrl] = useState('');
-  const [directPlaySubmitting, setDirectPlaySubmitting] = useState(false);
-  const [toast, setToast] = useState<ToastProps | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -85,54 +67,27 @@ function HomeClient() {
         if (!response.ok) return;
         const result = await response.json();
         if (result.code !== 200 || !Array.isArray(result.list) || controller.signal.aborted) return;
-        setHeroItems(
-          (result.list as TMDBItem[])
-            .filter((item) => item.title && item.backdrop_path)
-            .slice(0, 6)
-            .map((item) => ({
-              title: item.title,
-              type: item.media_type,
-              backdrop: getTMDBImageUrl(item.backdrop_path ?? null, 'w1280'),
-              year: item.release_date?.match(/^[0-9]{4}/)?.[0],
-              rate: item.vote_average > 0 ? item.vote_average.toFixed(1) : undefined,
-              description: item.overview,
-            }))
+        const feature = (result.list as TMDBItem[]).find(
+          (item) => item.title && item.backdrop_path
         );
+        if (!feature || controller.signal.aborted) return;
+        setHeroFeature({
+          title: feature.title,
+          type: feature.media_type,
+          backdrop: getTMDBImageUrl(feature.backdrop_path ?? null, 'w1280'),
+          year: feature.release_date?.match(/^[0-9]{4}/)?.[0],
+          rate:
+            feature.vote_average > 0
+              ? feature.vote_average.toFixed(1)
+              : undefined,
+          description: feature.overview,
+        });
       })
       .catch(() => {
         // The stage can still use the regular home recommendations.
       });
     return () => controller.abort();
   }, []);
-
-  const handleDirectPlay = () => {
-    setDirectPlayUrl('');
-    setShowDirectPlayDialog(true);
-  };
-
-  const submitDirectPlay = async () => {
-    const trimmed = directPlayUrl.trim();
-    if (!trimmed) return;
-    setDirectPlaySubmitting(true);
-    try {
-      const encoded = base58Encode(trimmed);
-      if (!encoded) return;
-      const targetUrl = `/play?source=directplay&id=${encodeURIComponent(
-        encoded
-      )}`;
-      setShowDirectPlayDialog(false);
-      setDirectPlayUrl('');
-      window.location.assign(targetUrl);
-    } catch (error) {
-      setToast({
-        message: error instanceof Error ? error.message : '播放失败',
-        type: 'error',
-        onClose: () => setToast(null),
-      });
-    } finally {
-      setDirectPlaySubmitting(false);
-    }
-  };
 
   const loadHomeLayoutSettings = () => {
     if (typeof window === 'undefined') return;
@@ -174,32 +129,6 @@ function HomeClient() {
         handleHomeModulesUpdated
       );
     };
-  }, []);
-
-  // 检查AI功能是否启用
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const enabled =
-        (window as any).RUNTIME_CONFIG?.AI_ENABLED &&
-        (window as any).RUNTIME_CONFIG?.AI_ENABLE_HOMEPAGE_ENTRY;
-      setAiEnabled(enabled);
-
-      // 加载AI默认消息配置
-      const defaultMsg = (window as any).RUNTIME_CONFIG
-        ?.AI_DEFAULT_MESSAGE_NO_VIDEO;
-      if (defaultMsg) {
-        setAiDefaultMessageNoVideo(defaultMsg);
-      }
-    }
-  }, []);
-
-  // 检查源站寻片功能是否启用
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const enabled =
-        (window as any).RUNTIME_CONFIG?.ENABLE_SOURCE_SEARCH !== false;
-      setSourceSearchEnabled(enabled);
-    }
   }, []);
 
   // 检查公告弹窗状态
@@ -440,8 +369,6 @@ function HomeClient() {
                     <div
                       key={movie.id}
                       className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
-                      onMouseEnter={() => setActiveHero({ ...movie, type: 'movie' })}
-                      onFocus={() => setActiveHero({ ...movie, type: 'movie' })}
                     >
                       <VideoCard
                         id={movie.id}
@@ -618,8 +545,6 @@ function HomeClient() {
                     <div
                       key={tvShow.id}
                       className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
-                      onMouseEnter={() => setActiveHero({ ...tvShow, type: 'tv' })}
-                      onFocus={() => setActiveHero({ ...tvShow, type: 'tv' })}
                     >
                       <VideoCard
                         id={tvShow.id}
@@ -739,94 +664,24 @@ function HomeClient() {
     <PageLayout>
       <FireworksCanvas />
       <CinemaHero
-        feature={activeHero || heroItems[0] || fallbackFeature}
+        feature={heroFeature || fallbackFeature}
         title={siteName}
         loading={loading}
-      >
-        <Link href='/douban?type=movie' className='cinema-button'>浏览影片</Link>
-      </CinemaHero>
+      />
       <div className='ui-page cinema-home-content'>
-        {heroItems.length > 1 && (
-          <div className='cinema-feature-list' role='group' aria-label='精选影片'>
-            {heroItems.map((item, index) => (
-              <button
-                key={item.title + index}
-                type='button'
-                className='cinema-feature-option'
-                aria-pressed={(activeHero || heroItems[0]) === item}
-                onMouseEnter={() => setActiveHero(item)}
-                onFocus={() => setActiveHero(item)}
-                onClick={() => setActiveHero(item)}
-              >
-                {item.title}
-              </button>
-            ))}
-          </div>
-        )}
         <div className='cinema-home-sections'>
-          {/* 首页内容 */}
-          <>
-            {/* 源站寻片和AI问片入口 */}
-            <div className='cinema-utilities'>
-              <button
-                onClick={handleDirectPlay}
-                className='ui-pill text-gray-600 hover:text-green-600 dark:text-gray-300 dark:hover:text-green-400'
-                title='直链播放'
-              >
-                <LinkIcon size={16} />
-                <span>直链播放</span>
-              </button>
+          {homeContinueWatchingEnabled && <ContinueWatching />}
 
-              {/* 源站寻片入口 */}
-              {sourceSearchEnabled && (
-                <Link href='/source-search'>
-                  <span
-                    className='ui-pill text-gray-600 hover:text-green-600 dark:text-gray-300 dark:hover:text-green-400'
-                    title='源站寻片'
-                  >
-                    <ListVideo size={16} />
-                    <span>源站寻片</span>
-                  </span>
-                </Link>
-              )}
-
-              {/* AI问片入口 */}
-              {aiEnabled && (
-                <button
-                  onClick={() => setShowAIChat(true)}
-                  className='ui-pill text-gray-600 hover:text-green-600 dark:text-gray-300 dark:hover:text-green-400'
-                  title='AI问片'
-                >
-                  <Bot size={16} />
-                  <span>AI 问片</span>
-                </button>
-              )}
-            </div>
-
-            {/* 继续观看 */}
-            {homeContinueWatchingEnabled && <ContinueWatching />}
-
-            {/* 根据配置动态渲染首页模块 */}
-            {homeModules
-              .filter((module) => module.enabled)
-              .sort((a, b) => a.order - b.order)
-              .map((module) => renderModule(module.id))}
-          </>
+          {homeModules
+            .filter((module) => module.enabled)
+            .sort((a, b) => a.order - b.order)
+            .map((module) => renderModule(module.id))}
         </div>
       </div>
 
       {/* HTTP 环境警告弹窗 */}
       {showHttpWarning && (
         <HttpWarningDialog onClose={() => setShowHttpWarning(false)} />
-      )}
-
-      {/* AI问片面板 */}
-      {aiEnabled && (
-        <AIChatPanel
-          isOpen={showAIChat}
-          onClose={() => setShowAIChat(false)}
-          welcomeMessage={aiDefaultMessageNoVideo}
-        />
       )}
 
       {/* 公告弹窗 */}
@@ -849,64 +704,6 @@ function HomeClient() {
         </div>
       )}
 
-      {showDirectPlayDialog && (
-        <div
-          className='fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4'
-          onClick={() => setShowDirectPlayDialog(false)}
-        >
-          <div
-            className='bg-white dark:bg-gray-900 rounded-lg shadow-xl w-full max-w-lg'
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className='flex items-center justify-between p-4 border-b border-gray-200 dark:border-gray-700'>
-              <h3 className='text-lg font-semibold text-gray-900 dark:text-gray-100'>
-                直链播放
-              </h3>
-              <button
-                onClick={() => setShowDirectPlayDialog(false)}
-                className='p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors'
-                aria-label='关闭'
-              >
-                <span className='text-gray-600 dark:text-gray-400'>×</span>
-              </button>
-            </div>
-            <div className='p-4 space-y-4'>
-              <div className='text-sm text-gray-600 dark:text-gray-300'>
-                请输入可直接播放的视频链接。
-              </div>
-              
-              <input
-                value={directPlayUrl}
-                onChange={(event) => setDirectPlayUrl(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    submitDirectPlay();
-                  }
-                }}
-                placeholder='https://example.com/video.m3u8'
-                className='w-full px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500'
-              />
-              <div className='flex justify-end gap-2'>
-                <button
-                  onClick={() => setShowDirectPlayDialog(false)}
-                  className='px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors'
-                >
-                  取消
-                </button>
-                <button
-                  onClick={submitDirectPlay}
-                  disabled={!directPlayUrl.trim() || directPlaySubmitting}
-                  className='px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed'
-                >
-                  {directPlaySubmitting ? '处理中...' : '开始播放'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {toast && <Toast {...toast} />}
     </PageLayout>
   );
 }
