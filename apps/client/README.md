@@ -1,4 +1,4 @@
-# MoonTVPlus 客户端
+# GoTube 客户端
 
 本目录是 Android 手机端和 [Windows 客户端](WINDOWS.md) 共享的 Go 模块，使用 MyGo 框架。Android TV 和旧版手机工程各自独立。
 
@@ -71,12 +71,12 @@ Windows 脚本构建 0.3.3 预览 APK，临时切换构建配置并启用局域�
 
 理由：
 
-1. **现有网页不能当手机本地静态资源复用。** MoonTVPlus 是 Next.js 应用：`src/app/api/*` 是服务端路由（登录、搜索、详情、播放记录都在服务端），`src/app/*` 的页面依赖服务端注入的运行时配置（如 `SPECIAL_SOURCE_APIS`）。把 `next build` 的产物塞进 APK 只能得到没有服务端的静态页，登录、搜索、详情全部失效。
+1. **现有网页不能当手机本地静态资源复用。** GoTube 是 Next.js 应用：`src/app/api/*` 是服务端路由（登录、搜索、详情、播放记录都在服务端），`src/app/*` 的页面依赖服务端注入的运行时配置（如 `SPECIAL_SOURCE_APIS`）。把 `next build` 的产物塞进 APK 只能得到没有服务端的静态页，登录、搜索、详情全部失效。
 2. **首版要的是"一条最短路径"，不是"再做一个浏览器壳"。** 原生 UI 没有前端构建链（不需要 Bun/Vite/`mygo generate`），一个 Go module 加 `mygo.json` 就能审阅和构建，构建面更小。
 3. **播放器是原生视图，不需要网页。** 官方 `plugins/videoplayer` 提供原生播放视图（Android 用 `MediaPlayer`），直接嵌进原生 UI；走 WebView 反而要额外维护"网页 → 原生播放器"的桥。
 4. **成本**：原生 UI 的代价是界面要重写，并且要接受平台差异（见第 6 节能力边界）。首版只做 4 个页面，成本可控；后续页面（首页推荐、收藏、直播、短剧）按同一模式增量加。
 
-**没有选 WebView 作为主界面的依据**：官方文档把两种形态并列（[frontend](https://mygo.run/docs/frontend.md)、[ui](https://mygo.run/docs/ui.md)），但 MoonTVPlus 的服务端契约（`src/app/api/**`）决定了网页产物无法脱离服务端运行；这是产品事实，不是 MyGo 的限制。负责人已定调"原生 UI 优先，不拿现有网页当主界面"，本候选照此执行。
+**没有选 WebView 作为主界面的依据**：官方文档把两种形态并列（[frontend](https://mygo.run/docs/frontend.md)、[ui](https://mygo.run/docs/ui.md)），但 GoTube 的服务端契约（`src/app/api/**`）决定了网页产物无法脱离服务端运行；这是产品事实，不是 MyGo 的限制。负责人已定调"原生 UI 优先，不拿现有网页当主界面"，本候选照此执行。
 
 ### 1.2 WebView 的备用位置（只在被举证为必需时启用，不默认回退）
 
@@ -128,7 +128,7 @@ Windows 脚本构建 0.3.3 预览 APK，临时切换构建配置并启用局域�
 
 ### UA 决策
 
-Android 请求保留 `MoonTVPlus App` 标识，服务端按站点配置决定是否应用去广告代理。Windows 请求用 `MoonTVPlus-Client` 标识，保持直连播放。
+Android 请求保留 `GoTube App` 标识（兼容旧版 `MoonTVPlus App`），服务端按站点配置决定是否应用去广告代理。Windows 请求用 `GoTube-Client` 标识，保持直连播放。
 
 ---
 

@@ -67,7 +67,7 @@ func (a *app) inboxAlerts() {
 			if count <= previous || !active.Peek() || a.router.Path() == "/notifications" {
 				return
 			}
-			shown = mygo.NewNotification(mygo.NotificationOptions{ID: id, Title: "MoonTVPlus", Body: fmt.Sprintf("有 %d 条未读通知", count), Silent: true})
+			shown = mygo.NewNotification(mygo.NotificationOptions{ID: id, Title: "GoTube", Body: fmt.Sprintf("有 %d 条未读通知", count), Silent: true})
 			go func(n *mygo.Notification) {
 				request, end := context.WithTimeout(ctx, 45*time.Second)
 				defer end()

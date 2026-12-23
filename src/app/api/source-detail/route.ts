@@ -54,8 +54,8 @@ function getRequestSiteOrigin(request: NextRequest): string {
 }
 
 /**
- * MoonTVPlus APP / OrionTV 客户端：对配置的视频源 m3u8 套一层去广告代理。
- * UA 小写包含 "moontvplus app" 或 "oriontv" 时生效（不匹配仅含 moontvplus 的其它客户端）。
+ * GoTube APP / OrionTV 客户端：对配置的视频源 m3u8 套一层去广告代理。
+ * UA 小写包含 "gotube app"、"moontvplus app" 或 "oriontv" 时生效（不匹配仅含 gotube/moontvplus 的其它客户端）。
  */
 function applyClientAdProxyToEpisodes(
   request: NextRequest,
@@ -69,7 +69,7 @@ function applyClientAdProxyToEpisodes(
   }
 
   const ua = (request.headers.get('user-agent') || '').toLowerCase();
-  if (!ua.includes('moontvplus app') && !ua.includes('oriontv')) {
+  if (!ua.includes('gotube app') && !ua.includes('moontvplus app') && !ua.includes('oriontv')) {
     return episodes;
   }
 

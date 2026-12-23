@@ -71,7 +71,7 @@ func (a *app) mobileBrowseShell(title string, content func()) {
 						a.router.Replace("/")
 					}
 				}).Children(func() {
-					ui.Text(func() string { return firstNonempty(cfg.Get().SiteName, "MoonTVPlus") }).Role(ui.RoleHeading).Level(1).Style(brandStyle, s.TextColor(s.Palette.Accent), s.FontSize(24), s.SingleLine(true), s.TextAlign(s.Center), s.Width(s.Fill))
+					ui.Text(func() string { return firstNonempty(cfg.Get().SiteName, "GoTube") }).Role(ui.RoleHeading).Level(1).Style(brandStyle, s.TextColor(s.Palette.Accent), s.FontSize(24), s.SingleLine(true), s.TextAlign(s.Center), s.Width(s.Fill))
 				})
 				ui.Dynamic(func() {
 					if view.Theme().Dark {

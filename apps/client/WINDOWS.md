@@ -1,8 +1,8 @@
-# MoonTVPlus Windows 客户端
+# GoTube Windows 客户端
 
-需要 Windows 10/11 x64 和 Microsoft Edge WebView2 Evergreen Runtime。双击 `MoonTVPlus.exe` 即可启动。程序资源包含在 EXE 内，移动 EXE 即可重新使用。站点设置保存在当前 Windows 用户的应用数据中。会话优先写入系统凭据库，令牌超长或凭据库不可用时沿用共享客户端的本地会话文件回退。登录密码仅用于请求。
+需要 Windows 10/11 x64 和 Microsoft Edge WebView2 Evergreen Runtime。双击 `GoTube.exe` 即可启动。程序资源包含在 EXE 内，移动 EXE 即可重新使用。站点设置保存在当前 Windows 用户的应用数据中。会话优先写入系统凭据库，令牌超长或凭据库不可用时沿用共享客户端的本地会话文件回退。登录密码仅用于请求。
 
-在登录页输入 MoonTVPlus 站点的 HTTPS 根地址和账号密码。单密码站点可留空用户名。登录后从首页推荐、电影、剧集、动漫、综艺或搜索进入详情并选集。播放页提供播放／暂停、进度拖动、快进退、倍速、全屏和选集／换源。可从左栏打开收藏、观看历史，也可从首页的继续观看入口按站点记录续播。键盘可用 Tab 和 Enter 操作控件，Esc 可退出应用全屏。
+在登录页输入 GoTube 站点的 HTTPS 根地址和账号密码。单密码站点可留空用户名。登录后从首页推荐、电影、剧集、动漫、综艺或搜索进入详情并选集。播放页提供播放／暂停、进度拖动、快进退、倍速、全屏和选集／换源。可从左栏打开收藏、观看历史，也可从首页的继续观看入口按站点记录续播。键盘可用 Tab 和 Enter 操作控件，Esc 可退出应用全屏。
 
 ## 从源码构建
 
@@ -12,10 +12,10 @@
 go test ./...
 .\build-windows.ps1
 # Go 未加入 PATH 时传入绝对路径
-.\build-windows.ps1 -Go 'C:\path\to\go.exe' -OutputDirectory 'C:\packages\MoonTVPlus'
+.\build-windows.ps1 -Go 'C:\path\to\go.exe' -OutputDirectory 'C:\packages\GoTube'
 ```
 
-默认输出为 `%LOCALAPPDATA%\MoonTVPlusBuilds\Windows-amd64\MoonTVPlus.exe`，同目录附带 `HLS.js-LICENSE.txt`。构建使用 `go build`、`windows/amd64`、`CGO_ENABLED=0`，直接使用模块固定的 MyGo beta.8，无需 Node、Android SDK 或 Windows SDK。Windows 产物是未签名的便携程序，WebView2 运行时由系统提供。
+默认输出为 `%LOCALAPPDATA%\GoTubeBuilds\Windows-amd64\GoTube.exe`，同目录附带 `HLS.js-LICENSE.txt`。构建使用 `go build`、`windows/amd64`、`CGO_ENABLED=0`，直接使用模块固定的 MyGo beta.8，无需 Node、Android SDK 或 Windows SDK。Windows 产物是未签名的便携程序，WebView2 运行时由系统提供。
 
 原生页面、站点 API、登录续期、收藏和记录由同一个 Go 模块维护。Android 继续从 `apps/client` 使用原有命令、正式配置、签名和官方播放器。Windows 通过 MyGo 嵌入 WebView2。播放页由 `embed` 和 MyGo 私有协议提供，运行版无需监听本地 HTTP 端口。Go 仅向嵌入页发送媒体地址和控制指令，并读取播放状态。MyGo 禁用了该页的 Go 方法调用和跨站导航。
 

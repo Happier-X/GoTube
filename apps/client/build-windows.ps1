@@ -1,5 +1,5 @@
 param(
-    [string]$OutputDirectory = (Join-Path $env:LOCALAPPDATA "MoonTVPlusBuilds\Windows-amd64"),
+    [string]$OutputDirectory = (Join-Path $env:LOCALAPPDATA "GoTubeBuilds\Windows-amd64"),
     [string]$Go = "go"
 )
 
@@ -16,7 +16,7 @@ try {
     $env:GOARCH = "amd64"
     $env:CGO_ENABLED = "0"
     $null = New-Item -ItemType Directory -Force -Path $OutputDirectory
-    $exe = Join-Path $OutputDirectory "MoonTVPlus.exe"
+    $exe = Join-Path $OutputDirectory "GoTube.exe"
     & $Go build -mod=readonly -trimpath -ldflags="-H windowsgui" -o $exe .
     if ($LASTEXITCODE -ne 0) {
         throw "Windows amd64 构建失败（退出码 $LASTEXITCODE）。"

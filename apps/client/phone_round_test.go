@@ -161,7 +161,7 @@ func TestPhoneCatalogNarrow(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"days":[{"en":"Sun","cn":"周日","slots":[{"time":"19:30","items":[{"name_cn":"一段很长的影片标题，用于检查截断","rating":"8.5","air_date":"2026-05-09"},{"name":"第二部"}]}]}],"unknown":[{"weekday":6,"name_cn":"第三部"},{"weekday":0,"name":"周一节目"}]}`), &data); err != nil {
 		t.Fatal(err)
 	}
-	cfg := androidHomeConfig{SiteName: "很长的站点名称 MoonTVPlus", CanWatchLive: true, CanWatchWebLive: true, AdvancedRecommendationEnabled: true}
+	cfg := androidHomeConfig{SiteName: "很长的站点名称 GoTube", CanWatchLive: true, CanWatchWebLive: true, AdvancedRecommendationEnabled: true}
 	cfg.WatchRoom.Enabled = true
 	tabs := phoneTabs(cfg, true)
 	if len(tabs) != 10 || tabs[7].label != "高级推荐" || tabs[8].path != "/watch-room" || tabs[9].path != "/custom" || len(phoneTabs(androidHomeConfig{}, false)) != 5 {

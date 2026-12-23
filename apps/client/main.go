@@ -76,7 +76,7 @@ func main() {
 	mygo.App.WhenReady(func() {
 		a := newApp()
 		options := mygo.WindowOptions{
-			Title:   "MoonTVPlus",
+			Title:   "GoTube",
 			Width:   420,
 			Height:  780,
 			Content: ui.View(a.view),
@@ -287,7 +287,7 @@ func (a *app) signedInRoutes() {
 	a.router.View(func(r *ui.Route) {
 		switch {
 		case r.Match("/"):
-			r.Title("MoonTVPlus")
+			r.Title("GoTube")
 			a.homePage()
 		case runtime.GOOS == "android" && r.Match("/under"):
 			a.subpage("特殊源", func() {
@@ -444,7 +444,7 @@ func (a *app) accountForm() {
 				}
 				ui.Button("退出登录").Style(touchStyle, s.Width(s.Fill)).OnClick(a.signOut)
 			}, func() {
-				ui.Text("MoonTVPlus").Style(brandStyle)
+				ui.Text("GoTube").Style(brandStyle)
 				ui.Text("登录").Style(titleStyle)
 				sitePlaceholder := "https://站点或 http://局域网 IP"
 				if runtime.GOOS == "windows" {

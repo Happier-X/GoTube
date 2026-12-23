@@ -153,9 +153,9 @@ async function verifyTurnstileToken(token: string, secretKey: string): Promise<b
 function getDeviceInfo(request: NextRequest): string {
   const userAgent = request.headers.get('user-agent') || 'Unknown';
 
-  // 检查是否为 MoonTVPlus APP
-  if (userAgent.toLowerCase().includes('moontvplus')) {
-    return 'MoonTVPlus APP';
+  // 检查是否为 GoTube APP
+  if (userAgent.toLowerCase().includes('moontvplus') || userAgent.toLowerCase().includes('gotube')) {
+    return 'GoTube APP';
   }
 
   // 检查是否为 OrionTV

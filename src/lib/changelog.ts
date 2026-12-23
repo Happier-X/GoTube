@@ -273,7 +273,7 @@ export const changelog: ChangelogEntry[] = [
     version: "224.1.0",
     date: "2026-07-31",
     added: [
-    "生态应用增加moontvplus浏览器插件",
+    "生态应用增加GoTube浏览器插件",
     "网盘源新增集数长按或右键显示原名",
     "增强追番订阅：关键词表达式、字幕组快捷、右键添加与缺集补搜",
     ],
@@ -1176,7 +1176,7 @@ export const changelog: ChangelogEntry[] = [
     changed: [
     "IOS全屏体验优化",
     "站点配置中的注册相关配置移动到了新的注册配置大项中",
-    "默认站名从MoonTV改为MoonTVPlus",
+    "默认站名从MoonTV改为GoTube",
     "用户管理现在会给oidc注册的用户显示oidc标识"
     ],
     fixed: [

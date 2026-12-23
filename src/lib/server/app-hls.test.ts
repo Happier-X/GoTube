@@ -53,7 +53,7 @@ const env = process.env;
 const realFetch = global.fetch;
 const fetchUpstream = jest.fn<Promise<Response>, [string, RequestInit]>();
 
-function playbackRequest(path: string, ua = 'MoonTVPlus App/0.3.1 (Android)') {
+function playbackRequest(path: string, ua = 'GoTube App/0.3.1 (Android)') {
   return new NextRequest(new URL(path, site), {
     headers: { Authorization: 'Bearer login-session', 'User-Agent': ua },
   });

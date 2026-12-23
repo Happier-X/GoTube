@@ -43,7 +43,7 @@ export async function generateAuthSignature(
 export function getDeviceInfoFromUserAgent(userAgent: string): string {
   const ua = userAgent.toLowerCase();
 
-  if (ua.includes('moontvplus')) return 'MoonTVPlus APP';
+  if (ua.includes('moontvplus') || ua.includes('gotube')) return 'GoTube APP';
   if (ua.includes('oriontv')) return 'OrionTV';
   if (ua.includes('chrome')) return 'Chrome';
   if (ua.includes('firefox')) return 'Firefox';

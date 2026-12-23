@@ -8,7 +8,7 @@ import (
 )
 
 func TestMobileGeometry(t *testing.T) {
-	a := &app{mobileConfig: ui.NewSignal(androidHomeConfig{SiteName: "MoonTVPlus", StorageType: "redis", CanWatchLive: true, CanWatchWebLive: true, AdvancedRecommendationEnabled: true}), router: ui.NewRouter("/"), api: newAPIClient("https://site.example", ""), username: ui.NewSignal("用户"), notice: ui.NewSignal(""), fullscreen: ui.NewSignal(false)}
+	a := &app{mobileConfig: ui.NewSignal(androidHomeConfig{SiteName: "GoTube", StorageType: "redis", CanWatchLive: true, CanWatchWebLive: true, AdvancedRecommendationEnabled: true}), router: ui.NewRouter("/"), api: newAPIClient("https://site.example", ""), username: ui.NewSignal("用户"), notice: ui.NewSignal(""), fullscreen: ui.NewSignal(false)}
 	episodeWidth := float32(40)
 	bounds := func(tt *ui.Tester, labels ...string) {
 		t.Helper()
@@ -32,7 +32,7 @@ func TestMobileGeometry(t *testing.T) {
 			})
 		})
 	}, 390, 844)
-	bounds(tt, "搜索", "MoonTVPlus", "我的", "首页", "综艺", "热门电影", "甲 2025")
+	bounds(tt, "搜索", "GoTube", "我的", "首页", "综艺", "热门电影", "甲 2025")
 	if err := tt.Click("我的"); err != nil {
 		t.Fatal(err)
 	}

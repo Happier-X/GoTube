@@ -35,7 +35,7 @@ function VersionDisplay() {
   return (
     <button
       onClick={() =>
-        window.open('https://github.com/mtvpls/MoonTVPlus', '_blank')
+        window.open('https://github.com/Happier-X/GoTube', '_blank')
       }
       className='absolute bottom-4 left-1/2 transform -translate-x-1/2 flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400 transition-colors cursor-pointer'
     >
@@ -350,9 +350,16 @@ function LoginPageClient() {
         <ThemeToggle />
       </div>
       <div className='cinema-login-panel relative z-10 w-full max-w-md rounded-2xl p-6 sm:p-10'>
-        <h1 className='cinema-brand tracking-tight text-center text-3xl font-extrabold mb-8'>
-          {siteName}
-        </h1>
+        <div className='mb-8 flex flex-col items-center gap-3'>
+          <img
+            src='/logo.png'
+            alt={siteName}
+            className='h-16 w-16 rounded-2xl shadow-lg shadow-red-500/20'
+          />
+          <h1 className='cinema-brand tracking-tight text-center text-3xl font-extrabold'>
+            {siteName}
+          </h1>
+        </div>
         <form onSubmit={handleSubmit} className='space-y-8'>
           {shouldAskUsername && (
             <div>

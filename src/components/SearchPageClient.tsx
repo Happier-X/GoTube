@@ -1522,7 +1522,7 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
 
   return (
     <PageLayout activePath={searchBase}>
-      <div className='ui-page cinema-search py-5 sm:py-8 md:pt-20 overflow-visible mb-10'>
+      <div className='ui-page cinema-search py-5 sm:py-8 overflow-visible mb-10'>
         {/* 搜索框 */}
         <div className='mb-0'>
           <form onSubmit={handleSearch} className='cinema-search-form'>

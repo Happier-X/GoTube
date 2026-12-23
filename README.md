@@ -1,10 +1,10 @@
-# MoonTVPlus
+# GoTube
 
 <div align="center">
-  <img src="public/logo.png" alt="MoonTVPlus Logo" width="120">
+  <img src="public/logo.png" alt="GoTube Logo" width="120">
 </div>
 
-> 🎬 **MoonTVPlus** 是基于 [MoonTV v100](https://github.com/MoonTechLab/LunaTV) 二次开发的增强版影视聚合播放器。它在原版基础上新增了外部播放器支持、视频超分、弹幕系统、评论抓取等实用功能，提供更强大的观影体验。
+> 🎬 **GoTube** 是基于 [MoonTV v100](https://github.com/MoonTechLab/LunaTV) 二次开发的增强版影视聚合播放器。它在原版基础上新增了外部播放器支持、视频超分、弹幕系统、评论抓取等实用功能，提供更强大的观影体验。
 
 <div align="center">
 
@@ -38,7 +38,7 @@
 
 ## ✨ 功能特性
 
-Windows x64 用户可以使用 [MoonTVPlus Windows 客户端](apps/client/WINDOWS.md)，通过自己的站点登录、浏览、搜索和续播。
+Windows x64 用户可以使用 [GoTube Windows 客户端](apps/client/WINDOWS.md)，通过自己的站点登录、浏览、搜索和续播。
 
 - 🔍 **多源聚合搜索**：一次搜索立刻返回全源结果。
 - 📄 **丰富详情页**：支持剧集列表、演员、年份、简介等完整信息展示。
@@ -93,9 +93,9 @@ Windows x64 用户可以使用 [MoonTVPlus Windows 客户端](apps/client/WINDOW
 
 本项目**支持 Docker、Vercel、Netlify、Cloudflare Workers 和 EdgeOne Pages 平台** 部署。
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/mtvpls/MoonTVPlus)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/Happier-X/GoTube)
 
-[![Deploy to Netlify](https://www.netlify.com/img/deploy/button.svg)](https://app.netlify.com/start/deploy?repository=https://github.com/mtvpls/MoonTVPlus)
+[![Deploy to Netlify](https://www.netlify.com/img/deploy/button.svg)](https://app.netlify.com/start/deploy?repository=https://github.com/Happier-X/GoTube)
 
 **一键部署到 Zeabur**
 
@@ -103,7 +103,7 @@ Windows x64 用户可以使用 [MoonTVPlus Windows 客户端](apps/client/WINDOW
 
 **一键部署到 Render**
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/mtvpls/MoonTVPlus)
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/Happier-X/GoTube)
 
 
 
@@ -264,7 +264,7 @@ EdgeOne Pages/Makers 支持通过 API Token 在 GitHub Actions 中自动构建�
 - 进入仓库的 Actions 页面
 - 选择 "Deploy to EdgeOne" workflow
 - 点击 "Run workflow"
-- `project_name` 默认为 `moontvplus`
+- `project_name` 默认为 `gotube`
 - `area` 默认为 `overseas`，即全球可用区（不含中国大陆）；如需全球可用区可选择 `global`
 - `sync_environment` 默认开启，会在部署后同步环境变量并再次部署以确保新建项目也能读取环境变量
 
@@ -591,7 +591,7 @@ NEXT_PUBLIC_VOICE_CHAT_STRATEGY 选项解释：
 
 1. 按照 [watch-room-server](https://github.com/tgs9915/watch-room-server) 的文档部署外部服务器
 
-2. 在 MoonTVPlus 中设置以下环境变量：
+2. 在 GoTube 中设置以下环境变量：
 
    ```env
    WATCH_ROOM_ENABLED=true
@@ -694,4 +694,4 @@ NEXT_PUBLIC_VOICE_CHAT_STRATEGY 选项解释：
 
 ## Star History
 
-[![Star History Chart](https://star-history.dera.page/svg?repos=mtvpls/moontvplus&type=Date)](https://star-history.dera.page/#mtvpls/moontvplus&Date)
+[![Star History Chart](https://star-history.dera.page/svg?repos=Happier-X/GoTube&type=Date)](https://star-history.dera.page/#Happier-X/GoTube&Date)

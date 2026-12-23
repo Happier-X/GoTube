@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	releaseRepo        = "/Happier-X/MoonTVPlus"
+	releaseRepo        = "/Happier-X/GoTube"
 	releaseWeb         = "https://github.com" + releaseRepo + "/releases"
 	releaseAPI         = "https://api.github.com/repos" + releaseRepo + "/releases"
 	updateHost         = "tv.370125.xyz"
@@ -164,7 +164,7 @@ func updateGET(ctx context.Context, client *http.Client, address, requestRange s
 	if !updateURLAllowed(req.URL) || strings.Contains(address, "#") {
 		return nil, errors.New("更新地址无效")
 	}
-	req.Header.Set("User-Agent", "MoonTVPlus Android Updater")
+	req.Header.Set("User-Agent", "GoTube Android Updater")
 	req.Header.Set("Accept-Encoding", "identity")
 	if req.URL.Hostname() == "api.github.com" {
 		req.Header.Set("Accept", "application/vnd.github+json")

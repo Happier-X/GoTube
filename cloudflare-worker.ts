@@ -189,7 +189,7 @@ async function serveLatestApk(
   const headers = new Headers();
   const range = request.headers.get('Range');
   if (range) headers.set('Range', range);
-  headers.set('User-Agent', 'MoonTVPlus-Android-Updater');
+  headers.set('User-Agent', 'GoTube-Android-Updater');
 
   const assetUrl = apkAssetUrl(manifest.version);
   const upstream = await fetch(assetUrl, { method: request.method, headers, redirect: 'follow' });
@@ -207,7 +207,7 @@ async function serveLatestApk(
 
 function apkAssetUrl(version: string): string {
   return (
-    'https://github.com/Happier-X/MoonTVPlus/releases/download/client-v' + version +
+    'https://github.com/Happier-X/GoTube/releases/download/client-v' + version +
     '/moontvplus-phone-' + version + '-release-signed.apk'
   );
 }
@@ -224,7 +224,7 @@ async function cacheApkToR2(
   try {
     if (await bucket.head(key)) return;
     const upstream = await fetch(assetUrl, {
-      headers: { 'User-Agent': 'MoonTVPlus-Android-Updater' },
+      headers: { 'User-Agent': 'GoTube-Android-Updater' },
       redirect: 'follow',
     });
     if (!upstream.ok || !upstream.body) {

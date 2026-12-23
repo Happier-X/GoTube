@@ -2,14 +2,12 @@
 
 import { Search, Settings } from 'lucide-react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { FormEvent, useEffect, useState } from 'react';
 
 import { BackButton } from './BackButton';
 import { useCinemaNavigation } from './CinemaNavigation';
 import MobileBottomNav from './MobileBottomNav';
-import MobileHeader from './MobileHeader';
-import Sidebar from './Sidebar';
 import { ThemeToggle } from './ThemeToggle';
 import { UpdateNotification } from './UpdateNotification';
 import { UserMenu } from './UserMenu';
@@ -24,6 +22,8 @@ interface PageLayoutProps {
 
 const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLayout = false }: PageLayoutProps) => {
   const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const { entries, tabs } = useCinemaNavigation();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const openSettings = () => setSettingsOpen(true);
@@ -31,6 +31,20 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
   const [backgroundImage, setBackgroundImage] = useState('');
   const shouldShowSharedBackground = !hideNavigation && activePath !== '/play';
   const liveEntry = entries.find((entry) => entry.label === '直播');
+  const isDouban = pathname === '/douban';
+  const activeType = searchParams.get('type') || 'movie';
+  const activeCategory = searchParams.get('category');
+  const isLivePath = pathname === '/live' || pathname === '/web-live';
+  const isPlayOrLive = ['/play', '/live'].includes(activePath);
+  const mainNavItems = [
+    { label: '首页', href: '/', active: pathname === '/' },
+    { label: '剧集', href: '/douban?type=tv', active: isDouban && activeType === 'tv' && activeCategory !== 'tv_documentary' },
+    { label: '电影', href: '/douban?type=movie', active: isDouban && activeType === 'movie' },
+    { label: '综艺', href: '/douban?type=show', active: isDouban && activeType === 'show' },
+    { label: '动漫', href: '/douban?type=anime', active: isDouban && activeType === 'anime' },
+    { label: '纪录片', href: '/douban?type=tv&category=tv_documentary', active: isDouban && activeType === 'tv' && activeCategory === 'tv_documentary' },
+    { label: '短剧', href: '/duanju', active: pathname === '/duanju' || pathname.startsWith('/duanju/') },
+  ];
 
   const handleHomeSearch = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -88,20 +102,20 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
           </>
         )}
 
-        {/* 移动端头部 */}
-        {!hideNavigation && !homeLayout && (
-          <MobileHeader showBackButton={['/play', '/live'].includes(activePath)} />
-        )}
-        {!hideNavigation && homeLayout && (
+        {!hideNavigation && (
           <header className='cinema-home-topbar'>
+            {isPlayOrLive && (
+              <div className='cinema-home-back'>
+                <BackButton />
+              </div>
+            )}
             <nav className='cinema-home-main-nav' aria-label='主导航'>
-              <Link href='/' aria-current='page'>首页</Link>
-              <Link href='/douban?type=tv'>剧集</Link>
-              <Link href='/douban?type=movie'>电影</Link>
-              <Link href='/douban?type=show'>综艺</Link>
-              <Link href='/douban?type=anime'>动漫</Link>
-              <Link href='/douban?type=tv&category=tv_documentary'>纪录片</Link>
-              {liveEntry && !liveEntry.disabled && <Link href={liveEntry.href || '/live'}>直播</Link>}
+              {mainNavItems.map(({ label, href, active }) => (
+                <Link key={label} href={href} aria-current={active ? 'page' : undefined}>{label}</Link>
+              ))}
+              {liveEntry && !liveEntry.disabled && (
+                <Link href={liveEntry.href || '/live'} aria-current={isLivePath ? 'page' : undefined}>直播</Link>
+              )}
             </nav>
             <div className='cinema-home-actions'>
               <form className='cinema-home-search' role='search' onSubmit={handleHomeSearch}>
@@ -135,32 +149,11 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
             </div>
           </header>
         )}
-        {!hideNavigation && !homeLayout && (
-          <div className='cinema-toolbar cinema-account-toolbar flex items-center gap-1 rounded-full px-1.5 py-1'>
-            <ThemeToggle />
-            <UserMenu isSettingsOpen={settingsOpen} setIsSettingsOpen={setSettingsOpen} />
-            <UpdateNotification />
-          </div>
-        )}
 
         {/* 主要布局容器 */}
-        <div className='relative z-10 flex md:grid md:grid-cols-[auto_1fr] w-full min-h-screen md:min-h-auto'>
-          {/* 侧边栏 - 桌面端显示，移动端隐藏 */}
-          {!hideNavigation && !homeLayout && (
-            <div className='hidden md:block'>
-              <Sidebar entries={entries} onSettings={openSettings} settingsOpen={settingsOpen} />
-            </div>
-          )}
-
+        <div className='relative z-10 flex w-full min-h-screen'>
           {/* 主内容区域 */}
-          <div className='relative min-w-0 flex-1 transition-all duration-300'>
-            {/* 桌面端左上角返回按钮 */}
-            {!hideNavigation && ['/play', '/live'].includes(activePath) && (
-              <div className='absolute top-3 left-1 z-20 hidden md:flex'>
-                <BackButton />
-              </div>
-            )}
-
+          <div className='relative min-w-0 flex-1'>
             {/* 主内容 */}
             <main
               className={hideNavigation ? 'flex-1 min-h-0' : 'flex-1 md:min-h-0 mb-14 md:mb-0 md:mt-0 mt-[calc(3rem+var(--safe-top))]'}

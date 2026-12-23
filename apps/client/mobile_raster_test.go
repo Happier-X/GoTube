@@ -42,7 +42,7 @@ func TestPhoneRaster(t *testing.T) {
 			}
 		}
 	}
-	cfg := androidHomeConfig{SiteName: "MoonTVPlus", StorageType: "redis", ManageUsersRole: "admin", CanWatchLive: true, CanWatchWebLive: true, AdvancedRecommendationEnabled: true}
+	cfg := androidHomeConfig{SiteName: "GoTube", StorageType: "redis", ManageUsersRole: "admin", CanWatchLive: true, CanWatchWebLive: true, AdvancedRecommendationEnabled: true}
 	cfg.WatchRoom.Enabled = true
 	a := &app{mobileConfig: ui.NewSignal(cfg), api: newAPIClient("https://site.example", ""), username: ui.NewSignal("管理员"), router: ui.NewRouter("/"), notice: ui.NewSignal(""), fullscreen: ui.NewSignal(false)}
 	tt := ui.NewTester(func() {

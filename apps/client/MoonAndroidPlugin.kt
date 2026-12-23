@@ -184,7 +184,7 @@ class MoonAndroidPlugin : MyGoPlugin {
             }.start()
         }
         activity.lifecycle.addObserver(observer)
-        runCatching { launcher.launch("MoonTVPlus-" + System.currentTimeMillis() + ".png") }.onFailure {
+        runCatching { launcher.launch("GoTube-" + System.currentTimeMillis() + ".png") }.onFailure {
             detach()
             frame.recycle()
             reply.failure(PluginFailure("Unavailable", "No document picker"))

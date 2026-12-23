@@ -141,7 +141,7 @@ func (a *app) ecoApps() {
 			status := ui.NewSignal("点按复制 GitHub 下载页")
 			ui.Text(status.Get).Style(mutedStyle)
 			for _, app := range []struct{ name, path string }{
-				{"MoonTVPlus-PC", "MoonTVPlus-PC/releases"}, {"Selene", "Selene-Build/releases"}, {"OrionTV", "OrionTV_Build/tags"}, {"浏览器扩展", "moontvplus-extension/releases"},
+				{"GoTube-PC", "MoonTVPlus-PC/releases"}, {"Selene", "Selene-Build/releases"}, {"OrionTV", "OrionTV_Build/tags"}, {"浏览器扩展", "moontvplus-extension/releases"},
 			} {
 				ui.Button(app.name).Style(touchStyle, s.Width(s.Fill)).OnClick(func() {
 					mygo.Clipboard.WriteText("https://github.com/mtvpls/" + app.path)

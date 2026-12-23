@@ -179,7 +179,7 @@ func (a *app) browseTabStyled(label, path, shape string, cell s.Attr) {
 func (a *app) desktopBrowseShell(content func()) {
 	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
 		ui.Column().Style(s.Width(170), s.Shrink(0), s.Padding(14), s.Gap(6), s.Background(s.Palette.Surface)).Children(func() {
-			ui.Text("MoonTVPlus").Style(brandStyle, s.FontSize(22))
+			ui.Text("GoTube").Style(brandStyle, s.FontSize(22))
 			type link struct{ label, path string }
 			links := []link{{"首页", "/"}}
 			for _, category := range browseCategories {
@@ -222,7 +222,7 @@ func (a *app) homePage() {
 		a.androidHomePage()
 		return
 	}
-	a.browseShell("MoonTVPlus", func(_ *ui.ScrollState) {
+	a.browseShell("GoTube", func(_ *ui.ScrollState) {
 		ui.Button("直链播放").Style(touchStyle, s.AlignSelf(s.End)).OnClick(func() { a.router.Push("/direct") })
 		ui.Show(a.continueWatching, a.continueRow)
 		movie, tv, anime, show := browseCategories[0], browseCategories[1], browseCategories[2], browseCategories[3]

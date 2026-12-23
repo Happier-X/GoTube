@@ -320,7 +320,7 @@ async function searchMovieInfo(
         {
           headers: {
             Accept: 'application/rss+xml, application/xml, text/xml',
-            'User-Agent': 'Mozilla/5.0 (compatible; MoonTVPlusBot/1.0)',
+            'User-Agent': 'Mozilla/5.0 (compatible; GoTubeBot/1.0)',
           },
         }
       );

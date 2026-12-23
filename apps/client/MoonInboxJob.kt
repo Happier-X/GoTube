@@ -202,7 +202,7 @@ class MoonInboxJob : JobService() {
         val tap = PendingIntent.getActivity(this, JOB, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = Notification.Builder(this, CHANNEL)
             .setSmallIcon(applicationInfo.icon)
-            .setContentTitle("MoonTVPlus")
+            .setContentTitle("GoTube")
             .setContentText("有 $count 条未读通知")
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(tap).setAutoCancel(true).build()

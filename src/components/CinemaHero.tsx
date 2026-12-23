@@ -2,7 +2,7 @@
 
 import { Play, Search, Star } from 'lucide-react';
 import Link from 'next/link';
-import { ReactNode, useState } from 'react';
+import { ReactNode, useEffect, useRef, useState } from 'react';
 
 import ProxyImage from './ProxyImage';
 
@@ -37,7 +37,22 @@ export default function CinemaHero({
   const [portraitImage, setPortraitImage] = useState<string>();
   const backdrop = feature?.backdrop === failedBackdrop ? undefined : feature?.backdrop;
   const picture = backdrop || poster;
+  const previousLayerRef = useRef<{ picture: string; className: string }>();
+  const [outgoingLayer, setOutgoingLayer] = useState<{ picture: string; className: string }>();
   const portrait = picture === portraitImage || !backdrop;
+  const pictureClassName = feature?.backdrop ? 'cinema-backdrop' : 'cinema-backdrop cinema-backdrop-poster';
+
+  useEffect(() => {
+    if (!picture) return;
+    const previous = previousLayerRef.current;
+    if (previous && previous.picture !== picture) {
+      setOutgoingLayer(previous);
+      previousLayerRef.current = { picture, className: pictureClassName };
+      const timer = window.setTimeout(() => setOutgoingLayer(undefined), 650);
+      return () => window.clearTimeout(timer);
+    }
+    previousLayerRef.current = { picture, className: pictureClassName };
+  }, [picture, pictureClassName]);
   const params = new URLSearchParams();
   if (feature) {
     params.set('title', feature.title);
@@ -49,6 +64,16 @@ export default function CinemaHero({
     <section className='cinema-hero' aria-label={title}>
       {picture && (
         <div className='cinema-hero-art' data-portrait={portrait} aria-hidden='true'>
+          {outgoingLayer && (
+            <ProxyImage
+              key={'outgoing-' + outgoingLayer.picture}
+              originalSrc={outgoingLayer.picture}
+              alt=''
+              loading='eager'
+              referrerPolicy='no-referrer'
+              className={`${outgoingLayer.className} cinema-backdrop-outgoing`}
+            />
+          )}
           {portrait && ambientPoster && (
             <ProxyImage key={'ambient-' + picture} originalSrc={picture} alt='' className='cinema-ambient' referrerPolicy='no-referrer' />
           )}
@@ -66,11 +91,11 @@ export default function CinemaHero({
               currentTarget.style.visibility = 'hidden';
               if (backdrop && poster && poster !== backdrop) setFailedBackdrop(backdrop);
             }}
-            className={feature?.backdrop ? 'cinema-backdrop' : 'cinema-backdrop cinema-backdrop-poster'}
+            className={pictureClassName}
           />
         </div>
       )}
-      <div className='cinema-hero-content'>
+      <div className='cinema-hero-content' key={feature ? `${feature.title}-${feature.year || ''}` : title}>
         <h1 className='cinema-hero-title'>{feature?.title || title}</h1>
         {(feature?.rate || feature?.year || !!feature?.genres?.length) && (
           <div className='cinema-hero-meta'>

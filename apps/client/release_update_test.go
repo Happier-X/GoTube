@@ -57,7 +57,7 @@ func TestCheckReleaseSources(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			github := &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
 				if req.Header.Get("Authorization") != "" || req.Header.Get("Accept-Encoding") != "identity" ||
-					req.Header.Get("User-Agent") != "MoonTVPlus Android Updater" {
+				req.Header.Get("User-Agent") != "GoTube Android Updater" {
 					t.Fatalf("unexpected request headers: %v", req.Header)
 				}
 				switch req.URL.String() {

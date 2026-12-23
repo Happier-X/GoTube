@@ -31,13 +31,13 @@ import (
 func platformUserAgent() string {
 	if runtime.GOOS == "windows" {
 		// Use the direct media API response. Android retains its existing proxy opt-in.
-		return "MoonTVPlus-Client/1.0 (Windows)"
+		return "GoTube-Client/1.0 (Windows)"
 	}
 	return appUserAgent
 }
 
 const (
-	appUserAgent = "MoonTVPlus App/0.3.1 (Android)"
+	appUserAgent = "GoTube App/0.3.1 (Android)"
 	maxAPIRead   = 8 << 20 // 8 MiB，防止异常响应占满内存
 )
 

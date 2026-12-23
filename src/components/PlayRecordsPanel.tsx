@@ -178,7 +178,7 @@ export default function PlayRecordsPanel({
           <div className='flex items-center gap-2'>
             <History className='w-5 h-5 text-sky-500' />
             <h3 className='text-lg font-bold text-gray-800 dark:text-gray-200'>
-              {onClose ? '播放记录' : '观影历史'}
+              观看历史
             </h3>
             {playRecords.length > 0 && (
               <span className='px-2 py-0.5 text-xs font-medium bg-sky-100 text-sky-800 dark:bg-sky-900/30 dark:text-sky-300 rounded-full'>

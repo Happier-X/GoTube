@@ -7,7 +7,7 @@ const playbackLifetime = 24 * 60 * 60 * 1000;
 
 export function appPlaybackAdBlock(request: NextRequest): boolean | undefined {
   const ua = request.headers.get('user-agent')?.toLowerCase();
-  if (!ua?.includes('moontvplus app')) return;
+  if (!ua?.includes('moontvplus app') && !ua?.includes('gotube app')) return;
   const value = request.nextUrl.searchParams.get('adblock');
   if (value === 'true' || value === 'false') return value === 'true';
 }

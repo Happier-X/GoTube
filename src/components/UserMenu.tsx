@@ -15,6 +15,7 @@ import {
   EyeOff,
   Gauge,
   Globe,
+  History,
   Home,
   LogOut,
   MessageSquare,
@@ -57,6 +58,7 @@ import { FavoritesPanel } from './FavoritesPanel';
 import { NotificationPanel } from './NotificationPanel';
 import { OfflineDownloadPanel } from './OfflineDownloadPanel';
 import { PersonalCenterPanel } from './PersonalCenterPanel';
+import PlayRecordsPanel from './PlayRecordsPanel';
 import Toast, { ToastProps } from './Toast';
 import TVRemotePanel from './tv/TVRemotePanel';
 import { useVersionCheck } from './VersionCheckProvider';
@@ -84,6 +86,7 @@ export const UserMenu: React.FC<{
     useState(false);
   const [isNotificationPanelOpen, setIsNotificationPanelOpen] = useState(false);
   const [isFavoritesPanelOpen, setIsFavoritesPanelOpen] = useState(false);
+  const [isPlayRecordsPanelOpen, setIsPlayRecordsPanelOpen] = useState(false);
   const [isEmailSettingsOpen, setIsEmailSettingsOpen] = useState(false);
   const [isDeviceManagementOpen, setIsDeviceManagementOpen] = useState(false);
   const [isEcoAppsOpen, setIsEcoAppsOpen] = useState(false);
@@ -135,7 +138,8 @@ export const UserMenu: React.FC<{
       isReportOpen ||
       isDownloadManagementOpen ||
       isTvQrScannerOpen ||
-      isTVRemoteOpen
+    isTVRemoteOpen ||
+    isPlayRecordsPanelOpen
     ) {
       const body = document.body;
       const html = document.documentElement;
@@ -167,6 +171,7 @@ export const UserMenu: React.FC<{
     isDownloadManagementOpen,
     isTvQrScannerOpen,
     isTVRemoteOpen,
+    isPlayRecordsPanelOpen,
   ]);
 
   // 设置相关状态
@@ -322,8 +327,6 @@ export const UserMenu: React.FC<{
 
   const [homeModules, setHomeModules] =
     useState<HomeModule[]>(defaultHomeModules);
-  const [homeContinueWatchingEnabled, setHomeContinueWatchingEnabled] =
-    useState(true);
 
   // 豆瓣数据源选项
   const doubanDataSourceOptions = [
@@ -831,15 +834,6 @@ export const UserMenu: React.FC<{
       );
       if (savedDanmakuHeatmapDisabled !== null) {
         setDanmakuHeatmapDisabled(savedDanmakuHeatmapDisabled === 'true');
-      }
-
-      const savedHomeContinueWatchingEnabled = localStorage.getItem(
-        'homeContinueWatchingEnabled'
-      );
-      if (savedHomeContinueWatchingEnabled !== null) {
-        setHomeContinueWatchingEnabled(
-          savedHomeContinueWatchingEnabled === 'true'
-        );
       }
 
       // 加载首页模块配置
@@ -2105,14 +2099,6 @@ export const UserMenu: React.FC<{
     }
   };
 
-  const handleHomeContinueWatchingToggle = (value: boolean) => {
-    setHomeContinueWatchingEnabled(value);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('homeContinueWatchingEnabled', String(value));
-      window.dispatchEvent(new CustomEvent('homeModulesUpdated'));
-    }
-  };
-
   // 首页模块配置处理函数
   const handleHomeModuleToggle = (id: string, enabled: boolean) => {
     const updatedModules = homeModules.map((module) =>
@@ -2228,7 +2214,6 @@ export const UserMenu: React.FC<{
         (window as any).RUNTIME_CONFIG?.DANMAKU_AUTO_LOAD_DEFAULT !== false) ||
       false;
     setDisableAutoLoadDanmaku(!defaultDanmakuAutoLoad);
-    setHomeContinueWatchingEnabled(true);
     setHomeModules(defaultHomeModules);
     setDanmakuTraditionalToSimplified(false);
     setSearchTraditionalToSimplified(false);
@@ -2268,7 +2253,6 @@ export const UserMenu: React.FC<{
       );
       localStorage.setItem('danmakuMaxCount', '5000');
       localStorage.setItem('danmaku_heatmap_disabled', 'false');
-      localStorage.setItem('homeContinueWatchingEnabled', 'true');
       localStorage.setItem('homeModules', JSON.stringify(defaultHomeModules));
       localStorage.setItem('danmakuTraditionalToSimplified', 'false');
       localStorage.setItem('searchTraditionalToSimplified', 'false');
@@ -2465,9 +2449,6 @@ export const UserMenu: React.FC<{
       case 'danmaku_heatmap_disabled':
         setDanmakuHeatmapDisabled(false);
         break;
-      case 'homeContinueWatchingEnabled':
-        setHomeContinueWatchingEnabled(true);
-        break;
       case 'homeModules':
         setHomeModules(defaultHomeModules);
         break;
@@ -2607,9 +2588,6 @@ export const UserMenu: React.FC<{
           break;
         case 'danmaku_heatmap_disabled':
           setDanmakuHeatmapDisabled(value === 'true');
-          break;
-        case 'homeContinueWatchingEnabled':
-          setHomeContinueWatchingEnabled(value === 'true');
           break;
         case 'homeModules':
           try {
@@ -2973,6 +2951,18 @@ export const UserMenu: React.FC<{
                 {unreadCount > 99 ? '99+' : unreadCount}
               </span>
             )}
+          </button>
+
+          {/* 观看历史按钮 */}
+          <button
+            onClick={() => {
+              setIsOpen(false);
+              setIsPlayRecordsPanelOpen(true);
+            }}
+            className='w-full px-3 py-2 text-left flex items-center gap-2.5 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-sm relative'
+          >
+            <History className='w-4 h-4 text-gray-500 dark:text-gray-400' />
+            <span className='font-medium'>观看历史</span>
           </button>
 
           {/* 我的收藏按钮 */}
@@ -5145,37 +5135,6 @@ export const UserMenu: React.FC<{
                         控制首页组件和内容模块的显示/隐藏与顺序
                       </p>
                     </div>
-                    <div className='flex items-center gap-2 p-3 bg-gray-50 dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700'>
-                      <button
-                        onClick={() =>
-                          handleHomeContinueWatchingToggle(
-                            !homeContinueWatchingEnabled
-                          )
-                        }
-                        className='flex-shrink-0'
-                        title={
-                          homeContinueWatchingEnabled ? '点击隐藏' : '点击显示'
-                        }
-                      >
-                        {homeContinueWatchingEnabled ? (
-                          <Eye className='w-5 h-5 text-green-600 dark:text-green-400' />
-                        ) : (
-                          <EyeOff className='w-5 h-5 text-gray-400 dark:text-gray-500' />
-                        )}
-                      </button>
-                      <div className='flex-1'>
-                        <span
-                          className={`text-sm font-medium ${
-                            homeContinueWatchingEnabled
-                              ? 'text-gray-900 dark:text-gray-100'
-                              : 'text-gray-400 dark:text-gray-500'
-                          }`}
-                        >
-                          继续观看
-                        </span>
-                      </div>
-                    </div>
-
                     {/* 模块列表 */}
                     <div className='space-y-2'>
                       {homeModules.map((module, index) => (
@@ -5239,15 +5198,10 @@ export const UserMenu: React.FC<{
                   <button
                     onClick={() => {
                       setHomeModules(defaultHomeModules);
-                      setHomeContinueWatchingEnabled(true);
                       if (typeof window !== 'undefined') {
                         localStorage.setItem(
                           'homeModules',
                           JSON.stringify(defaultHomeModules)
-                        );
-                        localStorage.setItem(
-                          'homeContinueWatchingEnabled',
-                          'true'
                         );
                         window.dispatchEvent(
                           new CustomEvent('homeModulesUpdated')
@@ -5889,13 +5843,13 @@ export const UserMenu: React.FC<{
           {/* 应用列表 */}
           <div className='flex-1 overflow-y-auto p-6'>
             <div className='grid gap-6 md:grid-cols-1'>
-              {/* MoonTVPlus-PC 客户端 */}
+              {/* GoTube-PC 客户端 */}
               <div className='bg-gray-50 dark:bg-gray-800 rounded-lg p-5 border border-gray-200 dark:border-gray-700'>
                 <div className='flex items-start gap-4'>
                   <div className='flex-shrink-0 relative'>
                     <img
                       src='/logo.png'
-                      alt='MoonTVPlus-PC'
+                      alt='GoTube-PC'
                       className='w-16 h-16 rounded-xl object-cover'
                     />
                     <div className='absolute -bottom-1 -right-1 w-6 h-6 bg-blue-500 rounded-full flex items-center justify-center shadow-lg'>
@@ -5904,7 +5858,7 @@ export const UserMenu: React.FC<{
                   </div>
                   <div className='flex-1 min-w-0'>
                     <h4 className='text-lg font-semibold text-gray-900 dark:text-gray-100 mb-2'>
-                      MoonTVPlus-PC客户端
+                      GoTube-PC客户端
                     </h4>
                     <p className='text-sm text-gray-600 dark:text-gray-400 mb-3'>
                       专为 Windows 开发的客户端，优化 MKV 视频与内嵌字幕播放
@@ -5993,7 +5947,7 @@ export const UserMenu: React.FC<{
                 </div>
               </div>
 
-              {/* MoonTVPlus 插件 */}
+              {/* GoTube 插件 */}
               <div className='bg-gray-50 dark:bg-gray-800 rounded-lg p-5 border border-gray-200 dark:border-gray-700'>
                 <div className='flex items-start gap-4'>
                   <div className='flex-shrink-0 relative'>
@@ -6006,11 +5960,10 @@ export const UserMenu: React.FC<{
                   </div>
                   <div className='flex-1 min-w-0'>
                     <h4 className='text-lg font-semibold text-gray-900 dark:text-gray-100 mb-2'>
-                      MoonTVPlus 插件
+                      GoTube 插件
                     </h4>
                     <p className='text-sm text-gray-600 dark:text-gray-400 mb-3'>
-                      为 MoonTVPlus
-                      为直链播放提供跨域媒体支持，便于 Anime4K 等画面增强能力
+                      为 GoTube 的直链播放提供跨域媒体支持，便于 Anime4K 等画面增强能力
                     </p>
                     <a
                       href='https://github.com/mtvpls/moontvplus-extension/releases'
@@ -6045,7 +5998,8 @@ export const UserMenu: React.FC<{
         <button
           onClick={handleMenuClick}
           className='w-10 h-10 p-2 rounded-full flex items-center justify-center text-gray-600 hover:bg-gray-200/50 dark:text-gray-300 dark:hover:bg-gray-700/50 transition-colors'
-          aria-label='User Menu'
+          aria-label='我的'
+          title='我的'
         >
           <User className='w-full h-full' />
         </button>
@@ -6143,6 +6097,17 @@ export const UserMenu: React.FC<{
           <FavoritesPanel
             isOpen={isFavoritesPanelOpen}
             onClose={() => setIsFavoritesPanelOpen(false)}
+          />,
+          document.body
+        )}
+
+      {/* 使用 Portal 将观看历史面板渲染到 document.body */}
+      {isPlayRecordsPanelOpen &&
+        mounted &&
+        createPortal(
+          <PlayRecordsPanel
+            isOpen={isPlayRecordsPanelOpen}
+            onClose={() => setIsPlayRecordsPanelOpen(false)}
           />,
           document.body
         )}

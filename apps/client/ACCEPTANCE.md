@@ -1,4 +1,4 @@
-# MoonTVPlus · 客户端预览版 首轮验收说明（ACCEPTANCE）
+# GoTube · 客户端预览版 首轮验收说明（ACCEPTANCE）
 
 > 这是早期预览版的历史记录。当前共享模块位于 `apps/client`，Android 构建及发布以 [客户端说明](README.md) 为准，Windows 构建见 [Windows 说明](WINDOWS.md)。
 

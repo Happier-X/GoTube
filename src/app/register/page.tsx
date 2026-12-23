@@ -35,7 +35,7 @@ function VersionDisplay() {
   return (
     <button
       onClick={() =>
-        window.open('https://github.com/mtvpls/MoonTVPlus', '_blank')
+        window.open('https://github.com/Happier-X/GoTube', '_blank')
       }
       className='absolute bottom-4 left-1/2 transform -translate-x-1/2 flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400 transition-colors cursor-pointer'
     >
@@ -271,9 +271,16 @@ function RegisterPageClient() {
         <ThemeToggle />
       </div>
       <div className='relative z-10 w-full max-w-md rounded-3xl bg-gradient-to-b from-white/90 via-white/70 to-white/40 dark:from-zinc-900/90 dark:via-zinc-900/70 dark:to-zinc-900/40 shadow-2xl p-10 dark:border dark:border-zinc-800'>
-        <h1 className='text-green-600 tracking-tight text-center text-3xl font-extrabold mb-2 bg-clip-text drop-shadow-sm'>
-          {siteName}
-        </h1>
+        <div className='mb-2 flex flex-col items-center gap-3'>
+          <img
+            src='/logo.png'
+            alt={siteName}
+            className='h-16 w-16 rounded-2xl shadow-lg shadow-red-500/20'
+          />
+          <h1 className='text-green-600 tracking-tight text-center text-3xl font-extrabold bg-clip-text drop-shadow-sm'>
+            {siteName}
+          </h1>
+        </div>
         <p className='text-center text-sm text-gray-600 dark:text-gray-400 mb-8'>
           创建新账号
         </p>

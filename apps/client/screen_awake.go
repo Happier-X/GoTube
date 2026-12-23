@@ -18,7 +18,7 @@ import (
 	"github.com/egoist/mygo"
 )
 
-const screenAwakeReason = "MoonTVPlus 正在播放视频"
+const screenAwakeReason = "GoTube 正在播放视频"
 
 // screenAwake 保证同一时刻只有最新挂载的播放器持有常亮请求：
 //

@@ -2,7 +2,7 @@
 
 'use client';
 
-import { ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import Link from 'next/link';
 import { Suspense, useEffect, useState } from 'react';
 
@@ -16,7 +16,6 @@ import { DoubanItem } from '@/lib/types';
 import { processImageUrl } from '@/lib/utils';
 
 import CinemaHero, { CinemaFeature } from '@/components/CinemaHero';
-import ContinueWatching from '@/components/ContinueWatching';
 import FireworksCanvas from '@/components/FireworksCanvas';
 import HttpWarningDialog from '@/components/HttpWarningDialog';
 import PageLayout from '@/components/PageLayout';
@@ -64,10 +63,6 @@ function HomeClient() {
     return () => window.clearInterval(timer);
   }, [features.length, heroHovered, paused, selection]);
 
-  const changeSlide = (offset: number) => {
-    setSelection(undefined);
-    setSlide((index) => (index + features.length + offset) % features.length);
-  };
   // 首页模块配置状态
   const [homeModules, setHomeModules] = useState<HomeModule[]>([
     { id: 'hotMovies', name: '热门电影', enabled: true, order: 0 },
@@ -77,8 +72,6 @@ function HomeClient() {
     { id: 'hotVarietyShows', name: '热门综艺', enabled: true, order: 4 },
     { id: 'upcomingContent', name: '即将上映', enabled: true, order: 5 },
   ]);
-  const [homeContinueWatchingEnabled, setHomeContinueWatchingEnabled] =
-    useState(true);
 
   const [showAnnouncement, setShowAnnouncement] = useState(false);
   const [showHttpWarning, setShowHttpWarning] = useState(true);
@@ -123,14 +116,6 @@ function HomeClient() {
       }
     }
 
-    const savedHomeContinueWatchingEnabled = localStorage.getItem(
-      'homeContinueWatchingEnabled'
-    );
-    if (savedHomeContinueWatchingEnabled !== null) {
-      setHomeContinueWatchingEnabled(
-        savedHomeContinueWatchingEnabled === 'true'
-      );
-    }
   };
 
   // 加载首页模块配置
@@ -715,20 +700,8 @@ function HomeClient() {
             loading={loading}
             ambientPoster
           />
-          {features.length > 1 && (
-            <div className='cinema-carousel-controls' role='group' aria-label='精选影片轮播'>
-              <button type='button' aria-label='上一部' onClick={() => changeSlide(-1)}><ChevronLeft size={16} /></button>
-              <span aria-label={`第 ${slide + 1} 部，共 ${features.length} 部`}>{slide + 1} / {features.length}</span>
-              <button type='button' aria-label='下一部' onClick={() => changeSlide(1)}><ChevronRight size={16} /></button>
-              <button type='button' aria-label={paused ? '播放轮播' : '暂停轮播'} onClick={() => { setSelection(undefined); setPaused(!paused); }}>
-                {paused ? <Play size={14} /> : <Pause size={14} />}
-              </button>
-            </div>
-          )}
         </div>
         <div className='cinema-home-sections'>
-          {homeContinueWatchingEnabled && <ContinueWatching className='cinema-resume' />}
-
           {homeModules
             .filter((module) => module.enabled)
             .sort((a, b) => a.order - b.order)

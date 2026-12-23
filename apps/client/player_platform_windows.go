@@ -25,7 +25,7 @@ func configurePlatform() {
 	if err != nil {
 		panic(err)
 	}
-	mygo.App.SetName("MoonTVPlus")
+	mygo.App.SetName("GoTube")
 	mygo.SetFrontend(assets)
 }
 
