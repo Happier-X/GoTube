@@ -51,13 +51,11 @@ interface R2BucketLike {
   ): Promise<unknown>;
 }
 
-// R2 里的候选键，按优先级读；部署时上传的是第 1 个（apk/ 前缀的版本键）
-// 与最后一个（latest/ 稳定键）。其余前缀留给手工/历史布局。
+// R2 里的候选键只按版本号匹配，避免旧版 latest 键覆盖新版本 APK。
 const apkKeyCandidates = (version: string) => [
   `apk/moontvplus-phone-${version}-release-signed.apk`,
   `moontvplus-phone-${version}-release-signed.apk`,
   `latest/moontvplus-phone-${version}-release-signed.apk`,
-  'latest/moontvplus-phone-latest.apk',
 ];
 const APK_CONTENT_TYPE = 'application/vnd.android.package-archive';
 
