@@ -161,7 +161,7 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
             <main
               className={hideNavigation ? 'flex-1 min-h-0' : 'flex-1 md:min-h-0 md:mt-0 mt-[calc(5.5rem+var(--safe-top))]'}
               style={{
-                paddingBottom: hideNavigation ? 0 : 'env(safe-area-inset-bottom)',
+                paddingBottom: hideNavigation ? 0 : 'calc(3rem + env(safe-area-inset-bottom))',
               }}
             >
               {children}
