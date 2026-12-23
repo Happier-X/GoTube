@@ -7113,7 +7113,7 @@ function PlayPageClient() {
           playsInline: true,
           autoPlayback: false,
           airplay: true,
-          theme: '#22c55e',
+          theme: '#e50914',
           lang: 'zh-cn',
           hotkey: false,
           // 观影室房员禁用长按加速（会临时改变倍速）
@@ -8012,7 +8012,7 @@ function PlayPageClient() {
 
                 /* 标题栏 */
                 .ios-fullscreen-dialog-header {
-                  background: linear-gradient(135deg, #22c55e 0%, #16a34a 100%);
+                  background: linear-gradient(135deg, #e50914 0%, #be1221 100%);
                   padding: 20px 24px;
                 }
                 .ios-fullscreen-dialog-title {
@@ -8057,8 +8057,8 @@ function PlayPageClient() {
                 }
                 .ios-fullscreen-option:hover {
                   background: rgb(243, 244, 246);
-                  border-color: #22c55e;
-                  box-shadow: 0 4px 12px rgba(34, 197, 94, 0.15);
+                  border-color: #e50914;
+                  box-shadow: 0 4px 12px rgba(229, 9, 20, 0.15);
                 }
                 .dark .ios-fullscreen-option:hover {
                   background: rgb(55, 65, 81);
@@ -8069,7 +8069,7 @@ function PlayPageClient() {
 
                 /* 推荐选项 */
                 .ios-fullscreen-option-recommended {
-                  border-color: #22c55e;
+                  border-color: #e50914;
                 }
 
                 /* 选项图标 */
@@ -8082,13 +8082,13 @@ function PlayPageClient() {
                   justify-content: center;
                   background: white;
                   border-radius: 10px;
-                  color: #22c55e;
+                  color: #e50914;
                 }
                 .dark .ios-fullscreen-option-icon {
                   background: rgb(31, 41, 55);
                 }
                 .ios-fullscreen-option-recommended .ios-fullscreen-option-icon {
-                  background: #22c55e;
+                  background: #e50914;
                   color: white;
                 }
 
@@ -8111,7 +8111,7 @@ function PlayPageClient() {
                 .ios-fullscreen-option-badge {
                   display: inline-block;
                   padding: 2px 8px;
-                  background: #22c55e;
+                  background: #e50914;
                   color: white;
                   font-size: 12px;
                   font-weight: 500;
@@ -8137,7 +8137,7 @@ function PlayPageClient() {
                 }
                 .ios-fullscreen-option:hover .ios-fullscreen-option-arrow {
                   transform: translateX(4px);
-                  color: #22c55e;
+                  color: #e50914;
                 }
 
                 /* 底部提示 */
@@ -8369,7 +8369,7 @@ function PlayPageClient() {
               }
 
               let thumbUrl = '';
-              let thumbColor = '#22c55e'; // 默认绿色
+              let thumbColor = '#e50914'; // 默认绿色
 
               if (config.PROGRESS_THUMB_TYPE === 'preset' && config.PROGRESS_THUMB_PRESET_ID) {
                 const presetConfig: Record<string, { url: string; color: string }> = {
@@ -9900,7 +9900,7 @@ function PlayPageClient() {
                 <>
                   {/* 动画影院图标 */}
                   <div className='relative mb-8'>
-                    <div className='relative mx-auto w-24 h-24 bg-gradient-to-r from-green-500 to-emerald-600 rounded-2xl shadow-2xl flex items-center justify-center transform hover:scale-105 transition-transform duration-300'>
+                    <div className='relative mx-auto w-24 h-24 bg-gradient-to-r from-red-500 to-red-600 rounded-2xl shadow-2xl flex items-center justify-center transform hover:scale-105 transition-transform duration-300'>
                       <div className='text-white text-4xl'>
                         {loadingStage === 'searching' && '🔍'}
                         {loadingStage === 'preferring' && '⚡'}
@@ -9908,18 +9908,18 @@ function PlayPageClient() {
                         {loadingStage === 'ready' && '✨'}
                       </div>
                       {/* 旋转光环 */}
-                      <div className='absolute -inset-2 bg-gradient-to-r from-green-500 to-emerald-600 rounded-2xl opacity-20 animate-spin'></div>
+                      <div className='absolute -inset-2 bg-gradient-to-r from-red-500 to-red-600 rounded-2xl opacity-20 animate-spin'></div>
                     </div>
 
                     {/* 浮动粒子效果 */}
                     <div className='absolute top-0 left-0 w-full h-full pointer-events-none'>
-                      <div className='absolute top-2 left-2 w-2 h-2 bg-green-400 rounded-full animate-bounce'></div>
+                      <div className='absolute top-2 left-2 w-2 h-2 bg-red-400 rounded-full animate-bounce'></div>
                       <div
-                        className='absolute top-4 right-4 w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce'
+                        className='absolute top-4 right-4 w-1.5 h-1.5 bg-red-400 rounded-full animate-bounce'
                         style={{ animationDelay: '0.5s' }}
                       ></div>
                       <div
-                        className='absolute bottom-3 left-6 w-1 h-1 bg-lime-400 rounded-full animate-bounce'
+                        className='absolute bottom-3 left-6 w-1 h-1 bg-red-400 rounded-full animate-bounce'
                         style={{ animationDelay: '1s' }}
                       ></div>
                     </div>
@@ -9930,24 +9930,24 @@ function PlayPageClient() {
                     <div className='flex justify-center space-x-2 mb-4'>
                       <div
                         className={`w-3 h-3 rounded-full transition-all duration-500 ${loadingStage === 'searching' || loadingStage === 'fetching'
-                          ? 'bg-green-500 scale-125'
+                          ? 'bg-red-500 scale-125'
                           : loadingStage === 'preferring' ||
                             loadingStage === 'ready'
-                            ? 'bg-green-500'
+                            ? 'bg-red-500'
                             : 'bg-gray-300'
                           }`}
                       ></div>
                       <div
                         className={`w-3 h-3 rounded-full transition-all duration-500 ${loadingStage === 'preferring'
-                          ? 'bg-green-500 scale-125'
+                          ? 'bg-red-500 scale-125'
                           : loadingStage === 'ready'
-                            ? 'bg-green-500'
+                            ? 'bg-red-500'
                             : 'bg-gray-300'
                           }`}
                       ></div>
                       <div
                         className={`w-3 h-3 rounded-full transition-all duration-500 ${loadingStage === 'ready'
-                          ? 'bg-green-500 scale-125'
+                          ? 'bg-red-500 scale-125'
                           : 'bg-gray-300'
                           }`}
                       ></div>
@@ -9956,7 +9956,7 @@ function PlayPageClient() {
                     {/* 进度条 */}
                     <div className='w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2 overflow-hidden'>
                       <div
-                        className='h-full bg-gradient-to-r from-green-500 to-emerald-600 rounded-full transition-all duration-1000 ease-out'
+                        className='h-full bg-gradient-to-r from-red-500 to-red-600 rounded-full transition-all duration-1000 ease-out'
                         style={{
                           width:
                             loadingStage === 'searching' ||
@@ -10046,7 +10046,7 @@ function PlayPageClient() {
                       ? router.push(`/search?q=${encodeURIComponent(videoTitle)}`)
                       : router.back()
                   }
-                  className='flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-green-500 to-emerald-600 px-6 py-3 font-medium text-white shadow-lg transition-all duration-200 hover:scale-105 hover:from-green-600 hover:to-emerald-700 hover:shadow-xl'
+                  className='flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-red-500 to-red-600 px-6 py-3 font-medium text-white shadow-lg transition-all duration-200 hover:scale-105 hover:from-red-600 hover:to-red-700 hover:shadow-xl'
                 >
                   {videoTitle ? (
                     <>
@@ -10135,7 +10135,7 @@ function PlayPageClient() {
         <div className='fixed inset-0 z-[1000] flex items-center justify-center bg-black/60 backdrop-blur-sm'>
           <div className='relative w-full max-w-2xl max-h-[80vh] mx-4 bg-white dark:bg-gray-800 rounded-2xl shadow-2xl overflow-hidden'>
             {/* 标题栏 */}
-            <div className='sticky top-0 z-10 bg-gradient-to-r from-green-500 to-emerald-600 px-6 py-4'>
+            <div className='sticky top-0 z-10 bg-gradient-to-r from-red-500 to-red-600 px-6 py-4'>
               <h3 className='text-xl font-bold text-white flex items-center gap-2'>
                 <svg className='w-6 h-6' fill='none' stroke='currentColor' viewBox='0 0 24 24'>
                   <path strokeLinecap='round' strokeLinejoin='round' strokeWidth={2} d='M7 8h10M7 12h4m1 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z' />
@@ -10157,27 +10157,27 @@ function PlayPageClient() {
                     className='w-full flex flex-col p-5 bg-gray-50 dark:bg-gray-700/50
                              hover:bg-gray-100 dark:hover:bg-gray-700 rounded-xl transition-all
                              duration-200 text-left group border-2 border-transparent
-                             hover:border-green-500 hover:shadow-lg'
+                             hover:border-red-500 hover:shadow-lg'
                   >
                     {/* 顶部：序号和标题 */}
                     <div className='flex items-start gap-3 mb-3'>
                       {/* 序号 */}
-                      <div className='flex-shrink-0 w-8 h-8 rounded-full bg-green-500 text-white
+                      <div className='flex-shrink-0 w-8 h-8 rounded-full bg-red-500 text-white
                                     flex items-center justify-center font-bold text-sm
-                                    group-hover:bg-green-600 transition-colors duration-200'>
+                                    group-hover:bg-red-600 transition-colors duration-200'>
                         {index + 1}
                       </div>
 
                       {/* 标题 */}
                       <h4 className='flex-1 text-lg font-bold text-gray-900 dark:text-white
-                                   group-hover:text-green-600 dark:group-hover:text-green-400
+                                   group-hover:text-red-600 dark:group-hover:text-red-400
                                    transition-colors duration-200 leading-tight'>
                         {anime.animeTitle}
                       </h4>
 
                       {/* 选择图标 */}
                       <div className='flex-shrink-0'>
-                        <svg className='w-6 h-6 text-gray-400 group-hover:text-green-500
+                        <svg className='w-6 h-6 text-gray-400 group-hover:text-red-500
                                       transition-colors duration-200'
                           fill='none' stroke='currentColor' viewBox='0 0 24 24'>
                           <path strokeLinecap='round' strokeLinejoin='round' strokeWidth={2}
@@ -10287,7 +10287,7 @@ function PlayPageClient() {
               return (
                 <span
                   className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${status === 'completed'
-                    ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300'
+                    ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300'
                     : 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300'
                     }`}
                 >
@@ -10337,7 +10337,7 @@ function PlayPageClient() {
               <div
                 className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full transition-all duration-200 ${isEpisodeSelectorCollapsed
                   ? 'bg-orange-400 animate-pulse'
-                  : 'bg-green-400'
+                  : 'bg-red-400'
                   }`}
               ></div>
             </button>
@@ -10475,7 +10475,7 @@ function PlayPageClient() {
                             <div className='mt-4 flex flex-wrap items-center justify-center gap-2 sm:gap-3'>
                               <button
                                 onClick={retryFailedPlayback}
-                                className='min-w-[6.5rem] flex-1 px-4 py-2 bg-gradient-to-r from-green-500 to-emerald-600 text-white rounded-lg hover:from-green-600 hover:to-emerald-700 transition-all duration-200 sm:flex-none sm:px-6'
+                                className='min-w-[6.5rem] flex-1 px-4 py-2 bg-gradient-to-r from-red-500 to-red-600 text-white rounded-lg hover:from-red-600 hover:to-red-700 transition-all duration-200 sm:flex-none sm:px-6'
                               >
                                 重试
                               </button>
@@ -10521,21 +10521,21 @@ function PlayPageClient() {
                             <>
                               {/* 动画影院图标 */}
                               <div className='relative mb-8'>
-                                <div className='relative mx-auto w-24 h-24 bg-gradient-to-r from-green-500 to-emerald-600 rounded-2xl shadow-2xl flex items-center justify-center transform hover:scale-105 transition-transform duration-300'>
+                                <div className='relative mx-auto w-24 h-24 bg-gradient-to-r from-red-500 to-red-600 rounded-2xl shadow-2xl flex items-center justify-center transform hover:scale-105 transition-transform duration-300'>
                                   <div className='text-white text-4xl'>🎬</div>
                                   {/* 旋转光环 */}
-                                  <div className='absolute -inset-2 bg-gradient-to-r from-green-500 to-emerald-600 rounded-2xl opacity-20 animate-spin'></div>
+                                  <div className='absolute -inset-2 bg-gradient-to-r from-red-500 to-red-600 rounded-2xl opacity-20 animate-spin'></div>
                                 </div>
 
                                 {/* 浮动粒子效果 */}
                                 <div className='absolute top-0 left-0 w-full h-full pointer-events-none'>
-                                  <div className='absolute top-2 left-2 w-2 h-2 bg-green-400 rounded-full animate-bounce'></div>
+                                  <div className='absolute top-2 left-2 w-2 h-2 bg-red-400 rounded-full animate-bounce'></div>
                                   <div
-                                    className='absolute top-4 right-4 w-1.5 h-1.5 bg-emerald-400 rounded-full animate-bounce'
+                                    className='absolute top-4 right-4 w-1.5 h-1.5 bg-red-400 rounded-full animate-bounce'
                                     style={{ animationDelay: '0.5s' }}
                                   ></div>
                                   <div
-                                    className='absolute bottom-3 left-6 w-1 h-1 bg-lime-400 rounded-full animate-bounce'
+                                    className='absolute bottom-3 left-6 w-1 h-1 bg-red-400 rounded-full animate-bounce'
                                     style={{ animationDelay: '1s' }}
                                   ></div>
                                 </div>
@@ -10559,11 +10559,11 @@ function PlayPageClient() {
 
                 {/* 弹幕加载蒙层 */}
                 {danmakuLoading && (
-                  <div className='absolute top-0 right-0 m-4 bg-black/80 backdrop-blur-sm rounded-lg px-4 py-2 z-[600] flex items-center gap-2 border border-green-500/30'>
+                  <div className='absolute top-0 right-0 m-4 bg-black/80 backdrop-blur-sm rounded-lg px-4 py-2 z-[600] flex items-center gap-2 border border-red-500/30'>
                     {danmakuCount > 0 ? (
                       <>
                         <svg
-                          className='w-4 h-4 text-green-500'
+                          className='w-4 h-4 text-red-500'
                           fill='none'
                           stroke='currentColor'
                           viewBox='0 0 24 24'
@@ -10575,7 +10575,7 @@ function PlayPageClient() {
                             d='M5 13l4 4L19 7'
                           />
                         </svg>
-                        <span className='text-sm font-medium text-green-400'>
+                        <span className='text-sm font-medium text-red-400'>
                           {danmakuOriginalCount > 0
                             ? `已加载 ${danmakuCount} 条弹幕（原始 ${danmakuOriginalCount} 条）`
                             : `已加载 ${danmakuCount} 条弹幕`
@@ -10584,8 +10584,8 @@ function PlayPageClient() {
                       </>
                     ) : (
                       <>
-                        <div className='w-4 h-4 border-2 border-green-500 border-t-transparent rounded-full animate-spin'></div>
-                        <span className='text-sm font-medium text-green-400'>
+                        <div className='w-4 h-4 border-2 border-red-500 border-t-transparent rounded-full animate-spin'></div>
+                        <span className='text-sm font-medium text-red-400'>
                           加载弹幕中...
                         </span>
                       </>
@@ -10607,7 +10607,7 @@ function PlayPageClient() {
                             e.preventDefault();
                             setShowDownloadSelector(true);
                           }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-green-400 flex-shrink-0'
+                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-red-400 flex-shrink-0'
                           title='下载视频'
                         >
                           <svg
@@ -10724,7 +10724,7 @@ function PlayPageClient() {
                             const currentPath = (window.location.pathname + window.location.search).replace(/^\//, '');
                             window.open(`moontvpluspc://${currentPath}`, '_blank');
                           }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-emerald-500 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-emerald-600 dark:border-emerald-700 flex-shrink-0'
+                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-red-500 hover:bg-red-600 dark:bg-red-600 dark:hover:bg-red-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-red-600 dark:border-red-700 flex-shrink-0'
                           title='PC Client打开'
                         >
                           <svg
@@ -10788,7 +10788,7 @@ function PlayPageClient() {
                                 if (y) params.set('year', y);
                                 router.push(`/duanju/play?${params.toString()}`);
                               }}
-                              className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-emerald-400 flex-shrink-0'
+                              className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-red-400 flex-shrink-0'
                               title='切换到短剧竖屏模式'
                               aria-label='切换到短剧竖屏模式'
                             >
@@ -10816,7 +10816,7 @@ function PlayPageClient() {
                             e.preventDefault();
                             setShowShortcutDialog(true);
                           }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-gray-200 hover:bg-gray-300 dark:bg-gray-500 dark:hover:bg-gray-400 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-500 flex-shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-gray-950'
+                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-gray-200 hover:bg-gray-300 dark:bg-gray-500 dark:hover:bg-gray-400 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-500 flex-shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-gray-950'
                           title='快捷键说明'
                           aria-label='查看播放快捷键说明'
                         >
@@ -11277,7 +11277,7 @@ function PlayPageClient() {
                   {/* 关键信息行 */}
                   <div className={`flex flex-wrap items-center gap-3 text-base mb-4 opacity-80 flex-shrink-0 ${tmdbBackdrop ? 'text-white' : ''}`}>
                     {detail?.class && (
-                      <span className='text-green-600 font-semibold'>
+                      <span className='text-red-600 font-semibold'>
                         {detail.class}
                       </span>
                     )}
@@ -11343,7 +11343,7 @@ function PlayPageClient() {
                             rel='noopener noreferrer'
                             className='absolute top-3 left-3'
                           >
-                            <div className='bg-green-500 text-white text-xs font-bold w-8 h-8 rounded-full flex items-center justify-center shadow-md hover:bg-green-600 hover:scale-[1.1] transition-all duration-300 ease-out'>
+                            <div className='bg-red-500 text-white text-xs font-bold w-8 h-8 rounded-full flex items-center justify-center shadow-md hover:bg-red-600 hover:scale-[1.1] transition-all duration-300 ease-out'>
                               <svg
                                 width='16'
                                 height='16'
@@ -11489,10 +11489,10 @@ function PlayPageClient() {
             aria-modal='true'
             aria-labelledby='shortcut-dialog-title'
           >
-            <div className='absolute inset-x-0 top-0 h-24 bg-gradient-to-br from-green-500/15 via-cyan-500/10 to-transparent pointer-events-none' />
+            <div className='absolute inset-x-0 top-0 h-24 bg-gradient-to-br from-red-500/15 via-cyan-500/10 to-transparent pointer-events-none' />
             <div className='relative flex items-start justify-between gap-4 border-b border-gray-200 px-5 py-4 dark:border-gray-700'>
               <div className='flex items-center gap-3'>
-                <div className='flex h-10 w-10 items-center justify-center rounded-xl border border-green-500/30 bg-green-500/10 text-green-600 dark:text-green-300'>
+                <div className='flex h-10 w-10 items-center justify-center rounded-xl border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-300'>
                   <Keyboard className='h-5 w-5' />
                 </div>
                 <div>
@@ -11503,7 +11503,7 @@ function PlayPageClient() {
               </div>
               <button
                 onClick={() => setShowShortcutDialog(false)}
-                className='rounded-lg p-2 text-gray-500 transition-colors duration-200 hover:bg-gray-100 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-green-500 cursor-pointer dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white'
+                className='rounded-lg p-2 text-gray-500 transition-colors duration-200 hover:bg-gray-100 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 cursor-pointer dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white'
                 aria-label='关闭快捷键说明'
               >
                 <X className='h-5 w-5' />

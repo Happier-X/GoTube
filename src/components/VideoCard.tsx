@@ -1165,7 +1165,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
                   <PlayCircleIcon
                     size={50}
                     strokeWidth={0.8}
-                    className='text-white fill-transparent transition-all duration-300 ease-out hover:fill-green-500 hover:scale-[1.1]'
+                    className='text-white fill-transparent transition-all duration-300 ease-out hover:fill-red-500 hover:scale-[1.1]'
                     style={
                       {
                         WebkitUserSelect: 'none',
@@ -1513,7 +1513,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
                   }}
                 >
                   <div
-                    className='bg-green-500 text-white text-xs font-bold w-7 h-7 rounded-full flex items-center justify-center shadow-md hover:bg-green-600 hover:scale-[1.1] transition-all duration-300 ease-out'
+                    className='bg-red-500 text-white text-xs font-bold w-7 h-7 rounded-full flex items-center justify-center shadow-md hover:bg-red-600 hover:scale-[1.1] transition-all duration-300 ease-out'
                     style={
                       {
                         WebkitUserSelect: 'none',
@@ -1982,7 +1982,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
                   }}
                 >
                   <div
-                    className='h-full bg-green-500 transition-all duration-500 ease-out'
+                    className='h-full bg-red-500 transition-all duration-500 ease-out'
                     style={
                       {
                         width: `${progress}%`,
@@ -2025,7 +2025,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
                   }
                 >
                   <span
-                    className='block text-sm font-medium truncate text-gray-700 dark:text-gray-200 transition-colors duration-200 ease-in-out group-hover:text-green-600 dark:group-hover:text-green-400 peer'
+                    className='block text-sm font-medium truncate text-gray-700 dark:text-gray-200 transition-colors duration-200 ease-in-out group-hover:text-red-600 dark:group-hover:text-red-400 peer'
                     style={
                       {
                         WebkitUserSelect: 'none',

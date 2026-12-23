@@ -40,7 +40,7 @@ import { getVideoResolutionFromM3u8 } from '@/lib/utils';
 const LOCAL_CSS = `
 #djplayer {
   --surface:#ffffff; --surface-2:#f5f7fb; --fg:#14161c; --muted:#5f6775; --line:#dbe1ea;
-  --accent: var(--theme-primary, #10b981);
+  --accent: var(--theme-primary, #e50914);
   --accent-2: var(--theme-primary-hover, #059669);
   --accent-ink:#04140d; --player:#05070c; --scrim:rgba(10,12,18,.55); --radius:14px;
   position: fixed; inset: 0; overflow: hidden; background: var(--player); color: #fff;
@@ -59,14 +59,14 @@ const LOCAL_CSS = `
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) #djplayer {
     --surface:#14161d; --surface-2:#1a1d27; --fg:#edeff6; --muted:#99a1b1; --line:#272b37;
-    --accent: var(--theme-primary, #10b981);
+    --accent: var(--theme-primary, #e50914);
     --accent-2: var(--theme-primary-hover, #34d399);
     --player:#000000; --scrim:rgba(0,0,0,.62);
   }
 }
 :root[data-theme="dark"] #djplayer {
   --surface:#14161d; --surface-2:#1a1d27; --fg:#edeff6; --muted:#99a1b1; --line:#272b37;
-  --accent: var(--theme-primary, #10b981);
+  --accent: var(--theme-primary, #e50914);
   --accent-2: var(--theme-primary-hover, #34d399);
   --player:#000000; --scrim:rgba(0,0,0,.62);
 }
@@ -323,13 +323,13 @@ html:has(#djplayer), body:has(#djplayer) { height:100%; overflow:hidden; overscr
 }
 #djplayer .srcrow .qn:empty { display:none; }
 #djplayer .srcrow .qn.q-ultra { color:#a855f7; }
-#djplayer .srcrow .qn.q-high { color:#10b981; }
+#djplayer .srcrow .qn.q-high { color:#e50914; }
 #djplayer .srcrow .qn.q-low { color:#f59e0b; }
 #djplayer .srcrow .stats {
   display:flex; align-items:center; gap:10px; font-size:11.5px; font-weight:600; font-variant-numeric: tabular-nums;
 }
 #djplayer .srcrow .stats.measuring { color: var(--muted); font-weight:500; }
-#djplayer .srcrow .sp { color:#10b981; }
+#djplayer .srcrow .sp { color:#e50914; }
 #djplayer .srcrow .pg { color:#f59e0b; }
 #djplayer .srcrow .br { color:#a855f7; }
 #djplayer .srcrow .err { color:#ef4444; }
@@ -1640,7 +1640,7 @@ function DuanjuPlayClient() {
         <p>{error}</p>
         <button
           onClick={goBack}
-          className='rounded-full bg-emerald-500 px-5 py-2 text-sm font-semibold text-black'
+          className='rounded-full bg-red-500 px-5 py-2 text-sm font-semibold text-black'
         >
           返回
         </button>

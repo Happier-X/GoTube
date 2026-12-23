@@ -203,7 +203,7 @@ export default function TVMePage() {
           <div className='pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_18%_10%,rgba(244,63,94,0.25),transparent_34%),radial-gradient(circle_at_85%_0%,rgba(67,56,202,0.28),transparent_30%)]' />
           <div className='relative grid gap-10 lg:grid-cols-[1fr_340px]'>
             <div>
-              <div className='inline-flex items-center gap-3 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-5 py-2 text-xl font-bold text-emerald-200'>
+              <div className='inline-flex items-center gap-3 rounded-full border border-red-400/30 bg-red-500/15 px-5 py-2 text-xl font-bold text-red-200'>
                 <BadgeCheck className='h-6 w-6' />
                 已登录电视端
               </div>
@@ -284,7 +284,7 @@ export default function TVMePage() {
             <div className='pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_8%_0%,rgba(99,102,241,0.35),transparent_34%),radial-gradient(circle_at_95%_10%,rgba(16,185,129,0.22),transparent_28%)]' />
             <div className='relative flex flex-col gap-7 lg:flex-row lg:items-start lg:justify-between'>
               <div className='max-w-2xl'>
-                <div className='inline-flex items-center gap-3 rounded-full border border-emerald-300/25 bg-emerald-400/10 px-4 py-2 text-lg font-black text-emerald-200'>
+                <div className='inline-flex items-center gap-3 rounded-full border border-red-300/25 bg-red-400/10 px-4 py-2 text-lg font-black text-red-200'>
                   <Wifi className='h-6 w-6' />
                   局域网直连
                 </div>

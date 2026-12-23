@@ -503,7 +503,7 @@ function TVDetailClient() {
                     <span
                       className={`text-base font-bold ${
                         info.status === 'ok'
-                          ? 'text-emerald-200'
+                          ? 'text-red-200'
                           : info.status === 'testing'
                           ? 'text-amber-200'
                           : 'text-red-200'
