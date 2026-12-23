@@ -7,7 +7,6 @@ import { FormEvent, useEffect, useState } from 'react';
 
 import { BackButton } from './BackButton';
 import { useCinemaNavigation } from './CinemaNavigation';
-import { ThemeToggle } from './ThemeToggle';
 import { UpdateNotification } from './UpdateNotification';
 import { UserMenu } from './UserMenu';
 import { VersionCheckProvider } from './VersionCheckProvider';
@@ -128,7 +127,6 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
                 />
               </form>
               <div className='cinema-home-account'>
-                <ThemeToggle />
                 <UserMenu isSettingsOpen={settingsOpen} setIsSettingsOpen={setSettingsOpen} />
                 <UpdateNotification />
                 <button

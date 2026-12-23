@@ -10,7 +10,6 @@ import { CURRENT_VERSION } from '@/lib/version';
 import { checkForUpdates, UpdateStatus } from '@/lib/version_check';
 
 import { useSite } from '@/components/SiteProvider';
-import { ThemeToggle } from '@/components/ThemeToggle';
 
 // 版本显示组件
 function VersionDisplay() {
@@ -346,9 +345,6 @@ function LoginPageClient() {
         backgroundRepeat: 'no-repeat'
       } : undefined}
     >
-      <div className='absolute top-4 right-4'>
-        <ThemeToggle />
-      </div>
       <div className='cinema-login-panel relative z-10 w-full max-w-md rounded-2xl p-6 sm:p-10'>
         <div className='mb-8 flex flex-col items-center gap-3'>
           <img

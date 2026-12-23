@@ -316,6 +316,8 @@ export default async function RootLayout({
   return (
     <html
       lang='zh-CN'
+      className='dark'
+      style={{ colorScheme: 'dark' }}
       data-moontvplus='1'
       data-loading-style={loadingStyle}
       suppressHydrationWarning
@@ -378,12 +380,12 @@ export default async function RootLayout({
         )}
       </head>
       <body
-        className={`${inter.className} min-h-screen bg-[#f8f9fa] text-[#2c3e50] dark:bg-[#121212] dark:text-white`}
+        className={`${inter.className} min-h-screen bg-[#121212] text-white`}
       >
         <ThemeProvider
           attribute='class'
           defaultTheme='dark'
-          enableSystem
+          forcedTheme='dark'
           disableTransitionOnChange
         >
           <TopProgressBar />
