@@ -110,7 +110,7 @@ const FilterRow = ({
   const canExpand = isDesktop && options.length > limit;
 
   return (
-    <div className='cinema-channel-filter-row'>
+    <div className='cinema-channel-filter-row' data-expanded={expanded}>
       <span className='cinema-channel-filter-label'>{label}</span>
       <div
         className='cinema-channel-filter-options scrollbar-hide'

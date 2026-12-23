@@ -367,6 +367,9 @@
 .cinema-channel-sort[aria-pressed='true'] { background: var(--cinema-accent); color: #fff; }
 .cinema-channel-filters { display: grid; gap: .1rem; margin-bottom: 1.35rem; padding: .2rem 0 1rem; border-bottom: 1px solid var(--cinema-border); }
 .cinema-channel-filter-row { display: flex; align-items: center; gap: 1rem; min-height: 2.65rem; }
+.cinema-channel-filter-row[data-expanded='true'] { align-items: flex-start; }
+.cinema-channel-filter-row[data-expanded='true'] .cinema-channel-filter-label { padding-top: .42rem; }
+.cinema-channel-filter-row[data-expanded='true'] .cinema-channel-filter-options { flex-wrap: wrap; overflow-x: visible; }
 .cinema-channel-filter-label { flex: none; width: 2.5rem; color: var(--cinema-muted); font-size: .82rem; }
 .cinema-channel-filter-options { display: flex; gap: .2rem; overflow-x: auto; padding: .1rem 0; }
 .cinema-channel-filter-pill { flex: none; padding: .36rem .75rem; border-radius: 999px; color: var(--cinema-muted); font-size: .85rem; font-weight: 550; white-space: nowrap; transition: background-color 160ms ease-out, color 160ms ease-out; }
