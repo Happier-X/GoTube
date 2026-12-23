@@ -8,6 +8,11 @@ import ProxyImage from './ProxyImage';
 
 export interface CinemaFeature {
   title: string;
+  doubanId?: number;
+  tmdbId?: number;
+  source?: string;
+  vodId?: string;
+  isDuanju?: boolean;
   poster?: string;
   backdrop?: string;
   year?: string;
@@ -55,9 +60,15 @@ export default function CinemaHero({
   }, [picture, pictureClassName]);
   const params = new URLSearchParams();
   if (feature) {
+    if (feature.doubanId) params.set('douban_id', String(feature.doubanId));
+    if (feature.tmdbId) params.set('tmdb_id', String(feature.tmdbId));
+    if (feature.source) params.set('source', feature.source);
+    if (feature.vodId) params.set('id', feature.vodId);
+    if (feature.isDuanju) params.set('is_duanju', '1');
     params.set('title', feature.title);
     if (feature.year) params.set('year', feature.year);
-    if (feature.type) params.set('stype', feature.type);
+    if (feature.type) params.set('type', feature.type);
+    if (feature.poster) params.set('poster', feature.poster);
   }
 
   return (
@@ -109,8 +120,8 @@ export default function CinemaHero({
         )}
         <div className='cinema-hero-actions'>
           {feature ? (
-            <Link className='cinema-button cinema-button-primary' href={`/play?${params}`} prefetch={false}>
-              <Play size={17} fill='currentColor' aria-hidden='true' /> 立即播放
+            <Link className='cinema-button cinema-button-primary' href={`/detail?${params}`} prefetch={false}>
+              <Play size={17} fill='currentColor' aria-hidden='true' /> 查看详情
             </Link>
           ) : (
             <Link className='cinema-button cinema-button-primary' href='/search'>

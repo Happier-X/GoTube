@@ -198,7 +198,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p public/downloads
-          TAG=$(gh release list -R Happier-X/MoonTVPlus --limit 30 --json tagName,isDraft,isPrerelease,publishedAt --jq '[.[] | select(.isDraft == false and .isPrerelease == false and (.tagName | startswith("client-v"))) ] | sort_by(.publishedAt) | last | .tagName')
+          TAG=$(gh release list -R Happier-X/GoTube --limit 30 --json tagName,isDraft,isPrerelease,publishedAt --jq '[.[] | select(.isDraft == false and .isPrerelease == false and (.tagName | startswith("client-v"))) ] | sort_by(.publishedAt) | last | .tagName')
           if [ -n "$EXPECTED_RELEASE_TAG" ] && [ "$TAG" != "$EXPECTED_RELEASE_TAG" ]; then
             echo "::error::Expected official release $EXPECTED_RELEASE_TAG, found $TAG"
             exit 1
@@ -210,23 +210,23 @@ jobs:
           VERSION="${TAG#client-v}"
           APK="moontvplus-phone-${VERSION}-release-signed.apk"
           ASSET="$APK"
-          if ! gh release view "$TAG" -R Happier-X/MoonTVPlus --json assets --jq '.assets[].name' | grep -qx "$APK"; then
+          if ! gh release view "$TAG" -R Happier-X/GoTube --json assets --jq '.assets[].name' | grep -qx "$APK"; then
             ASSET="app-arm64-v8a-release.apk"
           fi
           echo "Using $ASSET as site APK for $TAG"
           # Workers 静态资产单文件上限 25 MiB，APK 不能进 bundle；
           # 同域下载路径改为 302 到 Release 资产，latest.json 语义保持不变。
-          ASSET_JSON=$(gh api "repos/Happier-X/MoonTVPlus/releases/tags/$TAG" --jq ".assets[] | select(.name == \"$ASSET\")")
+          ASSET_JSON=$(gh api "repos/Happier-X/GoTube/releases/tags/$TAG" --jq ".assets[] | select(.name == \"$ASSET\")")
           SHA=$(printf '%s' "$ASSET_JSON" | jq -r '.digest // ""' | sed -n 's/^sha256://p')
           SIZE=$(printf '%s' "$ASSET_JSON" | jq -r '.size // ""')
           if [ -z "$SHA" ] || [ -z "$SIZE" ]; then
             echo "::error::missing digest or size for $ASSET in $TAG"
             exit 1
           fi
-          BODY=$(gh release view "$TAG" -R Happier-X/MoonTVPlus --json body --jq .body)
+          BODY=$(gh release view "$TAG" -R Happier-X/GoTube --json body --jq .body)
           MANIFEST="$ASSET.json"
-          if gh release view "$TAG" -R Happier-X/MoonTVPlus --json assets --jq '.assets[].name' | grep -Fx "$MANIFEST" >/dev/null; then
-            gh release download "$TAG" -R Happier-X/MoonTVPlus --pattern "$MANIFEST" --output "$RUNNER_TEMP/android-update.json"
+          if gh release view "$TAG" -R Happier-X/GoTube --json assets --jq '.assets[].name' | grep -Fx "$MANIFEST" >/dev/null; then
+            gh release download "$TAG" -R Happier-X/GoTube --pattern "$MANIFEST" --output "$RUNNER_TEMP/android-update.json"
             VERSION_CODE=$(jq -er --arg version "$VERSION" --arg sha "$SHA" --argjson size "$SIZE" '
               select(.Version == $version and .SHA256 == $sha and .Size == $size)
               | .VersionCode | select(type == "number" and . > 0 and . == floor)

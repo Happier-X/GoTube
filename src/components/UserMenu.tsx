@@ -317,13 +317,49 @@ export const UserMenu: React.FC<{
   }
 
   const defaultHomeModules: HomeModule[] = [
-    { id: 'hotMovies', name: '热门电影', enabled: true, order: 0 },
-    { id: 'hotDuanju', name: '热播短剧', enabled: true, order: 1 },
-    { id: 'bangumiCalendar', name: '新番放送', enabled: true, order: 2 },
-    { id: 'hotTvShows', name: '热门剧集', enabled: true, order: 3 },
-    { id: 'hotVarietyShows', name: '热门综艺', enabled: true, order: 4 },
-    { id: 'upcomingContent', name: '即将上映', enabled: true, order: 5 },
+    { id: 'hotTvShows', name: '电视剧热播', enabled: true, order: 0 },
+    { id: 'hotMovies', name: '电影热播', enabled: true, order: 1 },
+    { id: 'hotVarietyShows', name: '综艺热播', enabled: true, order: 2 },
+    { id: 'hotAnime', name: '动漫热播', enabled: true, order: 3 },
+    { id: 'hotDocumentary', name: '纪录片热播', enabled: true, order: 4 },
+    { id: 'hotDuanju', name: '短剧热播', enabled: true, order: 5 },
   ];
+
+  const normalizeHomeModules = (raw: unknown): HomeModule[] => {
+    if (!Array.isArray(raw)) return defaultHomeModules;
+    const hasFullSet = defaultHomeModules.every((def) =>
+      raw.some((item: any) => item && item.id === def.id)
+    );
+    if (!hasFullSet) {
+      const savedById = new Map(
+        raw
+          .filter((item: any) => item && typeof item === 'object' && typeof item.id === 'string')
+          .map((item: any) => [item.id, item])
+      );
+      return defaultHomeModules.map((def) => {
+        const saved = savedById.get(def.id) as { enabled?: boolean } | undefined;
+        return saved ? { ...def, enabled: saved.enabled !== false } : def;
+      });
+    }
+    const known = new Map(defaultHomeModules.map((module) => [module.id, module]));
+    const normalized: HomeModule[] = [];
+    raw.forEach((item: any) => {
+      if (!item || typeof item !== 'object') return;
+      const def = known.get(item.id);
+      if (!def || normalized.some((entry) => entry.id === def.id)) return;
+      normalized.push({
+        ...def,
+        enabled: item.enabled !== false,
+        order: typeof item.order === 'number' ? item.order : def.order,
+      });
+    });
+    defaultHomeModules.forEach((def) => {
+      if (!normalized.some((entry) => entry.id === def.id)) normalized.push(def);
+    });
+    return normalized
+      .sort((a, b) => a.order - b.order)
+      .map((module, index) => ({ ...module, order: index }));
+  };
 
   const [homeModules, setHomeModules] =
     useState<HomeModule[]>(defaultHomeModules);
@@ -840,7 +876,7 @@ export const UserMenu: React.FC<{
       const savedHomeModules = localStorage.getItem('homeModules');
       if (savedHomeModules !== null) {
         try {
-          setHomeModules(JSON.parse(savedHomeModules));
+          setHomeModules(normalizeHomeModules(JSON.parse(savedHomeModules)));
         } catch (error) {
           console.error('解析首页模块配置失败:', error);
         }
@@ -2592,7 +2628,7 @@ export const UserMenu: React.FC<{
         case 'homeModules':
           try {
             const parsed = JSON.parse(value);
-            if (Array.isArray(parsed)) setHomeModules(parsed);
+            if (Array.isArray(parsed)) setHomeModules(normalizeHomeModules(parsed));
           } catch {
             // 忽略解析失败
           }

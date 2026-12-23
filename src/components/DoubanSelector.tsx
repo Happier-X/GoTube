@@ -84,6 +84,7 @@ const DoubanSelector: React.FC<DoubanSelectorProps> = ({
     { label: '韩国', value: 'tv_korean' },
     { label: '动漫', value: 'tv_animation' },
     { label: '纪录片', value: 'tv_documentary' },
+    { label: '短剧', value: 'tv_duanju' },
   ];
 
   // 综艺一级选择器选项

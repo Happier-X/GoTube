@@ -38,12 +38,12 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
   const isPlayOrLive = ['/play', '/live'].includes(activePath);
   const mainNavItems = [
     { label: '首页', href: '/', active: pathname === '/' },
-    { label: '剧集', href: '/douban?type=tv', active: isDouban && activeType === 'tv' && activeCategory !== 'tv_documentary' },
+    { label: '电视剧', href: '/douban?type=tv', active: isDouban && activeType === 'tv' && activeCategory !== 'tv_documentary' },
     { label: '电影', href: '/douban?type=movie', active: isDouban && activeType === 'movie' },
     { label: '综艺', href: '/douban?type=show', active: isDouban && activeType === 'show' },
     { label: '动漫', href: '/douban?type=anime', active: isDouban && activeType === 'anime' },
     { label: '纪录片', href: '/douban?type=tv&category=tv_documentary', active: isDouban && activeType === 'tv' && activeCategory === 'tv_documentary' },
-    { label: '短剧', href: '/duanju', active: pathname === '/duanju' || pathname.startsWith('/duanju/') },
+    { label: '短剧', href: '/short-drama', active: pathname === '/short-drama' || pathname.startsWith('/short-drama/') || pathname === '/duanju' || pathname.startsWith('/duanju/') },
   ];
 
   const handleHomeSearch = (event: FormEvent<HTMLFormElement>) => {
@@ -113,9 +113,7 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
               {mainNavItems.map(({ label, href, active }) => (
                 <Link key={label} href={href} aria-current={active ? 'page' : undefined}>{label}</Link>
               ))}
-              {liveEntry && !liveEntry.disabled && (
-                <Link href={liveEntry.href || '/live'} aria-current={isLivePath ? 'page' : undefined}>直播</Link>
-              )}
+              <Link href={liveEntry?.href || '/live'} aria-current={isLivePath ? 'page' : undefined}>直播</Link>
             </nav>
             <div className='cinema-home-actions'>
               <form className='cinema-home-search' role='search' onSubmit={handleHomeSearch}>

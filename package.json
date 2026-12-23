@@ -69,6 +69,7 @@
     "nodemailer": "^7.0.13",
     "nprogress": "^0.2.0",
     "opencc-js": "^1.4.2",
+    "openhongguo": "^0.4.1",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

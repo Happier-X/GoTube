@@ -376,7 +376,7 @@ export default function AIChatPanel({
   const convertTitleToLink = (content: string): string => {
     return content.replace(/《([^》]+)》/g, (match, title) => {
       const encodedTitle = encodeURIComponent(title);
-      return `[《${title}》](/play?title=${encodedTitle})`;
+      return `[《${title}》](/detail?title=${encodedTitle})`;
     });
   };
 

@@ -1,7 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any,react-hooks/exhaustive-deps,@typescript-eslint/no-empty-function */
 
 import {
-  Cloud,
   ExternalLink,
   Heart,
   Info,
@@ -34,7 +33,6 @@ import {
   subscribeToDataUpdates,
 } from '@/lib/db.client';
 import { getBangumiSubjectUrl } from '@/lib/bangumi.client';
-import { isDuanjuVerticalDisabled } from '@/lib/duanju.client';
 import { appendSpecialSourceParam } from '@/lib/special-source.client';
 import {
   base58Decode,
@@ -54,7 +52,6 @@ import { ImagePlaceholder } from '@/components/ImagePlaceholder';
 import ImageViewer from '@/components/ImageViewer';
 import MobileActionSheet from '@/components/MobileActionSheet';
 import TrailerPickerDialog from '@/components/TrailerPickerDialog';
-import { useWatchRoomContextSafe } from '@/components/WatchRoomProvider';
 import type { TMDBVideoItem } from '@/lib/tmdb.client';
 
 export interface VideoCardProps {
@@ -145,9 +142,6 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
     ref
   ) {
     const router = useRouter();
-    const watchRoomContext = useWatchRoomContextSafe();
-    // 观影室状态下短剧不走竖屏沉浸播放页（/duanju/play 不支持房间同步）
-    const isInWatchRoom = Boolean(watchRoomContext?.currentRoom);
     const isAdminUser = useMemo(() => {
       const auth = getAuthInfoFromBrowserCookie();
       return auth?.role === 'admin' || auth?.role === 'owner';
@@ -384,11 +378,64 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
       [from, actualSource, actualId, onDelete]
     );
 
+    const buildDetailUrl = useCallback(() => {
+      if (isDirectPlaySource) return null;
+      if (
+        (from === 'favorite' || from === 'playrecord') &&
+        actualSource === 'short-drama' &&
+        actualId
+      ) {
+        const [provider, ...rest] = actualId.split(':');
+        const seriesId = rest.join(':');
+        if (provider && seriesId) {
+          return `/short-drama/detail?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(seriesId)}`;
+        }
+      }
+      const params = new URLSearchParams();
+      if (from === 'favorite' && (actualSource === 'douban' || actualSource === 'tmdb') && actualId) {
+        params.set(actualSource === 'douban' ? 'douban_id' : 'tmdb_id', actualId);
+        if (actualSearchType) params.set('type', actualSearchType);
+      } else if (from === 'douban' || from === 'tmdb' || (isAggregate && !actualSource && !actualId)) {
+        if (douban_id) params.set('douban_id', String(douban_id));
+        if (tmdb_id) params.set('tmdb_id', String(tmdb_id));
+        if (actualSearchType) params.set('type', actualSearchType);
+        if (isAggregate) params.set('prefer', 'true');
+      } else if (actualSource && actualId) {
+        params.set('source', actualSource);
+        params.set('id', actualId);
+        if (actualSearchType) params.set('stype', actualSearchType);
+        if (isAggregate) params.set('prefer', 'true');
+        if (source_name) params.set('source_name', source_name);
+        if (isDuanju) params.set('is_duanju', '1');
+      } else {
+        return null;
+      }
+      if (actualTitle.trim()) params.set('title', actualTitle.trim());
+      if (actualYear) params.set('year', actualYear);
+      if (actualPoster) params.set('poster', actualPoster);
+      if (actualQuery) params.set('stitle', actualQuery.trim());
+      return appendSpecialSourceParam(`/detail?${params.toString()}`);
+    }, [
+      isDirectPlaySource,
+      from,
+      actualSource,
+      actualId,
+      actualSearchType,
+      isAggregate,
+      douban_id,
+      tmdb_id,
+      source_name,
+      isDuanju,
+      actualTitle,
+      actualYear,
+      actualPoster,
+      actualQuery,
+    ]);
+
     const handleClick = useCallback(() => {
       // 即将上映的电影：单击显示上映倒计时提示，不跳转
       if (isUpcoming) {
         setShowUpcomingInfo(true);
-        // 2秒后自动隐藏
         setTimeout(() => {
           setShowUpcomingInfo(false);
         }, 2000);
@@ -398,154 +445,92 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
       onBeforeNavigate?.();
 
       if (origin === 'live' && actualSource && actualId) {
-        // 直播内容跳转到直播页面
         const url = `/live?source=${actualSource.replace(
           'live_',
           ''
         )}&id=${actualId.replace('live_', '')}`;
         router.push(url);
-      } else if (
-        from === 'douban' ||
-        from === 'tmdb' ||
-        (isAggregate && !actualSource && !actualId)
-      ) {
-        // 检测当前是否在 play 页面
+        return;
+      }
+
+      const detailUrl = buildDetailUrl();
+      if (detailUrl) {
+        const isCurrentlyOnDetail =
+          typeof window !== 'undefined' && window.location.pathname === '/detail';
+        if (isCurrentlyOnDetail) {
+          window.location.href = detailUrl;
+        } else {
+          router.push(detailUrl);
+        }
+        return;
+      }
+
+      if (actualSource && actualId) {
         const isCurrentlyOnPlayPage =
           typeof window !== 'undefined' && window.location.pathname === '/play';
-
         let url = appendSpecialSourceParam(
-          `/play?title=${encodeURIComponent(actualTitle.trim())}${
-            actualYear ? `&year=${actualYear}` : ''
-          }${actualSearchType ? `&stype=${actualSearchType}` : ''}${
-            isAggregate ? '&prefer=true' : ''
-          }${
-            actualQuery
-              ? `&stitle=${encodeURIComponent(actualQuery.trim())}`
-              : ''
-          }`
-        );
-
-        if (isCurrentlyOnPlayPage) {
-          // 在 play 页面内，添加 _reload 参数强制刷新
-          url += `&_reload=${Date.now()}`;
-          window.location.href = url;
-        } else {
-          // 不在 play 页面，正常跳转
-          router.push(url);
-        }
-      } else if (actualSource && actualId) {
-        // 短剧走竖屏沉浸播放页，其余走普通播放页（本地设置可禁用竖屏模式；观影室内也禁用）
-        const playPath =
-          isDuanju && !isDuanjuVerticalDisabled() && !isInWatchRoom
-            ? '/duanju/play'
-            : '/play';
-        // 检测当前是否已在目标播放页面
-        const isCurrentlyOnPlayPage =
-          typeof window !== 'undefined' && window.location.pathname === playPath;
-
-        let url = appendSpecialSourceParam(
-          `${playPath}?source=${actualSource}&id=${actualId}&title=${encodeURIComponent(
+          `/play?source=${actualSource}&id=${actualId}&title=${encodeURIComponent(
             actualTitle
-          )}${actualYear ? `&year=${actualYear}` : ''}${
-            isAggregate ? '&prefer=true' : ''
-          }${
-            actualQuery
-              ? `&stitle=${encodeURIComponent(actualQuery.trim())}`
-              : ''
-          }${actualSearchType ? `&stype=${actualSearchType}` : ''}`
+          )}${actualYear ? `&year=${actualYear}` : ''}${actualSearchType ? `&stype=${actualSearchType}` : ''}`
         );
-
         if (isCurrentlyOnPlayPage) {
-          // 在 play 页面内，添加 _reload 参数强制刷新
           url += `&_reload=${Date.now()}`;
           window.location.href = url;
         } else {
-          // 不在 play 页面，正常跳转
           router.push(url);
         }
       }
     }, [
       isUpcoming,
       origin,
-      from,
       actualSource,
       actualId,
       router,
       actualTitle,
       actualYear,
-      isAggregate,
-      actualQuery,
       actualSearchType,
       onBeforeNavigate,
-      isDuanju,
-      isInWatchRoom,
+      buildDetailUrl,
     ]);
 
-    // 新标签页播放处理函数
     const handlePlayInNewTab = useCallback(() => {
-      // 即将上映的电影不跳转
-      if (isUpcoming) {
-        return;
-      }
+      if (isUpcoming) return;
 
       onBeforeNavigate?.();
 
       if (origin === 'live' && actualSource && actualId) {
-        // 直播内容跳转到直播页面
         const url = `/live?source=${actualSource.replace(
           'live_',
           ''
         )}&id=${actualId.replace('live_', '')}`;
         window.open(url, '_blank');
-      } else if (
-        from === 'douban' ||
-        from === 'tmdb' ||
-        (isAggregate && !actualSource && !actualId)
-      ) {
+        return;
+      }
+
+      const detailUrl = buildDetailUrl();
+      if (detailUrl) {
+        window.open(detailUrl, '_blank');
+        return;
+      }
+
+      if (actualSource && actualId) {
         const url = appendSpecialSourceParam(
-          `/play?title=${encodeURIComponent(actualTitle.trim())}${
-            actualYear ? `&year=${actualYear}` : ''
-          }${actualSearchType ? `&stype=${actualSearchType}` : ''}${
-            isAggregate ? '&prefer=true' : ''
-          }${
-            actualQuery
-              ? `&stitle=${encodeURIComponent(actualQuery.trim())}`
-              : ''
-          }`
-        );
-        window.open(url, '_blank');
-      } else if (actualSource && actualId) {
-        const url = appendSpecialSourceParam(
-          `${
-            isDuanju && !isDuanjuVerticalDisabled() && !isInWatchRoom
-              ? '/duanju/play'
-              : '/play'
-          }?source=${actualSource}&id=${actualId}&title=${encodeURIComponent(
+          `/play?source=${actualSource}&id=${actualId}&title=${encodeURIComponent(
             actualTitle
-          )}${actualYear ? `&year=${actualYear}` : ''}${
-            isAggregate ? '&prefer=true' : ''
-          }${
-            actualQuery
-              ? `&stitle=${encodeURIComponent(actualQuery.trim())}`
-              : ''
-          }${actualSearchType ? `&stype=${actualSearchType}` : ''}`
+          )}${actualYear ? `&year=${actualYear}` : ''}${actualSearchType ? `&stype=${actualSearchType}` : ''}`
         );
         window.open(url, '_blank');
       }
     }, [
       isUpcoming,
       origin,
-      from,
       actualSource,
       actualId,
       actualTitle,
       actualYear,
-      isAggregate,
-      actualQuery,
       actualSearchType,
       onBeforeNavigate,
-      isDuanju,
-      isInWatchRoom,
+      buildDetailUrl,
     ]);
 
     // 检查搜索结果的收藏状态

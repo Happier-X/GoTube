@@ -1,903 +1,398 @@
-/* eslint-disable no-console,react-hooks/exhaustive-deps,@typescript-eslint/no-explicit-any */
+/* eslint-disable react-hooks/exhaustive-deps */
 
 'use client';
 
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
-import { Suspense } from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
-import { GetBangumiCalendarData } from '@/lib/bangumi.client';
-import {
-  getDoubanCategories,
-  getDoubanList,
-  getDoubanRecommends,
-} from '@/lib/douban.client';
-import { DoubanItem, DoubanResult } from '@/lib/types';
+import { getDoubanRecommends } from '@/lib/douban.client';
+import type { DoubanItem } from '@/lib/types';
 
-import BangumiScheduleTimeline from '@/components/BangumiScheduleTimeline';
-import CinemaHero from '@/components/CinemaHero';
 import DoubanCardSkeleton from '@/components/DoubanCardSkeleton';
-import DoubanCustomSelector from '@/components/DoubanCustomSelector';
-import DoubanSelector from '@/components/DoubanSelector';
 import PageLayout from '@/components/PageLayout';
 import VideoCard from '@/components/VideoCard';
 
-function DoubanPageClient() {
-  const searchParams = useSearchParams();
-  const categoryParam = searchParams.get('category');
-  const [doubanData, setDoubanData] = useState<DoubanItem[]>([]);
-  const [featuredItem, setFeaturedItem] = useState<DoubanItem>();
-  const [loading, setLoading] = useState(false);
-  const [currentPage, setCurrentPage] = useState(0);
-  const [hasMore, setHasMore] = useState(true);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [selectorsReady, setSelectorsReady] = useState(false);
-  const observerRef = useRef<IntersectionObserver | null>(null);
-  const loadingRef = useRef<HTMLDivElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
-  const debounceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+type ChannelMode = 'tv' | 'movie' | 'show' | 'anime' | 'doc';
+type SortValue = 'U' | 'R' | 'S';
 
-  // 用于存储最新参数值的 refs
-  const currentParamsRef = useRef({
-    type: '',
-    primarySelection: '',
-    secondarySelection: '',
-    multiLevelSelection: {} as Record<string, string>,
-    selectedWeekday: '',
-    currentPage: 0,
-  });
+const PAGE_SIZE = 25;
 
-  const type = searchParams.get('type') || 'movie';
+const words = (value: string) => value.split(/\s+/).filter(Boolean);
 
-  // 获取 runtimeConfig 中的自定义分类数据
-  const [customCategories, setCustomCategories] = useState<
-    Array<{ name: string; type: 'movie' | 'tv'; query: string }>
-  >([]);
+const SORT_OPTIONS: Array<{ label: string; value: SortValue }> = [
+  { label: '最热', value: 'U' },
+  { label: '最新', value: 'R' },
+  { label: '高分', value: 'S' },
+];
 
-  // 选择器状态 - 完全独立，不依赖URL参数
-  const [primarySelection, setPrimarySelection] = useState<string>(() => {
-    if (type === 'movie') return '热门';
-    if (type === 'tv' || type === 'show') return '最近热门';
-    if (type === 'anime') return '每日放送';
-    return '';
-  });
-  const [secondarySelection, setSecondarySelection] = useState<string>(() => {
-    if (type === 'movie') return '全部';
-    if (type === 'tv') return categoryParam || 'tv';
-    if (type === 'show') return 'show';
-    return '全部';
-  });
+// 以下筛选词表与 PandaTv 的频道筛选词表保持一致
+const GENRES: Record<ChannelMode, string[]> = {
+  tv: words(`剧情 爱情 喜剧 悬疑 古装 都市 家庭 犯罪 刑侦 奇幻 科幻 武侠 仙侠 玄幻 历史 战争 年代 青春 校园 职场
+    动作 谍战 军旅 抗战 医疗 律政 商战 农村 宫廷 宫斗 权谋 穿越 重生 甜宠 偶像 励志 探案 推理 惊悚 恐怖
+    冒险 警匪 黑帮 反腐 民国 革命 神话 女性 婚姻 亲情 友情 成长 治愈 现实 社会 复仇 创业 运动 音乐
+    传记 灾难 丧尸 吸血鬼 超级英雄 政治 西部 情景喜剧 黑色幽默 迷你剧 小说改编`),
+  movie: words(`剧情 喜剧 爱情 动作 科幻 悬疑 犯罪 惊悚 恐怖 冒险 奇幻 动画 战争 历史 传记 音乐 歌舞 武侠 古装 灾难
+    西部 家庭 儿童 运动 青春 校园 文艺 纪录片 短片 黑色幽默 公路 警匪 黑帮 功夫 谍战 特工 间谍 推理 侦探 烧脑
+    反转 心理 人性 社会 现实 女性 励志 治愈 温情 亲情 友情 成长 浪漫 搞笑 魔幻 史诗 神话 超级英雄 漫威 DC
+    迪士尼 皮克斯 吉卜力 丧尸 吸血鬼 怪物 灵异 外星人 机器人 人工智能 太空 末日 赛博朋克 穿越 恐龙 复仇 监狱 越狱
+    律政 政治 宗教 军事 二战 抗战 赛车 美食 旅行 艺术 戏曲 默片 cult 黑色电影 独立电影 小说改编 真实事件改编 经典
+    都市 农村 职场 医疗 年代 宫廷`),
+  anime: words(`热血 冒险 搞笑 恋爱 校园 日常 治愈 奇幻 科幻 悬疑 推理 战斗 动作 机甲 机器人 运动 竞技 音乐 偶像 魔法
+    魔幻 穿越 历史 战争 神话 武侠 玄幻 修仙 仙侠 古风 国风 青春 励志 成长 少女 百合 耽美 萌 喜剧
+    爱情 家庭 儿童 少儿 亲子 童话 动物 科普 感人 温情 催泪 致郁 恐怖 惊悚 犯罪 侦探 吸血鬼 妖怪 忍者 超能力
+    赛博朋克 太空 游戏 特摄 漫画改编 游戏改编 原创 泡面番 OVA 定格动画 3D 迪士尼 皮克斯 吉卜力 梦工厂 漫威 DC 高达
+    柯南 哆啦A梦 黑色幽默 文艺 哲学 人性`),
+  show: words(`真人秀 脱口秀 音乐 喜剧 搞笑 旅行 竞技 选秀 访谈 谈话 舞蹈 街舞 说唱 乐队 嘻哈 亲子 萌娃 恋爱 情感 职场
+    文化 生活 游戏 推理 悬疑 密室 生存 偶像 明星 时尚 运动 体育 篮球 足球 汽车 辩论 演讲 表演 演技 相声
+    文学 诗词 传统文化 纪实 历史 艺术 教育 歌舞 家庭 爱情 冒险 探险 自然 宠物 励志 治愈 成长 青春 校园 社会
+    女性 军事`),
+  doc: words(`自然 人文 社会 历史 美食 饮食 地理 科学 宇宙 天文 太空 动物 植物 海洋 生态 环保 艺术 音乐 摇滚 舞蹈
+    传记 人物 运动 体育 足球 军事 战争 二战 考古 文物 博物馆 建筑 设计 摄影 旅行 探险 犯罪 医疗 医学 健康
+    教育 经济 金融 商业 政治 科技 文化 文学 生活 纪实 真实 宗教 哲学 心理 城市 农村 女性 儿童 家庭 灾难
+    生物 人类 生命 时尚 新闻 传统 航空 物理 BBC NHK 国家地理 Netflix HBO PBS Discovery CCTV 央视`),
+};
 
-  // MultiLevelSelector 状态
-  const [multiLevelValues, setMultiLevelValues] = useState<
-    Record<string, string>
-  >({
-    type: 'all',
-    region: 'all',
-    year: 'all',
-    platform: 'all',
-    label: 'all',
-    sort: 'T',
-  });
+const COUNTRIES = words(`中国大陆 中国香港 中国台湾 日本 韩国 美国 英国 法国 德国 意大利 西班牙 印度 泰国 俄罗斯 加拿大 澳大利亚
+  爱尔兰 瑞典 丹麦 挪威 芬兰 荷兰 比利时 瑞士 奥地利 波兰 捷克 匈牙利 葡萄牙 希腊 冰岛 土耳其 以色列 伊朗 新西兰 新加坡
+  马来西亚 越南 菲律宾 印度尼西亚 巴西 墨西哥 阿根廷 南非`);
 
-  // 星期选择器状态 - 默认选中今天
-  const getTodayWeekday = (): string => {
-    const today = new Date().getDay();
-    // getDay() 返回 0-6，0 是周日，1-6 是周一到周六
-    const weekdayMap = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    return weekdayMap[today];
-  };
+const BASE_REGIONS = ['华语', '欧美', ...COUNTRIES];
+const SPARSE_SHOW_REGIONS = new Set(words('冰岛 伊朗 越南 印度尼西亚'));
 
-  const [selectedWeekday, setSelectedWeekday] = useState<string>(() => {
-    if (type === 'anime') {
-      return getTodayWeekday();
-    }
-    return '';
-  });
+const REGIONS: Record<ChannelMode, string[]> = {
+  tv: BASE_REGIONS,
+  movie: BASE_REGIONS,
+  anime: BASE_REGIONS,
+  show: BASE_REGIONS.filter((region) => !SPARSE_SHOW_REGIONS.has(region)),
+  doc: BASE_REGIONS,
+};
 
-  // 每日放送视图模式：grid(卡片) / schedule(时刻表)
-  const [viewMode, setViewMode] = useState<'grid' | 'schedule'>('grid');
+const currentYear = new Date().getFullYear();
+const YEARS = [
+  ...Array.from({ length: Math.max(0, currentYear - 2010 + 1) }, (_, index) =>
+    String(currentYear - index)
+  ),
+  '2000年代',
+  '90年代',
+  '80年代',
+  '70年代',
+  '60年代',
+  '更早',
+];
 
-  // 获取自定义分类数据
+const FilterRow = ({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: string[];
+  value: string;
+  onChange: (value: string) => void;
+}) => {
+  const [isDesktop, setIsDesktop] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
   useEffect(() => {
-    const runtimeConfig = (window as any).RUNTIME_CONFIG;
-    if (runtimeConfig?.CUSTOM_CATEGORIES?.length > 0) {
-      setCustomCategories(runtimeConfig.CUSTOM_CATEGORIES);
-    }
+    const media = window.matchMedia('(min-width: 768px)');
+    const sync = () => setIsDesktop(media.matches);
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
   }, []);
 
-  // 同步最新参数值到 ref
-  useEffect(() => {
-    currentParamsRef.current = {
-      type,
-      primarySelection,
-      secondarySelection,
-      multiLevelSelection: multiLevelValues,
-      selectedWeekday,
-      currentPage,
-    };
-  }, [
-    type,
-    primarySelection,
-    secondarySelection,
-    multiLevelValues,
-    selectedWeekday,
-    currentPage,
-  ]);
-
-  // 初始化时标记选择器为准备好状态
-  useEffect(() => {
-    // 短暂延迟确保初始状态设置完成
-    const timer = setTimeout(() => {
-      setSelectorsReady(true);
-    }, 50);
-
-    return () => clearTimeout(timer);
-  }, []); // 只在组件挂载时执行一次
-
-  // type变化时立即重置selectorsReady（最高优先级）
-  useEffect(() => {
-    setSelectorsReady(false);
-    setLoading(true); // 立即显示loading状态
-  }, [type]);
-
-  // 当type变化时重置选择器状态
-  useEffect(() => {
-    if (type === 'custom' && customCategories.length > 0) {
-      // 自定义分类模式：优先选择 movie，如果没有 movie 则选择 tv
-      const types = Array.from(
-        new Set(customCategories.map((cat) => cat.type))
-      );
-      if (types.length > 0) {
-        // 优先选择 movie，如果没有 movie 则选择 tv
-        let selectedType = types[0]; // 默认选择第一个
-        if (types.includes('movie')) {
-          selectedType = 'movie';
-        } else {
-          selectedType = 'tv';
-        }
-        setPrimarySelection(selectedType);
-
-        // 设置选中类型的第一个分类的 query 作为二级选择
-        const firstCategory = customCategories.find(
-          (cat) => cat.type === selectedType
-        );
-        if (firstCategory) {
-          setSecondarySelection(firstCategory.query);
-        }
-      }
-      setSelectedWeekday(''); // 清空星期选择
-    } else {
-      // 原有逻辑
-      if (type === 'movie') {
-        setPrimarySelection('热门');
-        setSecondarySelection('全部');
-        setSelectedWeekday(''); // 清空星期选择
-      } else if (type === 'tv') {
-        setPrimarySelection('最近热门');
-        setSecondarySelection('tv');
-        setSelectedWeekday(''); // 清空星期选择
-      } else if (type === 'show') {
-        setPrimarySelection('最近热门');
-        setSecondarySelection('show');
-        setSelectedWeekday(''); // 清空星期选择
-      } else if (type === 'anime') {
-        setPrimarySelection('每日放送');
-        setSecondarySelection('全部');
-        setSelectedWeekday(getTodayWeekday()); // 默认选中今天
-      } else {
-        setPrimarySelection('');
-        setSecondarySelection('全部');
-        setSelectedWeekday(''); // 清空星期选择
-      }
-    }
-
-    // 清空 MultiLevelSelector 状态
-    setMultiLevelValues({
-      type: 'all',
-      region: 'all',
-      year: 'all',
-      platform: 'all',
-      label: 'all',
-      sort: 'T',
-    });
-
-    // 使用短暂延迟确保状态更新完成后标记选择器准备好
-    const timer = setTimeout(() => {
-      setSelectorsReady(true);
-    }, 50);
-
-    return () => clearTimeout(timer);
-  }, [type, customCategories]);
-
-  // 生成骨架屏数据
-  const skeletonData = Array.from({ length: 25 }, (_, index) => index);
-
-  // 参数快照比较函数
-  const isSnapshotEqual = useCallback(
-    (
-      snapshot1: {
-        type: string;
-        primarySelection: string;
-        secondarySelection: string;
-        multiLevelSelection: Record<string, string>;
-        selectedWeekday: string;
-        currentPage: number;
-      },
-      snapshot2: {
-        type: string;
-        primarySelection: string;
-        secondarySelection: string;
-        multiLevelSelection: Record<string, string>;
-        selectedWeekday: string;
-        currentPage: number;
-      }
-    ) => {
-      return (
-        snapshot1.type === snapshot2.type &&
-        snapshot1.primarySelection === snapshot2.primarySelection &&
-        snapshot1.secondarySelection === snapshot2.secondarySelection &&
-        snapshot1.selectedWeekday === snapshot2.selectedWeekday &&
-        snapshot1.currentPage === snapshot2.currentPage &&
-        JSON.stringify(snapshot1.multiLevelSelection) ===
-          JSON.stringify(snapshot2.multiLevelSelection)
-      );
-    },
-    []
-  );
-
-  // 生成API请求参数的辅助函数
-  const getRequestParams = useCallback(
-    (pageStart: number) => {
-      // 当type为tv或show时，kind统一为'tv'，category使用type本身
-      if (type === 'tv' || type === 'show') {
-        return {
-          kind: 'tv' as const,
-          category: type,
-          type: secondarySelection,
-          pageLimit: 25,
-          pageStart,
-        };
-      }
-
-      // 电影类型保持原逻辑
-      return {
-        kind: type as 'tv' | 'movie',
-        category: primarySelection,
-        type: secondarySelection,
-        pageLimit: 25,
-        pageStart,
-      };
-    },
-    [type, primarySelection, secondarySelection]
-  );
-
-  // 防抖的数据加载函数
-  const loadInitialData = useCallback(async () => {
-    // 创建当前参数的快照
-    const requestSnapshot = {
-      type,
-      primarySelection,
-      secondarySelection,
-      multiLevelSelection: multiLevelValues,
-      selectedWeekday,
-      currentPage: 0,
-    };
-
-    try {
-      setLoading(true);
-      // 确保在加载初始数据时重置页面状态
-      setDoubanData([]);
-      setCurrentPage(0);
-      setHasMore(true);
-      setIsLoadingMore(false);
-
-      let data: DoubanResult;
-
-      if (type === 'custom') {
-        // 自定义分类模式：根据选中的一级和二级选项获取对应的分类
-        const selectedCategory = customCategories.find(
-          (cat) =>
-            cat.type === primarySelection && cat.query === secondarySelection
-        );
-
-        if (selectedCategory) {
-          data = await getDoubanList({
-            tag: selectedCategory.query,
-            type: selectedCategory.type,
-            pageLimit: 25,
-            pageStart: 0,
-          });
-        } else {
-          throw new Error('没有找到对应的分类');
-        }
-      } else if (type === 'anime' && primarySelection === '每日放送') {
-        const calendarData = await GetBangumiCalendarData();
-        const weekdayData = calendarData.find(
-          (item) => item.weekday.en === selectedWeekday
-        );
-        if (weekdayData) {
-          data = {
-            code: 200,
-            message: 'success',
-            list: weekdayData.items
-              .filter((item) => item.images) // 过滤掉没有图片的
-              .map((item) => ({
-                id: item.id?.toString() || '',
-                title: item.name_cn || item.name,
-                poster:
-                  item.images.large ||
-                  item.images.common ||
-                  item.images.medium ||
-                  item.images.small ||
-                  item.images.grid,
-                rate: item.rating?.score?.toFixed(1) || '',
-                year: item.air_date?.split('-')?.[0] || '',
-              })),
-          };
-        } else {
-          throw new Error('没有找到对应的日期');
-        }
-      } else if (type === 'anime') {
-        data = await getDoubanRecommends({
-          kind: primarySelection === '番剧' ? 'tv' : 'movie',
-          pageLimit: 25,
-          pageStart: 0,
-          category: '动画',
-          format: primarySelection === '番剧' ? '电视剧' : '',
-          region: multiLevelValues.region
-            ? (multiLevelValues.region as string)
-            : '',
-          year: multiLevelValues.year ? (multiLevelValues.year as string) : '',
-          platform: multiLevelValues.platform
-            ? (multiLevelValues.platform as string)
-            : '',
-          sort: multiLevelValues.sort ? (multiLevelValues.sort as string) : '',
-          label: multiLevelValues.label
-            ? (multiLevelValues.label as string)
-            : '',
-        });
-      } else if (primarySelection === '全部') {
-        data = await getDoubanRecommends({
-          kind: type === 'show' ? 'tv' : (type as 'tv' | 'movie'),
-          pageLimit: 25,
-          pageStart: 0, // 初始数据加载始终从第一页开始
-          category: multiLevelValues.type
-            ? (multiLevelValues.type as string)
-            : '',
-          format: type === 'show' ? '综艺' : type === 'tv' ? '电视剧' : '',
-          region: multiLevelValues.region
-            ? (multiLevelValues.region as string)
-            : '',
-          year: multiLevelValues.year ? (multiLevelValues.year as string) : '',
-          platform: multiLevelValues.platform
-            ? (multiLevelValues.platform as string)
-            : '',
-          sort: multiLevelValues.sort ? (multiLevelValues.sort as string) : '',
-          label: multiLevelValues.label
-            ? (multiLevelValues.label as string)
-            : '',
-        });
-      } else {
-        data = await getDoubanCategories(getRequestParams(0));
-      }
-
-      if (data.code === 200) {
-        // 检查参数是否仍然一致，如果一致才设置数据
-        // 使用 ref 获取最新的当前值
-        const currentSnapshot = { ...currentParamsRef.current };
-
-        if (isSnapshotEqual(requestSnapshot, currentSnapshot)) {
-          setDoubanData(data.list);
-          setHasMore(data.list.length !== 0);
-          setLoading(false);
-        } else {
-          console.log('参数不一致，不执行任何操作，避免设置过期数据');
-        }
-        // 如果参数不一致，不执行任何操作，避免设置过期数据
-      } else {
-        throw new Error(data.message || '获取数据失败');
-      }
-    } catch (err) {
-      console.error(err);
-      setLoading(false); // 发生错误时总是停止loading状态
-    }
-  }, [
-    type,
-    primarySelection,
-    secondarySelection,
-    multiLevelValues,
-    selectedWeekday,
-    getRequestParams,
-    customCategories,
-  ]);
-
-  // 只在选择器准备好后才加载数据
-  useEffect(() => {
-    // 只有在选择器准备好时才开始加载
-    if (!selectorsReady) {
-      return;
-    }
-
-    // 清除之前的防抖定时器
-    if (debounceTimeoutRef.current) {
-      clearTimeout(debounceTimeoutRef.current);
-    }
-
-    // 使用防抖机制加载数据，避免连续状态更新触发多次请求
-    debounceTimeoutRef.current = setTimeout(() => {
-      loadInitialData();
-    }, 100); // 100ms 防抖延迟
-
-    // 清理函数
-    return () => {
-      if (debounceTimeoutRef.current) {
-        clearTimeout(debounceTimeoutRef.current);
-      }
-    };
-  }, [
-    selectorsReady,
-    type,
-    primarySelection,
-    secondarySelection,
-    multiLevelValues,
-    selectedWeekday,
-    loadInitialData,
-  ]);
-
-  // 单独处理 currentPage 变化（加载更多）
-  useEffect(() => {
-    if (currentPage > 0) {
-      const fetchMoreData = async () => {
-        // 创建当前参数的快照
-        const requestSnapshot = {
-          type,
-          primarySelection,
-          secondarySelection,
-          multiLevelSelection: multiLevelValues,
-          selectedWeekday,
-          currentPage,
-        };
-
-        try {
-          setIsLoadingMore(true);
-
-          let data: DoubanResult;
-          if (type === 'custom') {
-            // 自定义分类模式：根据选中的一级和二级选项获取对应的分类
-            const selectedCategory = customCategories.find(
-              (cat) =>
-                cat.type === primarySelection &&
-                cat.query === secondarySelection
-            );
-
-            if (selectedCategory) {
-              data = await getDoubanList({
-                tag: selectedCategory.query,
-                type: selectedCategory.type,
-                pageLimit: 25,
-                pageStart: currentPage * 25,
-              });
-            } else {
-              throw new Error('没有找到对应的分类');
-            }
-          } else if (type === 'anime' && primarySelection === '每日放送') {
-            // 每日放送模式下，不进行数据请求，返回空数据
-            data = {
-              code: 200,
-              message: 'success',
-              list: [],
-            };
-          } else if (type === 'anime') {
-            data = await getDoubanRecommends({
-              kind: primarySelection === '番剧' ? 'tv' : 'movie',
-              pageLimit: 25,
-              pageStart: currentPage * 25,
-              category: '动画',
-              format: primarySelection === '番剧' ? '电视剧' : '',
-              region: multiLevelValues.region
-                ? (multiLevelValues.region as string)
-                : '',
-              year: multiLevelValues.year
-                ? (multiLevelValues.year as string)
-                : '',
-              platform: multiLevelValues.platform
-                ? (multiLevelValues.platform as string)
-                : '',
-              sort: multiLevelValues.sort
-                ? (multiLevelValues.sort as string)
-                : '',
-              label: multiLevelValues.label
-                ? (multiLevelValues.label as string)
-                : '',
-            });
-          } else if (primarySelection === '全部') {
-            data = await getDoubanRecommends({
-              kind: type === 'show' ? 'tv' : (type as 'tv' | 'movie'),
-              pageLimit: 25,
-              pageStart: currentPage * 25,
-              category: multiLevelValues.type
-                ? (multiLevelValues.type as string)
-                : '',
-              format: type === 'show' ? '综艺' : type === 'tv' ? '电视剧' : '',
-              region: multiLevelValues.region
-                ? (multiLevelValues.region as string)
-                : '',
-              year: multiLevelValues.year
-                ? (multiLevelValues.year as string)
-                : '',
-              platform: multiLevelValues.platform
-                ? (multiLevelValues.platform as string)
-                : '',
-              sort: multiLevelValues.sort
-                ? (multiLevelValues.sort as string)
-                : '',
-              label: multiLevelValues.label
-                ? (multiLevelValues.label as string)
-                : '',
-            });
-          } else {
-            data = await getDoubanCategories(
-              getRequestParams(currentPage * 25)
-            );
-          }
-
-          if (data.code === 200) {
-            // 检查参数是否仍然一致，如果一致才设置数据
-            // 使用 ref 获取最新的当前值
-            const currentSnapshot = { ...currentParamsRef.current };
-
-            if (isSnapshotEqual(requestSnapshot, currentSnapshot)) {
-              setDoubanData((prev) => [...prev, ...data.list]);
-              setHasMore(data.list.length !== 0);
-            } else {
-              console.log('参数不一致，不执行任何操作，避免设置过期数据');
-            }
-          } else {
-            throw new Error(data.message || '获取数据失败');
-          }
-        } catch (err) {
-          console.error(err);
-        } finally {
-          setIsLoadingMore(false);
-        }
-      };
-
-      fetchMoreData();
-    }
-  }, [
-    currentPage,
-    type,
-    primarySelection,
-    secondarySelection,
-    customCategories,
-    multiLevelValues,
-    selectedWeekday,
-  ]);
-
-  // 设置滚动监听
-  useEffect(() => {
-    // 如果没有更多数据或正在加载，则不设置监听
-    if (!hasMore || isLoadingMore || loading) {
-      return;
-    }
-
-    // 确保 loadingRef 存在
-    if (!loadingRef.current) {
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0].isIntersecting && hasMore && !isLoadingMore) {
-          setCurrentPage((prev) => prev + 1);
-        }
-      },
-      { threshold: 0.1 }
-    );
-
-    observer.observe(loadingRef.current);
-    observerRef.current = observer;
-
-    return () => {
-      if (observerRef.current) {
-        observerRef.current.disconnect();
-      }
-    };
-  }, [hasMore, isLoadingMore, loading]);
-
-  // 首屏如果未被撑满，仅在第一页时额外请求一次下一页
-  useEffect(() => {
-    if (
-      loading ||
-      !selectorsReady ||
-      isLoadingMore ||
-      !hasMore ||
-      doubanData.length === 0 ||
-      currentPage !== 0
-    ) {
-      return;
-    }
-
-    const rafId = window.requestAnimationFrame(() => {
-      const contentEl = contentRef.current;
-      if (!contentEl) return;
-
-      const rect = contentEl.getBoundingClientRect();
-      const preloadThreshold = window.innerHeight + 120;
-
-      if (rect.bottom < preloadThreshold) {
-        setCurrentPage(1);
-      }
-    });
-
-    return () => window.cancelAnimationFrame(rafId);
-  }, [loading, selectorsReady, isLoadingMore, hasMore, doubanData.length, currentPage]);
-
-  // 处理选择器变化
-  const handlePrimaryChange = useCallback(
-    (value: string) => {
-      // 只有当值真正改变时才设置loading状态
-      if (value !== primarySelection) {
-        setLoading(true);
-        // 立即重置页面状态，防止基于旧状态的请求
-        setCurrentPage(0);
-        setDoubanData([]);
-        setHasMore(true);
-        setIsLoadingMore(false);
-
-        // 清空 MultiLevelSelector 状态
-        setMultiLevelValues({
-          type: 'all',
-          region: 'all',
-          year: 'all',
-          platform: 'all',
-          label: 'all',
-          sort: 'T',
-        });
-
-        // 如果是自定义分类模式，同时更新一级和二级选择器
-        if (type === 'custom' && customCategories.length > 0) {
-          const firstCategory = customCategories.find(
-            (cat) => cat.type === value
-          );
-          if (firstCategory) {
-            // 批量更新状态，避免多次触发数据加载
-            setPrimarySelection(value);
-            setSecondarySelection(firstCategory.query);
-          } else {
-            setPrimarySelection(value);
-          }
-        } else {
-          // 电视剧和综艺切换到"最近热门"时，重置二级分类为第一个选项
-          if ((type === 'tv' || type === 'show') && value === '最近热门') {
-            setPrimarySelection(value);
-            if (type === 'tv') {
-              setSecondarySelection('tv');
-            } else if (type === 'show') {
-              setSecondarySelection('show');
-            }
-          } else {
-            setPrimarySelection(value);
-          }
-
-          // 动漫类型：切换到"每日放送"时设置当天，切换到其他分类时清空星期选择
-          if (type === 'anime') {
-            if (value === '每日放送') {
-              setSelectedWeekday(getTodayWeekday());
-            } else {
-              setSelectedWeekday('');
-            }
-          }
-        }
-      }
-    },
-    [primarySelection, type, customCategories]
-  );
-
-  const handleSecondaryChange = useCallback(
-    (value: string) => {
-      // 只有当值真正改变时才设置loading状态
-      if (value !== secondarySelection) {
-        setLoading(true);
-        // 立即重置页面状态，防止基于旧状态的请求
-        setCurrentPage(0);
-        setDoubanData([]);
-        setHasMore(true);
-        setIsLoadingMore(false);
-        setSecondarySelection(value);
-      }
-    },
-    [secondarySelection]
-  );
-
-  const handleMultiLevelChange = useCallback(
-    (values: Record<string, string>) => {
-      // 比较两个对象是否相同，忽略顺序
-      const isEqual = (
-        obj1: Record<string, string>,
-        obj2: Record<string, string>
-      ) => {
-        const keys1 = Object.keys(obj1).sort();
-        const keys2 = Object.keys(obj2).sort();
-
-        if (keys1.length !== keys2.length) return false;
-
-        return keys1.every((key) => obj1[key] === obj2[key]);
-      };
-
-      // 如果相同，则不设置loading状态
-      if (isEqual(values, multiLevelValues)) {
-        return;
-      }
-
-      setLoading(true);
-      // 立即重置页面状态，防止基于旧状态的请求
-      setCurrentPage(0);
-      setDoubanData([]);
-      setHasMore(true);
-      setIsLoadingMore(false);
-      setMultiLevelValues(values);
-    },
-    [multiLevelValues]
-  );
-
-  const handleWeekdayChange = useCallback((weekday: string) => {
-    setSelectedWeekday(weekday);
-  }, []);
-
-  const getPageTitle = () => {
-    // 根据 type 生成标题
-    return type === 'movie'
-      ? '电影'
-      : type === 'tv'
-      ? '电视剧'
-      : type === 'anime'
-      ? '动漫'
-      : type === 'show'
-      ? '综艺'
-      : '自定义';
-  };
-
-  const getPageDescription = () => {
-    if (type === 'anime' && primarySelection === '每日放送') {
-      return '来自 Bangumi 番组计划的精选内容';
-    }
-    return '来自豆瓣的精选内容';
-  };
-
-  const getActivePath = () => {
-    const params = new URLSearchParams();
-    if (type) params.set('type', type);
-
-    const queryString = params.toString();
-    const activePath = `/douban${queryString ? `?${queryString}` : ''}`;
-    return activePath;
-  };
-
-  // 是否为时刻表视图（每日放送 + 已切换）
-  const isScheduleView =
-    type === 'anime' &&
-    primarySelection === '每日放送' &&
-    viewMode === 'schedule';
-
-  const featured = !isScheduleView && !loading && selectorsReady
-    ? doubanData.find((item) => item === featuredItem) || doubanData[0]
-    : undefined;
+  const limit = label === '地区' ? 9 : 12;
+  const shown = isDesktop && !expanded ? options.slice(0, limit) : options;
+  const visible =
+    value !== '全部' && !shown.includes(value) ? [...shown, value] : shown;
+  const canExpand = isDesktop && options.length > limit;
 
   return (
-    <PageLayout activePath={getActivePath()}>
-      <div className='cinema-browse'>
-        <CinemaHero
-          feature={featured && { ...featured, type: type === 'movie' ? 'movie' : undefined }}
-          title={getPageTitle()}
-          description={getPageDescription()}
-          loading={loading}
-        >
-          <a href='#browse-filters' className='cinema-button'>筛选影片</a>
-        </CinemaHero>
-      <div className='ui-page py-4 sm:py-8 overflow-visible'>
-        {/* 页面标题和选择器 */}
-        <div id='browse-filters' className='mb-6 sm:mb-8 scroll-mt-16'>
-
-          {/* 选择器组件 */}
-          {type !== 'custom' ? (
-            <div className='ui-surface rounded-2xl p-4 sm:p-6'>
-              <DoubanSelector
-                type={type as 'movie' | 'tv' | 'show' | 'anime'}
-                primarySelection={primarySelection}
-                secondarySelection={secondarySelection}
-                onPrimaryChange={handlePrimaryChange}
-                onSecondaryChange={handleSecondaryChange}
-                onMultiLevelChange={handleMultiLevelChange}
-                onWeekdayChange={handleWeekdayChange}
-                viewMode={viewMode}
-                onViewModeChange={setViewMode}
-              />
-            </div>
-          ) : (
-            <div className='ui-surface rounded-2xl p-4 sm:p-6'>
-              <DoubanCustomSelector
-                customCategories={customCategories}
-                primarySelection={primarySelection}
-                secondarySelection={secondarySelection}
-                onPrimaryChange={handlePrimaryChange}
-                onSecondaryChange={handleSecondaryChange}
-              />
-            </div>
-          )}
-        </div>
-
-        {/* 内容展示区域 */}
-        <div ref={contentRef} className='mt-8 overflow-visible'>
-          {/* 时刻表视图（每日放送） */}
-          {isScheduleView ? (
-            <BangumiScheduleTimeline weekday={selectedWeekday} />
-          ) : (
-            /* 内容网格 */
-            <div className='cinema-poster-grid'>
-              {loading || !selectorsReady
-                ? // 显示骨架屏
-                  skeletonData.map((index) => (
-                    <DoubanCardSkeleton key={index} />
-                  ))
-                : // 显示实际数据
-                  doubanData.map((item, index) => (
-                    <div
-                      key={`${item.title}-${index}`}
-                      className='w-full min-w-0'
-                      onMouseEnter={() => setFeaturedItem(item)}
-                      onFocus={() => setFeaturedItem(item)}
-                    >
-                      <VideoCard
-                        from='douban'
-                        title={item.title}
-                        poster={item.poster}
-                        douban_id={Number(item.id)}
-                        rate={item.rate}
-                        year={item.year}
-                        type={type === 'movie' ? 'movie' : ''} // 电影类型严格控制，tv 不控
-                        isBangumi={
-                          type === 'anime' && primarySelection === '每日放送'
-                        }
-                      />
-                    </div>
-                  ))}
-            </div>
-          )}
-
-          {/* 加载更多指示器 */}
-          {!isScheduleView && hasMore && !loading && (
-            <div
-              ref={(el) => {
-                if (el && el.offsetParent !== null) {
-                  (
-                    loadingRef as React.MutableRefObject<HTMLDivElement | null>
-                  ).current = el;
-                }
-              }}
-              className='flex justify-center mt-12 py-8'
-            >
-              {isLoadingMore && (
-                <div className='flex items-center gap-2'>
-                  <div className='animate-spin rounded-full h-6 w-6 border-b-2 border-green-500'></div>
-                  <span className='text-gray-600'>加载中...</span>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* 没有更多数据提示 */}
-          {!isScheduleView && !hasMore && doubanData.length > 0 && (
-            <div className='text-center text-gray-500 py-8'>已加载全部内容</div>
-          )}
-
-          {/* 空状态 */}
-          {!isScheduleView && !loading && doubanData.length === 0 && (
-            <div className='text-center text-gray-500 py-8'>暂无相关内容</div>
-          )}
-        </div>
+    <div className='cinema-channel-filter-row'>
+      <span className='cinema-channel-filter-label'>{label}</span>
+      <div
+        className='cinema-channel-filter-options scrollbar-hide'
+        role='group'
+        aria-label={label}
+      >
+        {['全部', ...visible].map((option) => (
+          <button
+            key={option}
+            type='button'
+            className='cinema-channel-filter-pill'
+            aria-pressed={value === option}
+            onClick={() => onChange(option)}
+          >
+            {option}
+          </button>
+        ))}
+        {canExpand ? (
+          <button
+            type='button'
+            className='cinema-channel-filter-expand'
+            aria-expanded={expanded}
+            onClick={() => setExpanded((current) => !current)}
+          >
+            {expanded ? '收起' : '展开'}
+            {expanded ? (
+              <ChevronUp size={14} aria-hidden='true' />
+            ) : (
+              <ChevronDown size={14} aria-hidden='true' />
+            )}
+          </button>
+        ) : null}
       </div>
+    </div>
+  );
+};
+
+function DoubanPageClient() {
+  const searchParams = useSearchParams();
+  const rawType = searchParams.get('type') || 'movie';
+  const categoryParam = searchParams.get('category') || '';
+  const genreParam = searchParams.get('genre') || '';
+
+  const mode: ChannelMode =
+    rawType === 'tv' && categoryParam === 'tv_documentary'
+      ? 'doc'
+      : rawType === 'movie' || rawType === 'show' || rawType === 'anime'
+        ? rawType
+        : 'tv';
+
+  const initialGenre =
+    mode === 'tv' && genreParam && GENRES.tv.includes(genreParam)
+      ? genreParam
+      : '全部';
+
+  const [genre, setGenre] = useState(initialGenre);
+  const [region, setRegion] = useState('全部');
+  const [year, setYear] = useState('全部');
+  const [sort, setSort] = useState<SortValue>('U');
+  const [items, setItems] = useState<DoubanItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [page, setPage] = useState(0);
+  const requestIdRef = useRef(0);
+
+  useEffect(() => {
+    setGenre(initialGenre);
+    setRegion('全部');
+    setYear('全部');
+    setSort('U');
+  }, [mode, initialGenre, categoryParam, genreParam]);
+
+  const pageTitle =
+    mode === 'movie'
+      ? '电影'
+      : mode === 'show'
+        ? '综艺'
+        : mode === 'anime'
+          ? '动漫'
+          : mode === 'doc'
+            ? '纪录片'
+            : '剧集';
+
+  const buildRequests = useCallback(
+    (pageIndex: number) => {
+      const common = {
+        pageLimit: PAGE_SIZE,
+        pageStart: pageIndex * PAGE_SIZE,
+        region: region === '全部' ? '' : region,
+        year: year === '全部' ? '' : year,
+        platform: '',
+        sort,
+      };
+      const genreValue = genre === '全部' ? '' : genre;
+
+      if (mode === 'movie') {
+        return [{ kind: 'movie' as const, category: genreValue, format: '', label: '', ...common }];
+      }
+
+      if (mode === 'show') {
+        return [{ kind: 'tv' as const, category: genreValue, format: '综艺', label: '', ...common }];
+      }
+
+      if (mode === 'anime') {
+        return [
+          { kind: 'tv' as const, category: '动画', format: '电视剧', label: genreValue, ...common },
+          { kind: 'movie' as const, category: '动画', format: '', label: genreValue, ...common },
+        ];
+      }
+
+      if (mode === 'doc') {
+        return [
+          { kind: 'tv' as const, category: '纪录片', format: '电视剧', label: genreValue, ...common },
+          { kind: 'movie' as const, category: '纪录片', format: '', label: genreValue, ...common },
+        ];
+      }
+
+      return [{ kind: 'tv' as const, category: genreValue, format: '电视剧', label: '', ...common }];
+    },
+    [mode, genre, region, year, sort]
+  );
+
+  const fetchPageData = useCallback(
+    async (pageIndex: number) => {
+      const requests = buildRequests(pageIndex);
+      const results = await Promise.all(
+        requests.map((params) =>
+          getDoubanRecommends(params).catch(() => null)
+        )
+      );
+      const lists = results.map((result) =>
+        result && result.code === 200 && Array.isArray(result.list) ? result.list : []
+      );
+      const seen = new Set<string>();
+      const merged: DoubanItem[] = [];
+      const maxLength = Math.max(0, ...lists.map((list) => list.length));
+      for (let index = 0; index < maxLength; index += 1) {
+        lists.forEach((list) => {
+          const item = list[index];
+          if (item && !seen.has(item.id)) {
+            seen.add(item.id);
+            merged.push(item);
+          }
+        });
+      }
+      const more = results.some(
+        (result, index) =>
+          Boolean(result && result.code === 200) && lists[index].length >= PAGE_SIZE
+      );
+      return { list: merged, hasMore: more };
+    },
+    [buildRequests]
+  );
+
+  const filterKey = JSON.stringify({ mode, genre, region, year, sort });
+
+  useEffect(() => {
+    const requestId = ++requestIdRef.current;
+    setLoading(true);
+    setItems([]);
+    setHasMore(false);
+    setPage(0);
+
+    fetchPageData(0)
+      .then(({ list, hasMore: more }) => {
+        if (requestId !== requestIdRef.current) return;
+        setItems(list);
+        setHasMore(more);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (requestId !== requestIdRef.current) return;
+        setItems([]);
+        setHasMore(false);
+        setLoading(false);
+      });
+  }, [filterKey]);
+
+  const loadMore = async () => {
+    if (loading || loadingMore || !hasMore) return;
+    const requestId = requestIdRef.current;
+    const nextPage = page + 1;
+    setLoadingMore(true);
+    try {
+      const { list, hasMore: more } = await fetchPageData(nextPage);
+      if (requestId !== requestIdRef.current) return;
+      setItems((previous) => {
+        const seen = new Set(previous.map((item) => item.id));
+        const incoming = list.filter((item) => {
+          if (seen.has(item.id)) return false;
+          seen.add(item.id);
+          return true;
+        });
+        return [...previous, ...incoming];
+      });
+      setPage(nextPage);
+      setHasMore(more);
+    } catch {
+      setHasMore(false);
+    } finally {
+      if (requestId === requestIdRef.current) setLoadingMore(false);
+    }
+  };
+
+  const cardType = mode === 'movie' ? 'movie' : mode === 'tv' || mode === 'show' ? 'tv' : '';
+
+  return (
+    <PageLayout activePath='/douban'>
+      <div className='cinema-channel'>
+        <header className='cinema-channel-head'>
+          <h1 className='cinema-channel-title'>{pageTitle}</h1>
+          <div className='cinema-channel-sorts' role='group' aria-label='排序'>
+            {SORT_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type='button'
+                className='cinema-channel-sort'
+                aria-pressed={sort === option.value}
+                onClick={() => setSort(option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </header>
+
+        <div className='cinema-channel-filters'>
+          <FilterRow
+            label='类型'
+            options={GENRES[mode]}
+            value={genre}
+            onChange={setGenre}
+          />
+          <FilterRow
+            label='地区'
+            options={REGIONS[mode]}
+            value={region}
+            onChange={setRegion}
+          />
+          <FilterRow
+            label='年份'
+            options={YEARS}
+            value={year}
+            onChange={setYear}
+          />
+        </div>
+
+        {loading ? (
+          <div className='cinema-channel-grid'>
+            {Array.from({ length: 18 }).map((_, index) => (
+              <DoubanCardSkeleton key={index} />
+            ))}
+          </div>
+        ) : items.length > 0 ? (
+          <div className='cinema-channel-grid'>
+            {items.map((item) => (
+              <div key={item.id} className='w-full min-w-0'>
+                <VideoCard
+                  from='douban'
+                  id={item.id}
+                  title={item.title}
+                  poster={item.poster}
+                  douban_id={Number(item.id)}
+                  rate={item.rate}
+                  year={item.year}
+                  type={cardType}
+                />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className='cinema-channel-empty'>暂无相关内容</p>
+        )}
+
+        {!loading && items.length > 0 && hasMore && (
+          <div className='cinema-channel-more'>
+            <button type='button' onClick={() => void loadMore()} disabled={loadingMore}>
+              {loadingMore ? '加载中…' : '加载更多'}
+            </button>
+          </div>
+        )}
       </div>
     </PageLayout>
   );

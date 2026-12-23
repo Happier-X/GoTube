@@ -46,6 +46,7 @@ const createNextConfig = (phase) => {
     '@libsql/isomorphic-ws',
     '@libsql/isomorphic-fetch',
     'libsql',
+    'openhongguo',
   ],
 
   experimental: {
@@ -59,6 +60,7 @@ const createNextConfig = (phase) => {
       '@libsql/isomorphic-ws',
       '@libsql/isomorphic-fetch',
       'libsql',
+      'openhongguo',
     ],
   },
 

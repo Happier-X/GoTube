@@ -184,7 +184,7 @@ def release_notes(commit, version, code):
     subjects = git("log", "--no-merges", "--format=%h %s", f"client-v{previous}..{parent}",
                    "--", APP.as_posix(), LEGACY_APP.as_posix())
     notes = [
-        f"MoonTVPlus Android {version}，versionCode {code}。包名为 `com.moontvplus.phone`，"
+        f"GoTube Android {version}，versionCode {code}。包名为 `com.moontvplus.phone`，"
         "支持 Android 8.0 及以上，包含 arm64-v8a 和 x86_64。", "",
         "### Android 更新内容", "",
     ]
@@ -234,7 +234,7 @@ def publish(pending, commit, tag):
     expected, assets = verify_assets(info or {"assets": []}, version, code, local=True)
     if info is None:
         command("gh", "release", "create", tag, "--draft", "--latest=false", "--target", commit,
-                "--title", f"MoonTVPlus Android {version}", "--notes", release_notes(commit, version, code))
+                "--title", f"GoTube Android {version}", "--notes", release_notes(commit, version, code))
     missing = [str(DIST / name) for name in expected if name not in assets]
     if missing:
         command("gh", "release", "upload", tag, *missing)

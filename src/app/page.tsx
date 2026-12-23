@@ -6,20 +6,16 @@ import { ChevronRight } from 'lucide-react';
 import Link from 'next/link';
 import { Suspense, useEffect, useState } from 'react';
 
-import {
-  BangumiCalendarData,
-  GetBangumiCalendarData,
-} from '@/lib/bangumi.client';
 import { getDoubanCategories } from '@/lib/douban.client';
 import { getGenreNames, getTMDBImageUrl, TMDBItem } from '@/lib/tmdb.client';
+import type { ShortDramaItem } from '@/lib/short-drama/types';
 import { DoubanItem } from '@/lib/types';
-import { processImageUrl } from '@/lib/utils';
 
 import CinemaHero, { CinemaFeature } from '@/components/CinemaHero';
 import FireworksCanvas from '@/components/FireworksCanvas';
 import HttpWarningDialog from '@/components/HttpWarningDialog';
 import PageLayout from '@/components/PageLayout';
-import ScrollableRow from '@/components/ScrollableRow';
+import ShortDramaCard from '@/components/ShortDramaCard';
 import { useSite } from '@/components/SiteProvider';
 import VideoCard from '@/components/VideoCard';
 
@@ -31,16 +27,79 @@ interface HomeModule {
   order: number;
 }
 
+type HotCategoryId = 'tv' | 'movie' | 'variety' | 'anime' | 'documentary' | 'duanju';
+
+interface HotCategoryDef {
+  id: HotCategoryId;
+  moduleId: string;
+  label: string;
+  href: string;
+}
+
+const HOT_CATEGORIES: HotCategoryDef[] = [
+  { id: 'tv', moduleId: 'hotTvShows', label: '电视剧', href: '/douban?type=tv' },
+  { id: 'movie', moduleId: 'hotMovies', label: '电影', href: '/douban?type=movie' },
+  { id: 'variety', moduleId: 'hotVarietyShows', label: '综艺', href: '/douban?type=show' },
+  { id: 'anime', moduleId: 'hotAnime', label: '动漫', href: '/douban?type=anime' },
+  { id: 'documentary', moduleId: 'hotDocumentary', label: '纪录片', href: '/douban?type=tv&category=tv_documentary' },
+  { id: 'duanju', moduleId: 'hotDuanju', label: '短剧', href: '/short-drama' },
+];
+
+const DEFAULT_HOME_MODULES: HomeModule[] = HOT_CATEGORIES.map((category, index) => ({
+  id: category.moduleId,
+  name: `${category.label}热播`,
+  enabled: true,
+  order: index,
+}));
+
+type HotWallItem =
+  | { key: string; category: Exclude<HotCategoryId, 'duanju'>; data: DoubanItem }
+  | { key: string; category: 'duanju'; data: ShortDramaItem };
+
+const normalizeHomeModules = (raw: unknown): HomeModule[] => {
+  if (!Array.isArray(raw)) return DEFAULT_HOME_MODULES;
+  const hasFullSet = DEFAULT_HOME_MODULES.every((def) =>
+    raw.some((item: any) => item && item.id === def.id)
+  );
+  if (!hasFullSet) {
+    const savedById = new Map(
+      raw
+        .filter((item: any) => item && typeof item === 'object' && typeof item.id === 'string')
+        .map((item: any) => [item.id, item])
+    );
+    return DEFAULT_HOME_MODULES.map((def) => {
+      const saved = savedById.get(def.id) as { enabled?: boolean } | undefined;
+      return saved ? { ...def, enabled: saved.enabled !== false } : def;
+    });
+  }
+  const known = new Map(DEFAULT_HOME_MODULES.map((module) => [module.id, module]));
+  const normalized: HomeModule[] = [];
+  raw.forEach((item: any) => {
+    if (!item || typeof item !== 'object') return;
+    const def = known.get(item.id);
+    if (!def || normalized.some((entry) => entry.id === def.id)) return;
+    normalized.push({
+      ...def,
+      enabled: item.enabled !== false,
+      order: typeof item.order === 'number' ? item.order : def.order,
+    });
+  });
+  DEFAULT_HOME_MODULES.forEach((def) => {
+    if (!normalized.some((entry) => entry.id === def.id)) normalized.push(def);
+  });
+  return normalized
+    .sort((a, b) => a.order - b.order)
+    .map((module, index) => ({ ...module, order: index }));
+};
+
 function HomeClient() {
   // 移除了 activeTab 状态，收藏夹功能已移到 UserMenu
   const [hotMovies, setHotMovies] = useState<DoubanItem[]>([]);
   const [hotTvShows, setHotTvShows] = useState<DoubanItem[]>([]);
   const [hotVarietyShows, setHotVarietyShows] = useState<DoubanItem[]>([]);
-  const [hotDuanju, setHotDuanju] = useState<any[]>([]);
-  const [upcomingContent, setUpcomingContent] = useState<TMDBItem[]>([]);
-  const [bangumiCalendarData, setBangumiCalendarData] = useState<
-    BangumiCalendarData[]
-  >([]);
+  const [hotAnime, setHotAnime] = useState<DoubanItem[]>([]);
+  const [hotDocumentary, setHotDocumentary] = useState<DoubanItem[]>([]);
+  const [hotDuanju, setHotDuanju] = useState<ShortDramaItem[]>([]);
   const [loading, setLoading] = useState(true);
   const { announcement, announcementDisplayMode, siteName } = useSite();
   const [features, setFeatures] = useState<CinemaFeature[]>([]);
@@ -48,6 +107,7 @@ function HomeClient() {
   const [slide, setSlide] = useState(0);
   const [paused, setPaused] = useState(true);
   const [heroHovered, setHeroHovered] = useState(false);
+  const [activeCategory, setActiveCategory] = useState<'all' | HotCategoryId>('all');
 
   useEffect(() => {
     setPaused(window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -64,14 +124,7 @@ function HomeClient() {
   }, [features.length, heroHovered, paused, selection]);
 
   // 首页模块配置状态
-  const [homeModules, setHomeModules] = useState<HomeModule[]>([
-    { id: 'hotMovies', name: '热门电影', enabled: true, order: 0 },
-    { id: 'hotDuanju', name: '热播短剧', enabled: true, order: 1 },
-    { id: 'bangumiCalendar', name: '新番放送', enabled: true, order: 2 },
-    { id: 'hotTvShows', name: '热门剧集', enabled: true, order: 3 },
-    { id: 'hotVarietyShows', name: '热门综艺', enabled: true, order: 4 },
-    { id: 'upcomingContent', name: '即将上映', enabled: true, order: 5 },
-  ]);
+  const [homeModules, setHomeModules] = useState<HomeModule[]>(DEFAULT_HOME_MODULES);
 
   const [showAnnouncement, setShowAnnouncement] = useState(false);
   const [showHttpWarning, setShowHttpWarning] = useState(true);
@@ -86,6 +139,7 @@ function HomeClient() {
         const items: (TMDBItem & { genres?: string[] })[] = result.list;
         setFeatures(items.filter((item) => item.title && item.backdrop_path).map((feature) => ({
           title: feature.title,
+          tmdbId: feature.id,
           type: feature.media_type,
           backdrop: getTMDBImageUrl(feature.backdrop_path ?? null, 'w1280'),
           poster: getTMDBImageUrl(feature.poster_path),
@@ -110,7 +164,7 @@ function HomeClient() {
     const savedHomeModules = localStorage.getItem('homeModules');
     if (savedHomeModules) {
       try {
-        setHomeModules(JSON.parse(savedHomeModules));
+        setHomeModules(normalizeHomeModules(JSON.parse(savedHomeModules)));
       } catch (error) {
         console.error('解析首页模块配置失败:', error);
       }
@@ -190,24 +244,24 @@ function HomeClient() {
     const moviesCache = getCache('homepage_movies');
     const tvShowsCache = getCache('homepage_tvshows');
     const varietyCache = getCache('homepage_variety');
-    const bangumiCache = getCache('homepage_bangumi');
-    const duanjuCache = getCache('homepage_duanju');
-    const upcomingCache = getCache('homepage_upcoming');
+    const animeCache = getCache('homepage_anime');
+    const documentaryCache = getCache('homepage_documentary');
+    const duanjuCache = getCache('homepage_short_drama_v2');
 
     if (moviesCache?.data) setHotMovies(moviesCache.data);
     if (tvShowsCache?.data) setHotTvShows(tvShowsCache.data);
     if (varietyCache?.data) setHotVarietyShows(varietyCache.data);
-    if (bangumiCache?.data) setBangumiCalendarData(bangumiCache.data);
+    if (animeCache?.data) setHotAnime(animeCache.data);
+    if (documentaryCache?.data) setHotDocumentary(documentaryCache.data);
     if (duanjuCache?.data) setHotDuanju(duanjuCache.data);
-    if (upcomingCache?.data) setUpcomingContent(upcomingCache.data);
 
     const hasCache =
       moviesCache ||
       tvShowsCache ||
       varietyCache ||
-      bangumiCache ||
-      duanjuCache ||
-      upcomingCache;
+      animeCache ||
+      documentaryCache ||
+      duanjuCache;
     if (hasCache) setLoading(false);
 
     const needsRefresh =
@@ -217,12 +271,12 @@ function HomeClient() {
       tvShowsCache.expired ||
       !varietyCache ||
       varietyCache.expired ||
-      !bangumiCache ||
-      bangumiCache.expired ||
+      !animeCache ||
+      animeCache.expired ||
+      !documentaryCache ||
+      documentaryCache.expired ||
       !duanjuCache ||
-      duanjuCache.expired ||
-      !upcomingCache ||
-      upcomingCache.expired;
+      duanjuCache.expired;
 
     if (needsRefresh) {
       (async () => {
@@ -231,12 +285,15 @@ function HomeClient() {
             moviesData,
             tvShowsData,
             varietyShowsData,
-            bangumiCalendarData,
+            animeData,
+            documentaryData,
+            shortDramaResult,
           ] = await Promise.all([
             getDoubanCategories({
               kind: 'movie',
               category: '热门',
               type: '全部',
+              pageLimit: 12,
             }).catch((error) => {
               console.error('获取热门电影数据失败:', error);
               return null;
@@ -245,6 +302,7 @@ function HomeClient() {
               kind: 'tv',
               category: 'tv',
               type: 'tv',
+              pageLimit: 12,
             }).catch((error) => {
               console.error('获取热门剧集数据失败:', error);
               return null;
@@ -253,13 +311,34 @@ function HomeClient() {
               kind: 'tv',
               category: 'show',
               type: 'show',
+              pageLimit: 12,
             }).catch((error) => {
               console.error('获取热门综艺数据失败:', error);
               return null;
             }),
-            GetBangumiCalendarData().catch((error) => {
-              console.error('获取新番放送数据失败:', error);
-              return [];
+            getDoubanCategories({
+              kind: 'tv',
+              category: 'tv',
+              type: 'tv_animation',
+              pageLimit: 12,
+            }).catch((error) => {
+              console.error('获取热播动漫数据失败:', error);
+              return null;
+            }),
+            getDoubanCategories({
+              kind: 'tv',
+              category: 'tv',
+              type: 'tv_documentary',
+              pageLimit: 12,
+            }).catch((error) => {
+              console.error('获取热播纪录片数据失败:', error);
+              return null;
+            }),
+            fetch('/api/short-drama?action=feed&provider=dongpian&sort=hot')
+              .then((response) => (response.ok ? response.json() : null))
+              .catch((error) => {
+                console.error('获取热播短剧数据失败:', error);
+                return null;
             }),
           ]);
 
@@ -281,57 +360,30 @@ function HomeClient() {
               setCache('homepage_variety', varietyShowsData.list);
             }
           }
-          setBangumiCalendarData(bangumiCalendarData);
-          if (bangumiCalendarData && bangumiCalendarData.length > 0) {
-            setCache('homepage_bangumi', bangumiCalendarData);
-          }
-
-          try {
-            const duanjuResponse = await fetch('/api/duanju/recommends');
-            if (duanjuResponse.ok) {
-              const duanjuResult = await duanjuResponse.json();
-              if (
-                duanjuResult.code === 200 &&
-                duanjuResult.data &&
-                duanjuResult.data.length > 0
-              ) {
-                setHotDuanju(duanjuResult.data);
-                setCache('homepage_duanju', duanjuResult.data);
-              }
+          if (animeData?.code === 200) {
+            setHotAnime(animeData.list);
+            if (animeData.list && animeData.list.length > 0) {
+              setCache('homepage_anime', animeData.list);
             }
-          } catch (error) {
-            console.error('获取热播短剧数据失败:', error);
           }
-
-          try {
-            const response = await fetch('/api/tmdb/upcoming');
-            if (response.ok) {
-              const result = await response.json();
-              if (
-                result.code === 200 &&
-                result.data &&
-                result.data.length > 0
-              ) {
-                const sorted = [...result.data].sort((a, b) => {
-                  const dateA = new Date(
-                    a.release_date || '9999-12-31'
-                  ).getTime();
-                  const dateB = new Date(
-                    b.release_date || '9999-12-31'
-                  ).getTime();
-                  return dateA - dateB;
-                });
-                setUpcomingContent(sorted);
-                setCache('homepage_upcoming', sorted);
-              }
+          if (documentaryData?.code === 200) {
+            setHotDocumentary(documentaryData.list);
+            if (documentaryData.list && documentaryData.list.length > 0) {
+              setCache('homepage_documentary', documentaryData.list);
             }
-          } catch (error) {
-            console.error('获取TMDB即将上映数据失败:', error);
           }
-
-          setLoading(false);
+          if (
+            shortDramaResult?.code === 200 &&
+            Array.isArray(shortDramaResult.data?.items) &&
+            shortDramaResult.data.items.length > 0
+          ) {
+            const list = shortDramaResult.data.items.slice(0, 12) as ShortDramaItem[];
+            setHotDuanju(list);
+            setCache('homepage_short_drama_v2', list);
+          }
         } catch (error) {
           console.error('获取推荐数据失败:', error);
+        } finally {
           setLoading(false);
         }
       })();
@@ -359,330 +411,108 @@ function HomeClient() {
     };
   };
 
-  const renderModule = (moduleId: string) => {
-    switch (moduleId) {
-      case 'hotMovies':
-        return (
-          <section key='hotMovies' className='mb-8'>
-            <div className='mb-4 flex items-center justify-between'>
-              <h2 className='text-lg sm:text-xl font-semibold tracking-tight text-gray-900 dark:text-gray-100'>
-                热门电影
-              </h2>
-              <Link
-                href='/douban?type=movie'
-                className='group flex items-center gap-0.5 rounded-full px-2.5 py-1 text-sm text-gray-500 transition-colors hover:bg-gray-500/10 hover:text-green-600 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-green-400'
-              >
-                更多
-                <ChevronRight className='w-4 h-4 ml-1' />
-              </Link>
-            </div>
-            <ScrollableRow mobileGrid bottomPadding='pb-4'>
-              {loading
-                ? Array.from({ length: 8 }).map((_, index) => (
-                    <div
-                      key={index}
-                      className='cinema-home-card'
-                    >
-                      <div className='aspect-[2/3] bg-gray-200 dark:bg-gray-700 rounded-2xl animate-pulse mb-2' />
-                      <div className='h-4 bg-gray-200 dark:bg-gray-700 rounded animate-pulse w-3/4' />
-                    </div>
-                  ))
-                : hotMovies.map((movie) => (
-                    <div
-                      key={movie.id}
-                      {...preview(movie, 'movie')}
-                      className='cinema-home-card'
-                    >
-                      <VideoCard
-                        id={movie.id}
-                        poster={movie.poster}
-                        title={movie.title}
-                        year={movie.year}
-                        rate={movie.rate}
-                        type='movie'
-                        from='douban'
-                        douban_id={movie.id ? parseInt(movie.id) : undefined}
-                      />
-                    </div>
-                  ))}
-            </ScrollableRow>
-          </section>
-        );
+  const categoryItems: Record<HotCategoryId, any[]> = {
+    tv: hotTvShows,
+    movie: hotMovies,
+    variety: hotVarietyShows,
+    anime: hotAnime,
+    documentary: hotDocumentary,
+    duanju: hotDuanju,
+  };
 
-      case 'hotDuanju':
-        if (hotDuanju.length === 0) return null;
-        return (
-          <section key='hotDuanju' className='mb-8'>
-            <div className='mb-4 flex items-center justify-between'>
-              <h2 className='text-lg sm:text-xl font-semibold tracking-tight text-gray-900 dark:text-gray-100'>
-                热播短剧
-              </h2>
-              <Link
-                href='/duanju'
-                className='group flex items-center gap-0.5 rounded-full px-2.5 py-1 text-sm text-gray-500 transition-colors hover:bg-gray-500/10 hover:text-green-600 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-green-400'
-              >
-                更多
-                <ChevronRight className='w-4 h-4 ml-1' />
-              </Link>
-            </div>
-            <ScrollableRow mobileGrid bottomPadding='pb-4'>
-              {loading
-                ? Array.from({ length: 8 }).map((_, index) => (
-                    <div
-                      key={index}
-                      className='cinema-home-card'
-                    >
-                      <div className='aspect-[2/3] bg-gray-200 dark:bg-gray-700 rounded-2xl animate-pulse mb-2' />
-                      <div className='h-4 bg-gray-200 dark:bg-gray-700 rounded animate-pulse w-3/4' />
-                    </div>
-                  ))
-                : hotDuanju.map((duanju) => (
-                    <div
-                      key={duanju.id + duanju.source}
-                      className='cinema-home-card'
-                    >
-                      <VideoCard
-                        id={duanju.id}
-                        source={duanju.source}
-                        poster={duanju.poster}
-                        title={duanju.title}
-                        year={duanju.year}
-                        type='tv'
-                        from='search'
-                        isDuanju
-                        source_name={duanju.source_name}
-                        episodes={duanju.episodes?.length}
-                        douban_id={duanju.douban_id}
-                        cmsData={{
-                          desc: duanju.desc,
-                          episodes: duanju.episodes,
-                          episodes_titles: duanju.episodes_titles,
-                        }}
-                      />
-                    </div>
-                  ))}
-            </ScrollableRow>
-          </section>
-        );
+  const enabledCategories = homeModules
+    .filter((module) => module.enabled)
+    .map((module) => HOT_CATEGORIES.find((category) => category.moduleId === module.id))
+    .filter((category): category is HotCategoryDef => Boolean(category));
 
-      case 'bangumiCalendar':
-        return (
-          <section key='bangumiCalendar' className='mb-8'>
-            <div className='mb-4 flex items-center justify-between'>
-              <h2 className='text-lg sm:text-xl font-semibold tracking-tight text-gray-900 dark:text-gray-100'>
-                新番放送
-              </h2>
-              <Link
-                href='/douban?type=anime'
-                className='group flex items-center gap-0.5 rounded-full px-2.5 py-1 text-sm text-gray-500 transition-colors hover:bg-gray-500/10 hover:text-green-600 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-green-400'
-              >
-                更多
-                <ChevronRight className='w-4 h-4 ml-1' />
-              </Link>
-            </div>
-            <ScrollableRow mobileGrid bottomPadding='pb-4'>
-              {loading
-                ? Array.from({ length: 8 }).map((_, index) => (
-                    <div
-                      key={index}
-                      className='cinema-home-card'
-                    >
-                      <div className='relative aspect-[2/3] w-full overflow-hidden rounded-2xl bg-gray-200 animate-pulse dark:bg-gray-800'>
-                        <div className='absolute inset-0 bg-gray-300 dark:bg-gray-700'></div>
-                      </div>
-                      <div className='mt-2 h-4 bg-gray-200 rounded animate-pulse dark:bg-gray-800'></div>
-                    </div>
-                  ))
-                : (() => {
-                    const today = new Date();
-                    const weekdays = [
-                      'Sun',
-                      'Mon',
-                      'Tue',
-                      'Wed',
-                      'Thu',
-                      'Fri',
-                      'Sat',
-                    ];
-                    const currentWeekday = weekdays[today.getDay()];
-                    const todayAnimes =
-                      bangumiCalendarData
-                        .find((item) => item.weekday.en === currentWeekday)
-                        ?.items.filter((anime) => anime.images) || [];
+  const availableCategories = enabledCategories.filter(
+    ({ id }) => loading || categoryItems[id].length > 0
+  );
 
-                    return todayAnimes.map((anime, index) => (
-                      <div
-                        key={`${anime.id}-${index}`}
-                        className='cinema-home-card'
-                      >
-                        <VideoCard
-                          from='douban'
-                          title={anime.name_cn || anime.name}
-                          poster={
-                            anime.images?.large ||
-                            anime.images?.common ||
-                            anime.images?.medium ||
-                            anime.images?.small ||
-                            anime.images?.grid ||
-                            ''
-                          }
-                          douban_id={anime.id}
-                          rate={anime.rating?.score?.toFixed(1) || ''}
-                          year={anime.air_date?.split('-')?.[0] || ''}
-                          isBangumi={true}
-                        />
-                      </div>
-                    ));
-                  })()}
-            </ScrollableRow>
-          </section>
-        );
+  const effectiveCategory: 'all' | HotCategoryId =
+    activeCategory !== 'all' && availableCategories.some(({ id }) => id === activeCategory)
+      ? activeCategory
+      : 'all';
 
-      case 'hotTvShows':
-        return (
-          <section key='hotTvShows' className='mb-8'>
-            <div className='mb-4 flex items-center justify-between'>
-              <h2 className='text-lg sm:text-xl font-semibold tracking-tight text-gray-900 dark:text-gray-100'>
-                热门剧集
-              </h2>
-              <Link
-                href='/douban?type=tv'
-                className='group flex items-center gap-0.5 rounded-full px-2.5 py-1 text-sm text-gray-500 transition-colors hover:bg-gray-500/10 hover:text-green-600 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-green-400'
-              >
-                更多
-                <ChevronRight className='w-4 h-4 ml-1' />
-              </Link>
-            </div>
-            <ScrollableRow mobileGrid bottomPadding='pb-4'>
-              {loading
-                ? Array.from({ length: 8 }).map((_, index) => (
-                    <div
-                      key={index}
-                      className='cinema-home-card'
-                    >
-                      <div className='aspect-[2/3] bg-gray-200 dark:bg-gray-700 rounded-2xl animate-pulse mb-2' />
-                      <div className='h-4 bg-gray-200 dark:bg-gray-700 rounded animate-pulse w-3/4' />
-                    </div>
-                  ))
-                : hotTvShows.map((tvShow) => (
-                    <div
-                      key={tvShow.id}
-                      {...preview(tvShow, 'tv')}
-                      className='cinema-home-card'
-                    >
-                      <VideoCard
-                        id={tvShow.id}
-                        poster={tvShow.poster}
-                        title={tvShow.title}
-                        year={tvShow.year}
-                        rate={tvShow.rate}
-                        type='tv'
-                        from='douban'
-                        douban_id={tvShow.id ? parseInt(tvShow.id) : undefined}
-                      />
-                    </div>
-                  ))}
-            </ScrollableRow>
-          </section>
-        );
-
-      case 'hotVarietyShows':
-        return (
-          <section key='hotVarietyShows' className='mb-8'>
-            <div className='mb-4 flex items-center justify-between'>
-              <h2 className='text-lg sm:text-xl font-semibold tracking-tight text-gray-900 dark:text-gray-100'>
-                热门综艺
-              </h2>
-              <Link
-                href='/douban?type=show'
-                className='group flex items-center gap-0.5 rounded-full px-2.5 py-1 text-sm text-gray-500 transition-colors hover:bg-gray-500/10 hover:text-green-600 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-green-400'
-              >
-                更多
-                <ChevronRight className='w-4 h-4 ml-1' />
-              </Link>
-            </div>
-            <ScrollableRow mobileGrid bottomPadding='pb-4'>
-              {loading
-                ? Array.from({ length: 8 }).map((_, index) => (
-                    <div
-                      key={index}
-                      className='cinema-home-card'
-                    >
-                      <div className='aspect-[2/3] bg-gray-200 dark:bg-gray-700 rounded-2xl animate-pulse mb-2' />
-                      <div className='h-4 bg-gray-200 dark:bg-gray-700 rounded animate-pulse w-3/4' />
-                    </div>
-                  ))
-                : hotVarietyShows.map((varietyShow) => (
-                    <div
-                      key={varietyShow.id}
-                      {...preview(varietyShow, 'tv')}
-                      className='cinema-home-card'
-                    >
-                      <VideoCard
-                        id={varietyShow.id}
-                        poster={varietyShow.poster}
-                        title={varietyShow.title}
-                        year={varietyShow.year}
-                        rate={varietyShow.rate}
-                        type='tv'
-                        from='douban'
-                        douban_id={
-                          varietyShow.id ? parseInt(varietyShow.id) : undefined
-                        }
-                      />
-                    </div>
-                  ))}
-            </ScrollableRow>
-          </section>
-        );
-
-      case 'upcomingContent':
-        if (upcomingContent.length === 0) return null;
-        return (
-          <section key='upcomingContent' className='mb-8'>
-            <div className='mb-4 flex items-center justify-between'>
-              <h2 className='text-lg sm:text-xl font-semibold tracking-tight text-gray-900 dark:text-gray-100'>
-                即将上映
-              </h2>
-            </div>
-            <ScrollableRow mobileGrid bottomPadding='pb-4'>
-              {upcomingContent.map((item) => (
-                <div
-                  key={`${item.media_type}-${item.id}`}
-                  className='cinema-home-card'
-                >
-                  <VideoCard
-                    title={item.title}
-                    poster={processImageUrl(getTMDBImageUrl(item.poster_path))}
-                    year={item.release_date?.split('-')?.[0] || ''}
-                    rate={
-                      item.vote_average && item.vote_average > 0
-                        ? item.vote_average.toFixed(1)
-                        : ''
-                    }
-                    type={item.media_type === 'tv' ? 'tv' : 'movie'}
-                    from='douban'
-                    tmdb_id={item.id}
-                    releaseDate={item.release_date}
-                    isUpcoming={true}
-                  />
-                </div>
-              ))}
-            </ScrollableRow>
-          </section>
-        );
-
-      default:
-        return null;
+  const wallItems: HotWallItem[] = (() => {
+    if (effectiveCategory !== 'all') {
+      return categoryItems[effectiveCategory]
+        .slice(0, 18)
+        .map((data, index) => ({
+          key: effectiveCategory + '-' + (data.id ?? index) + '-' + (data.source || ''),
+          category: effectiveCategory,
+          data,
+        }));
     }
+
+    const seen = new Set<string>();
+    const buckets = availableCategories.map(({ id }) =>
+      categoryItems[id]
+        .slice(0, 12)
+        .map((data, index) => ({
+          key: id + '-' + (data.id ?? index) + '-' + (data.source || ''),
+          category: id,
+          data,
+        }))
+        .filter((item) => {
+          if (seen.has(item.key)) return false;
+          seen.add(item.key);
+          return true;
+        })
+    );
+    const merged: HotWallItem[] = [];
+    const maxLength = Math.max(0, ...buckets.map((bucket) => bucket.length));
+    for (let index = 0; index < maxLength; index += 1) {
+      buckets.forEach((bucket) => {
+        const item = bucket[index];
+        if (item) merged.push(item as HotWallItem);
+      });
+    }
+    return merged;
+  })();
+
+  const activeCategoryHref =
+    effectiveCategory === 'all'
+      ? '/catalog'
+      : HOT_CATEGORIES.find(({ id }) => id === effectiveCategory)?.href || '/catalog';
+
+  const renderHotCard = (item: HotWallItem) => {
+    if (item.category === 'duanju') {
+      return (
+        <div key={item.key} className='cinema-home-card cinema-hot-card'>
+          <ShortDramaCard item={item.data} />
+        </div>
+      );
+    }
+
+    const data = item.data;
+    const videoType = item.category === 'movie' ? 'movie' : 'tv';
+    return (
+      <div
+        key={item.key}
+        {...preview(data, videoType)}
+        className='cinema-home-card cinema-hot-card'
+      >
+        <VideoCard
+          id={data.id}
+          poster={data.poster}
+          title={data.title}
+          year={data.year}
+          rate={data.rate}
+          type={videoType}
+          from='douban'
+          douban_id={data.id ? parseInt(data.id) : undefined}
+        />
+      </div>
+    );
   };
 
   const featuredMovie = hotMovies[0];
   const featuredShow = hotTvShows[0];
   const fallbackFeature: CinemaFeature | undefined = featuredMovie
-    ? { ...featuredMovie, type: 'movie' }
+    ? { ...featuredMovie, doubanId: Number(featuredMovie.id), type: 'movie' }
     : featuredShow
-    ? { ...featuredShow, type: 'tv' }
+    ? { ...featuredShow, doubanId: Number(featuredShow.id), type: 'tv' }
     : undefined;
 
   return (
@@ -702,10 +532,57 @@ function HomeClient() {
           />
         </div>
         <div className='cinema-home-sections'>
-          {homeModules
-            .filter((module) => module.enabled)
-            .sort((a, b) => a.order - b.order)
-            .map((module) => renderModule(module.id))}
+          <section className='cinema-hot-section' aria-label='热播聚合'>
+            <div className='cinema-hot-head'>
+              <div>
+                <h2>热播推荐</h2>
+                <p className='cinema-hot-subtitle'>
+                  聚合剧集、电影、综艺、动漫、纪录片、短剧热播内容
+                </p>
+              </div>
+              <Link href={activeCategoryHref} className='cinema-hot-more'>
+                更多
+                <ChevronRight size={16} aria-hidden='true' />
+              </Link>
+            </div>
+
+            <div className='cinema-hot-tabs scrollbar-hide' role='group' aria-label='热播分类'>
+              <button
+                type='button'
+                className='cinema-hot-tab'
+                aria-pressed={effectiveCategory === 'all'}
+                onClick={() => setActiveCategory('all')}
+              >
+                全部
+              </button>
+              {availableCategories.map((category) => (
+                <button
+                  key={category.id}
+                  type='button'
+                  className='cinema-hot-tab'
+                  aria-pressed={effectiveCategory === category.id}
+                  onClick={() => setActiveCategory(category.id)}
+                >
+                  {category.label}
+                </button>
+              ))}
+            </div>
+
+            {loading ? (
+              <div className='cinema-hot-wall' aria-hidden='true'>
+                {Array.from({ length: 18 }).map((_, index) => (
+                  <div key={index} className='cinema-home-card cinema-hot-card'>
+                    <div className='aspect-[2/3] rounded-2xl bg-gray-200 animate-pulse mb-2 dark:bg-gray-700' />
+                    <div className='h-4 w-3/4 rounded bg-gray-200 animate-pulse dark:bg-gray-700' />
+                  </div>
+                ))}
+              </div>
+            ) : wallItems.length > 0 ? (
+              <div className='cinema-hot-wall'>{wallItems.map(renderHotCard)}</div>
+            ) : (
+              <p className='cinema-hot-empty'>暂无热播内容，请稍后再试</p>
+            )}
+          </section>
         </div>
       </div>
 

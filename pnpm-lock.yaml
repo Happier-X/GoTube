@@ -119,6 +119,9 @@ importers:
       opencc-js:
         specifier: ^1.4.2
         version: 1.4.2
+      openhongguo:
+        specifier: ^0.4.1
+        version: 0.4.1
       qrcode:
         specifier: ^1.5.4
         version: 1.5.4
@@ -7051,6 +7054,10 @@ packages:
 
   opencc-js@1.4.2:
     resolution: {integrity: sha512-EdcspgdROiCCZDM+jZR6Pa670xW+EW2QhctPBQ8gRjg6lrx4IHEl+2s+kt5izk/TkxVRgdWuFgaGkaEdIUfdaw==}
+
+  openhongguo@0.4.1:
+    resolution: {integrity: sha512-zJAaDd7OpBJ51UvkUYui0KQw2jYma6YcVpGPRB6mbkH3gfAM+cgNmyu/slf7NvW7bwzk6oLLoLXShsKrQjCRnA==}
+    engines: {node: '>=20'}
 
   option-validator@2.0.6:
     resolution: {integrity: sha512-tmZDan2LRIRQyhUGvkff68/O0R8UmF+Btmiiz0SmSw2ng3CfPZB9wJlIjHpe/MKUZqyIZkVIXCrwr1tIN+0Dzg==}
@@ -17909,6 +17916,8 @@ snapshots:
   openapi-typescript-helpers@0.1.0: {}
 
   opencc-js@1.4.2: {}
+
+  openhongguo@0.4.1: {}
 
   option-validator@2.0.6:
     dependencies:

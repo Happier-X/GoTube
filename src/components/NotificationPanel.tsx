@@ -122,7 +122,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({
     // 根据通知类型跳转
     if (notification.type === 'favorite_update' && notification.metadata) {
       const { source, id, title } = notification.metadata;
-      router.push(`/play?source=${source}&id=${id}&title=${encodeURIComponent(title)}`);
+      router.push(`/detail?source=${source}&id=${id}&title=${encodeURIComponent(title)}`);
       onClose();
     }
   };

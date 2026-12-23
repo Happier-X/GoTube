@@ -40,7 +40,7 @@ Android 播放入口使用 MyGo v1.0.0-beta.8 官方 `github.com/egoist/mygo/plu
 gh workflow run android-release.yml --ref main
 ```
 
-正式发版调用 `android-build.yml`，上传和下载均使用 `MoonTVPlus-Android-Release-APK`。发布资产名称、`client-v*` 标签、正式与预览包名、Windows 数据目录沿用原配置。合入前默认分支仍以当时的工作流文件为准。
+正式发版调用 `android-build.yml`，上传和下载均使用 `GoTube-Android-Release-APK`。发布资产名称、`client-v*` 标签、正式与预览包名、Windows 数据目录沿用原配置。合入前默认分支仍以当时的工作流文件为准。
 
 工作流根据上一正式版递增补丁版本和构建号，沿用正式签名，校验草稿资产后快进 `main` 并创建同提交的 `client-v*` 标签，再发布并部署官网。需要有尚未发布的 Android 应用改动。
 
