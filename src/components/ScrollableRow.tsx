@@ -2,6 +2,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 interface ScrollableRowProps {
+  mobileGrid?: boolean;
   children: React.ReactNode;
   scrollDistance?: number;
   bottomPadding?: string;
@@ -9,6 +10,7 @@ interface ScrollableRowProps {
 
 export default function ScrollableRow({
   children,
+  mobileGrid = false,
   scrollDistance = 1000,
   bottomPadding = 'pb-12 sm:pb-14',
 }: ScrollableRowProps) {
@@ -104,7 +106,7 @@ export default function ScrollableRow({
     >
       <div
         ref={containerRef}
-        className={`flex space-x-3 sm:space-x-4 overflow-x-auto scrollbar-hide py-2 sm:py-3 ${bottomPadding} px-1 sm:px-2`}
+        className={`flex space-x-3 sm:space-x-4 overflow-x-auto scrollbar-hide py-2 sm:py-3 ${bottomPadding} px-1 sm:px-2 ${mobileGrid ? 'cinema-home-grid' : ''}`}
         onScroll={checkScroll}
       >
         {children}

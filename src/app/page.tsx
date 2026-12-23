@@ -2,7 +2,7 @@
 
 'use client';
 
-import { ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
 import Link from 'next/link';
 import { Suspense, useEffect, useState } from 'react';
 
@@ -11,7 +11,7 @@ import {
   GetBangumiCalendarData,
 } from '@/lib/bangumi.client';
 import { getDoubanCategories } from '@/lib/douban.client';
-import { getTMDBImageUrl, TMDBItem } from '@/lib/tmdb.client';
+import { getGenreNames, getTMDBImageUrl, TMDBItem } from '@/lib/tmdb.client';
 import { DoubanItem } from '@/lib/types';
 import { processImageUrl } from '@/lib/utils';
 
@@ -44,7 +44,30 @@ function HomeClient() {
   >([]);
   const [loading, setLoading] = useState(true);
   const { announcement, announcementDisplayMode, siteName } = useSite();
-  const [heroFeature, setHeroFeature] = useState<CinemaFeature>();
+  const [features, setFeatures] = useState<CinemaFeature[]>([]);
+  const [selection, setSelection] = useState<CinemaFeature>();
+  const [slide, setSlide] = useState(0);
+  const [paused, setPaused] = useState(true);
+  const [heroHovered, setHeroHovered] = useState(false);
+
+  useEffect(() => {
+    setPaused(window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }, []);
+
+  useEffect(() => {
+    if (paused || heroHovered || selection || features.length < 2) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !document.activeElement?.closest('.cinema-home-feature')) {
+        setSlide((index) => (index + 1) % features.length);
+      }
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [features.length, heroHovered, paused, selection]);
+
+  const changeSlide = (offset: number) => {
+    setSelection(undefined);
+    setSlide((index) => (index + features.length + offset) % features.length);
+  };
   // 首页模块配置状态
   const [homeModules, setHomeModules] = useState<HomeModule[]>([
     { id: 'hotMovies', name: '热门电影', enabled: true, order: 0 },
@@ -67,21 +90,20 @@ function HomeClient() {
         if (!response.ok) return;
         const result = await response.json();
         if (result.code !== 200 || !Array.isArray(result.list) || controller.signal.aborted) return;
-        const feature = (result.list as TMDBItem[]).find(
-          (item) => item.title && item.backdrop_path
-        );
-        if (!feature || controller.signal.aborted) return;
-        setHeroFeature({
+        const items: (TMDBItem & { genres?: string[] })[] = result.list;
+        setFeatures(items.filter((item) => item.title && item.backdrop_path).map((feature) => ({
           title: feature.title,
           type: feature.media_type,
           backdrop: getTMDBImageUrl(feature.backdrop_path ?? null, 'w1280'),
+          poster: getTMDBImageUrl(feature.poster_path),
+          genres: feature.genres?.slice(0, 3) || getGenreNames(feature.genre_ids, 3),
           year: feature.release_date?.match(/^[0-9]{4}/)?.[0],
           rate:
             feature.vote_average > 0
               ? feature.vote_average.toFixed(1)
               : undefined,
           description: feature.overview,
-        });
+        })));
       })
       .catch(() => {
         // The stage can still use the regular home recommendations.
@@ -336,7 +358,22 @@ function HomeClient() {
     localStorage.setItem('hasSeenAnnouncement', announcement); // 记录已查看弹窗
   };
 
-  // 渲染模块的函数
+  const preview = (item: DoubanItem, type: 'movie' | 'tv') => {
+    const select = () => {
+      const match = features.find((feature) =>
+        feature.title === item.title && feature.type === type &&
+        (!item.year || !feature.year || item.year === feature.year)
+      );
+      setSelection({ ...item, ...match, poster: item.poster, type });
+    };
+    return {
+      onMouseEnter: () => {
+        if (window.matchMedia('(hover: hover)').matches) select();
+      },
+      onFocus: select,
+    };
+  };
+
   const renderModule = (moduleId: string) => {
     switch (moduleId) {
       case 'hotMovies':
@@ -350,16 +387,16 @@ function HomeClient() {
                 href='/douban?type=movie'
                 className='group flex items-center gap-0.5 rounded-full px-2.5 py-1 text-sm text-gray-500 transition-colors hover:bg-gray-500/10 hover:text-green-600 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-green-400'
               >
-                查看更多
+                更多
                 <ChevronRight className='w-4 h-4 ml-1' />
               </Link>
             </div>
-            <ScrollableRow>
+            <ScrollableRow mobileGrid bottomPadding='pb-4'>
               {loading
                 ? Array.from({ length: 8 }).map((_, index) => (
                     <div
                       key={index}
-                      className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
+                      className='cinema-home-card'
                     >
                       <div className='aspect-[2/3] bg-gray-200 dark:bg-gray-700 rounded-2xl animate-pulse mb-2' />
                       <div className='h-4 bg-gray-200 dark:bg-gray-700 rounded animate-pulse w-3/4' />
@@ -368,7 +405,8 @@ function HomeClient() {
                 : hotMovies.map((movie) => (
                     <div
                       key={movie.id}
-                      className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
+                      {...preview(movie, 'movie')}
+                      className='cinema-home-card'
                     >
                       <VideoCard
                         id={movie.id}
@@ -398,16 +436,16 @@ function HomeClient() {
                 href='/duanju'
                 className='group flex items-center gap-0.5 rounded-full px-2.5 py-1 text-sm text-gray-500 transition-colors hover:bg-gray-500/10 hover:text-green-600 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-green-400'
               >
-                查看更多
+                更多
                 <ChevronRight className='w-4 h-4 ml-1' />
               </Link>
             </div>
-            <ScrollableRow>
+            <ScrollableRow mobileGrid bottomPadding='pb-4'>
               {loading
                 ? Array.from({ length: 8 }).map((_, index) => (
                     <div
                       key={index}
-                      className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
+                      className='cinema-home-card'
                     >
                       <div className='aspect-[2/3] bg-gray-200 dark:bg-gray-700 rounded-2xl animate-pulse mb-2' />
                       <div className='h-4 bg-gray-200 dark:bg-gray-700 rounded animate-pulse w-3/4' />
@@ -416,7 +454,7 @@ function HomeClient() {
                 : hotDuanju.map((duanju) => (
                     <div
                       key={duanju.id + duanju.source}
-                      className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
+                      className='cinema-home-card'
                     >
                       <VideoCard
                         id={duanju.id}
@@ -453,16 +491,16 @@ function HomeClient() {
                 href='/douban?type=anime'
                 className='group flex items-center gap-0.5 rounded-full px-2.5 py-1 text-sm text-gray-500 transition-colors hover:bg-gray-500/10 hover:text-green-600 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-green-400'
               >
-                查看更多
+                更多
                 <ChevronRight className='w-4 h-4 ml-1' />
               </Link>
             </div>
-            <ScrollableRow>
+            <ScrollableRow mobileGrid bottomPadding='pb-4'>
               {loading
                 ? Array.from({ length: 8 }).map((_, index) => (
                     <div
                       key={index}
-                      className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
+                      className='cinema-home-card'
                     >
                       <div className='relative aspect-[2/3] w-full overflow-hidden rounded-2xl bg-gray-200 animate-pulse dark:bg-gray-800'>
                         <div className='absolute inset-0 bg-gray-300 dark:bg-gray-700'></div>
@@ -490,7 +528,7 @@ function HomeClient() {
                     return todayAnimes.map((anime, index) => (
                       <div
                         key={`${anime.id}-${index}`}
-                        className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
+                        className='cinema-home-card'
                       >
                         <VideoCard
                           from='douban'
@@ -526,16 +564,16 @@ function HomeClient() {
                 href='/douban?type=tv'
                 className='group flex items-center gap-0.5 rounded-full px-2.5 py-1 text-sm text-gray-500 transition-colors hover:bg-gray-500/10 hover:text-green-600 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-green-400'
               >
-                查看更多
+                更多
                 <ChevronRight className='w-4 h-4 ml-1' />
               </Link>
             </div>
-            <ScrollableRow>
+            <ScrollableRow mobileGrid bottomPadding='pb-4'>
               {loading
                 ? Array.from({ length: 8 }).map((_, index) => (
                     <div
                       key={index}
-                      className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
+                      className='cinema-home-card'
                     >
                       <div className='aspect-[2/3] bg-gray-200 dark:bg-gray-700 rounded-2xl animate-pulse mb-2' />
                       <div className='h-4 bg-gray-200 dark:bg-gray-700 rounded animate-pulse w-3/4' />
@@ -544,7 +582,8 @@ function HomeClient() {
                 : hotTvShows.map((tvShow) => (
                     <div
                       key={tvShow.id}
-                      className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
+                      {...preview(tvShow, 'tv')}
+                      className='cinema-home-card'
                     >
                       <VideoCard
                         id={tvShow.id}
@@ -573,16 +612,16 @@ function HomeClient() {
                 href='/douban?type=show'
                 className='group flex items-center gap-0.5 rounded-full px-2.5 py-1 text-sm text-gray-500 transition-colors hover:bg-gray-500/10 hover:text-green-600 dark:text-gray-400 dark:hover:bg-white/5 dark:hover:text-green-400'
               >
-                查看更多
+                更多
                 <ChevronRight className='w-4 h-4 ml-1' />
               </Link>
             </div>
-            <ScrollableRow>
+            <ScrollableRow mobileGrid bottomPadding='pb-4'>
               {loading
                 ? Array.from({ length: 8 }).map((_, index) => (
                     <div
                       key={index}
-                      className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
+                      className='cinema-home-card'
                     >
                       <div className='aspect-[2/3] bg-gray-200 dark:bg-gray-700 rounded-2xl animate-pulse mb-2' />
                       <div className='h-4 bg-gray-200 dark:bg-gray-700 rounded animate-pulse w-3/4' />
@@ -591,7 +630,8 @@ function HomeClient() {
                 : hotVarietyShows.map((varietyShow) => (
                     <div
                       key={varietyShow.id}
-                      className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
+                      {...preview(varietyShow, 'tv')}
+                      className='cinema-home-card'
                     >
                       <VideoCard
                         id={varietyShow.id}
@@ -620,11 +660,11 @@ function HomeClient() {
                 即将上映
               </h2>
             </div>
-            <ScrollableRow>
+            <ScrollableRow mobileGrid bottomPadding='pb-4'>
               {upcomingContent.map((item) => (
                 <div
                   key={`${item.media_type}-${item.id}`}
-                  className='min-w-[96px] w-24 sm:min-w-[180px] sm:w-44'
+                  className='cinema-home-card'
                 >
                   <VideoCard
                     title={item.title}
@@ -661,16 +701,33 @@ function HomeClient() {
     : undefined;
 
   return (
-    <PageLayout>
+    <PageLayout homeLayout>
       <FireworksCanvas />
-      <CinemaHero
-        feature={heroFeature || fallbackFeature}
-        title={siteName}
-        loading={loading}
-      />
-      <div className='ui-page cinema-home-content'>
+      <div className='cinema-home'>
+        <div
+          className='cinema-home-feature'
+          onMouseEnter={() => setHeroHovered(true)}
+          onMouseLeave={() => setHeroHovered(false)}
+        >
+          <CinemaHero
+            feature={selection || features[slide] || fallbackFeature}
+            title={siteName}
+            loading={loading}
+            ambientPoster
+          />
+          {features.length > 1 && (
+            <div className='cinema-carousel-controls' role='group' aria-label='精选影片轮播'>
+              <button type='button' aria-label='上一部' onClick={() => changeSlide(-1)}><ChevronLeft size={16} /></button>
+              <span aria-label={`第 ${slide + 1} 部，共 ${features.length} 部`}>{slide + 1} / {features.length}</span>
+              <button type='button' aria-label='下一部' onClick={() => changeSlide(1)}><ChevronRight size={16} /></button>
+              <button type='button' aria-label={paused ? '播放轮播' : '暂停轮播'} onClick={() => { setSelection(undefined); setPaused(!paused); }}>
+                {paused ? <Play size={14} /> : <Pause size={14} />}
+              </button>
+            </div>
+          )}
+        </div>
         <div className='cinema-home-sections'>
-          {homeContinueWatchingEnabled && <ContinueWatching />}
+          {homeContinueWatchingEnabled && <ContinueWatching className='cinema-resume' />}
 
           {homeModules
             .filter((module) => module.enabled)

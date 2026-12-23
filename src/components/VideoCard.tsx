@@ -1341,7 +1341,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
                 </div>
               ) : (
                 <div
-                  className='absolute top-2 right-2 bg-pink-500 text-white text-xs font-bold w-7 h-7 rounded-full flex items-center justify-center shadow-md transition-all duration-300 ease-out group-hover:scale-110'
+                  className='cinema-score absolute top-2 right-2 bg-pink-500 text-white text-xs font-bold w-7 h-7 rounded-full flex items-center justify-center shadow-md transition-all duration-300 ease-out group-hover:scale-110'
                   style={
                     {
                       WebkitUserSelect: 'none',
@@ -2016,7 +2016,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
 
               {/* 标题 */}
               <div
-                className='mt-2 text-center'
+                className='cinema-card-caption mt-2 text-center'
                 style={
                   {
                     WebkitUserSelect: 'none',

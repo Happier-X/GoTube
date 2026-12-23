@@ -2,7 +2,7 @@
 
 import { Play, Search, Star } from 'lucide-react';
 import Link from 'next/link';
-import { ReactNode } from 'react';
+import { ReactNode, useState } from 'react';
 
 import ProxyImage from './ProxyImage';
 
@@ -13,6 +13,7 @@ export interface CinemaFeature {
   year?: string;
   rate?: string;
   description?: string;
+  genres?: string[];
   type?: 'movie' | 'tv';
 }
 
@@ -22,15 +23,21 @@ export default function CinemaHero({
   title,
   description,
   children,
+  ambientPoster = false,
 }: {
   feature?: CinemaFeature;
   loading?: boolean;
   title: string;
   description?: string;
   children?: ReactNode;
+  ambientPoster?: boolean;
 }) {
   const poster = feature?.poster;
-  const picture = feature?.backdrop || poster;
+  const [failedBackdrop, setFailedBackdrop] = useState<string>();
+  const [portraitImage, setPortraitImage] = useState<string>();
+  const backdrop = feature?.backdrop === failedBackdrop ? undefined : feature?.backdrop;
+  const picture = backdrop || poster;
+  const portrait = picture === portraitImage || !backdrop;
   const params = new URLSearchParams();
   if (feature) {
     params.set('title', feature.title);
@@ -41,22 +48,35 @@ export default function CinemaHero({
   return (
     <section className='cinema-hero' aria-label={title}>
       {picture && (
-        <div className='cinema-hero-art' aria-hidden='true'>
+        <div className='cinema-hero-art' data-portrait={portrait} aria-hidden='true'>
+          {portrait && ambientPoster && (
+            <ProxyImage key={'ambient-' + picture} originalSrc={picture} alt='' className='cinema-ambient' referrerPolicy='no-referrer' />
+          )}
           <ProxyImage
             key={picture}
             originalSrc={picture}
             alt=''
             loading='eager'
+            referrerPolicy='no-referrer'
+            onLoad={({ currentTarget }) => {
+              currentTarget.style.visibility = 'visible';
+              if (currentTarget.naturalWidth < currentTarget.naturalHeight) setPortraitImage(picture);
+            }}
+            onError={({ currentTarget }) => {
+              currentTarget.style.visibility = 'hidden';
+              if (backdrop && poster && poster !== backdrop) setFailedBackdrop(backdrop);
+            }}
             className={feature?.backdrop ? 'cinema-backdrop' : 'cinema-backdrop cinema-backdrop-poster'}
           />
         </div>
       )}
       <div className='cinema-hero-content'>
         <h1 className='cinema-hero-title'>{feature?.title || title}</h1>
-        {(feature?.rate || feature?.year) && (
+        {(feature?.rate || feature?.year || !!feature?.genres?.length) && (
           <div className='cinema-hero-meta'>
             {feature.rate && <span><Star size={14} fill='currentColor' aria-hidden='true' />{feature.rate}</span>}
             {feature.year && <span>{feature.year}</span>}
+            {feature.genres?.map((genre) => <span key={genre}>{genre}</span>)}
           </div>
         )}
         {(feature?.description || (!feature && description)) && (

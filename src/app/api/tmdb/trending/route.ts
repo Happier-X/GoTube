@@ -307,10 +307,18 @@ async function getDoubanBannerContent(): Promise<{ code: number; list: any[] }> 
             [key: string]: any;
           }
 
-          const detail = await fetchDoubanData<DoubanDetailResponse>(detailUrl);
-
-          // 获取横屏图片
-          const backdropPath = detail.cover_url || movie.pic?.large || movie.pic?.normal || '';
+          const [detail, gallery] = await Promise.all([
+            fetchDoubanData<DoubanDetailResponse>(detailUrl),
+            fetchDoubanData<{
+              photos?: { image?: { large?: { width: number; height: number; url: string } } }[];
+            }>(
+              `https://m.douban.com/rexxar/api/v2/movie/${movie.id}/photos?count=10`
+            ).catch(() => null),
+          ]);
+          const still = gallery?.photos
+            ?.map((photo) => photo.image?.large)
+            .find((image) => image?.url && image.width >= image.height * 1.4);
+          const posterPath = detail.cover_url || movie.pic?.large || movie.pic?.normal || '';
 
           // 提取年份
           const year = detail.year || movie.card_subtitle?.match(/(\d{4})/)?.[1] || '';
@@ -332,8 +340,8 @@ async function getDoubanBannerContent(): Promise<{ code: number; list: any[] }> 
           return {
             id: movie.id,
             title: detail.title,
-            backdrop_path: backdropPath,
-            poster_path: backdropPath,
+            backdrop_path: still?.url || posterPath,
+            poster_path: posterPath,
             release_date: year,
             overview: detail.intro || '',
             vote_average: detail.rating?.value || movie.rating?.value || 0,
