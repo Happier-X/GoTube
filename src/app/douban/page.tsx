@@ -193,7 +193,7 @@ function DoubanPageClient() {
           ? '动漫'
           : mode === 'doc'
             ? '纪录片'
-            : '剧集';
+            : '电视剧';
 
   const buildRequests = useCallback(
     (pageIndex: number) => {
