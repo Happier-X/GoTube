@@ -2,8 +2,6 @@
 
 'use client';
 
-import { ChevronRight } from 'lucide-react';
-import Link from 'next/link';
 import { Suspense, useEffect, useState } from 'react';
 
 import { getDoubanCategories } from '@/lib/douban.client';
@@ -514,10 +512,6 @@ function HomeClient() {
           <section className='cinema-hot-section' aria-label='热播聚合'>
             <div className='cinema-hot-head'>
               <h2>热播推荐</h2>
-              <Link href='/catalog' className='cinema-hot-more'>
-                更多
-                <ChevronRight size={16} aria-hidden='true' />
-              </Link>
             </div>
 
             {loading ? (
