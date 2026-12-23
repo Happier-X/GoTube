@@ -23,7 +23,7 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { entries, tabs } = useCinemaNavigation();
+  const { entries } = useCinemaNavigation();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const openSettings = () => setSettingsOpen(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -166,13 +166,6 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
                 paddingBottom: hideNavigation ? 0 : 'env(safe-area-inset-bottom)',
               }}
             >
-              {!hideNavigation && tabs.length > 0 && (
-                <nav className='cinema-subnav scrollbar-hide' aria-label={tabs[0].href === '/live' ? '直播分类' : '片库分类'}>
-                  {tabs.map(({ href, label, active }) => (
-                    <Link key={href} href={href} aria-current={active ? 'page' : undefined}>{label}</Link>
-                  ))}
-                </nav>
-              )}
               {children}
             </main>
           </div>
