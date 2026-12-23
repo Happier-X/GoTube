@@ -21,7 +21,7 @@ func TestMobileMenuAccessAndBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
-	if !tt.HasText("登出") || tt.HasText("观看历史") || tt.Click("更多") != nil {
+	if !tt.HasText("登出") || !tt.HasText("观看历史") || tt.Click("更多") != nil {
 		t.Fatal(tt.Texts())
 	}
 	tt.Advance(time.Second)

@@ -14,6 +14,9 @@ import (
 // Metadata and per-title skip settings are independent. Preserve the same
 // timeouts and wait for both before deciding where playback should start.
 func (c *apiClient) episodeDetails(ctx context.Context, item searchResult, index int, skip bool) (searchResult, error) {
+	if item.Source == shortDramaSource {
+		return c.shortDramaEpisode(ctx, item, index)
+	}
 	var config chan *skipConfig
 	if skip && !item.short && item.Source != "directplay" {
 		config = make(chan *skipConfig, 1)

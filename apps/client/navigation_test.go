@@ -57,12 +57,8 @@ func TestMobileTabsDoNotAddBackHistory(t *testing.T) {
 	defer tester.Close()
 
 	for _, tab := range []struct{ label, path string }{
-		{"电影", "/browse/movie"}, {"剧集", "/browse/tv"}, {"电视直播", "/live"},
+		{"电视剧", "/browse/tv"}, {"电影", "/browse/movie"}, {"综艺", "/browse/show"},
 	} {
-		if tab.path == "/live" {
-			tester.Scroll(ui.Point{X: 210, Y: 748}, 112, 0)
-			tester.Advance(time.Second)
-		}
 		if err := tester.Click(tab.label); err != nil {
 			t.Fatal(err)
 		}

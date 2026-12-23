@@ -46,7 +46,7 @@ func TestPhoneRaster(t *testing.T) {
 	cfg.WatchRoom.Enabled = true
 	a := &app{mobileConfig: ui.NewSignal(cfg), api: newAPIClient("https://site.example", ""), username: ui.NewSignal("管理员"), router: ui.NewRouter("/"), notice: ui.NewSignal(""), fullscreen: ui.NewSignal(false)}
 	tt := ui.NewTester(func() {
-		theme := ui.LightTheme().WithAccent(s.Hex("#15803d"))
+		theme := ui.LightTheme().WithAccent(s.Hex("#c91322"))
 		theme.Background = s.Hex("#f9fafb")
 		theme.Text = s.Hex("#111827")
 		theme.Surface = s.Hex("#ffffff")
@@ -76,7 +76,7 @@ func TestPhoneRaster(t *testing.T) {
 		t.Fatal("missing account entries")
 	}
 	search := ui.NewTester(func() {
-		theme := ui.DarkTheme().WithAccent(s.Hex("#4ade80"))
+		theme := ui.DarkTheme().WithAccent(s.Hex("#ff5a65"))
 		theme.Background = s.Hex("#030712")
 		theme.Surface = s.Hex("#111827")
 		ui.Current().SetTheme(theme)
@@ -94,7 +94,7 @@ func TestPhoneRaster(t *testing.T) {
 	}
 	capture(search, "sources")
 	watch := ui.NewTester(func() {
-		ui.Current().SetTheme(ui.DarkTheme().WithAccent(s.Hex("#4ade80")))
+		ui.Current().SetTheme(ui.DarkTheme().WithAccent(s.Hex("#ff5a65")))
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8)).Children(func() {
 			a.androidVideoFrame().Label("视频画面")
 			ui.Text("选集").Style(titleStyle)

@@ -17,9 +17,13 @@ import (
 
 type doubanPerson struct{ Name string }
 type doubanInfo struct {
-	Original     string `json:"original_title"`
-	EpisodeCount int    `json:"episodes_count"`
-	EpisodeInfo  string `json:"episodes_info"`
+	Title        string                         `json:"title"`
+	Year         string                         `json:"year"`
+	CoverURL     string                         `json:"cover_url"`
+	Pic          struct{ Large, Normal string } `json:"pic"`
+	Original     string                         `json:"original_title"`
+	EpisodeCount int                            `json:"episodes_count"`
+	EpisodeInfo  string                         `json:"episodes_info"`
 	Rating       *struct {
 		Value float64
 		Count int

@@ -340,7 +340,7 @@ func (v *phoneEpisodeView) episodeCell(d *searchResult, i, current int, names ma
 	}
 	color := s.Palette.Text
 	if active {
-		b.Style(s.Background(s.Hex("#15803d")))
+		b.Style(s.Background(s.Hex("#c91322")))
 		color = videoInk
 	} else {
 		if v.resume(i) > 1 || current < 0 && v.focus == i {

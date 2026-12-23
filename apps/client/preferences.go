@@ -144,8 +144,6 @@ func (a *app) playbackOptions(phone bool) {
 	ui.Text(problem).Style(dangerStyle)
 }
 
-const continueWatchingKey = "homeContinueWatchingEnabled"
-
 func (a *app) syncPreferences() {
 	page, stop := context.WithCancel(context.Background())
 	ui.OnCleanup(stop)
@@ -169,7 +167,6 @@ func (a *app) syncPreferences() {
 		value      *ui.Signal[bool]
 		save       func(*settings, bool)
 	}{
-		{continueWatchingKey, "首页继续观看", a.continueWatching, func(s *settings, b bool) { s.HideContinueWatching = !b }},
 		{"exactSearch", "按片名过滤", a.exactSearch, func(s *settings, b bool) { s.ExactSearch = b }},
 		{"defaultAggregateSearch", "合并同名同年结果", a.aggregateSearch, func(s *settings, b bool) { s.AggregateSearch = b }},
 	}

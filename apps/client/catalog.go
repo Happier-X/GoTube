@@ -18,6 +18,7 @@ import (
 )
 
 type recommendation struct {
+	ID     string `json:"id"`
 	Title  string `json:"title"`
 	Poster string `json:"poster"`
 	Year   string `json:"year"`

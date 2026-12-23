@@ -165,7 +165,6 @@ func mergePhoneSettings(current cloudSettings, p settings) (map[string]string, e
 	for k, v := range phoneCloudFlags(&p) {
 		data[k] = strconv.FormatBool(*v)
 	}
-	data[continueWatchingKey] = strconv.FormatBool(!p.HideContinueWatching)
 	data["quickForwardSeconds"] = strconv.FormatInt(p.quickSeconds(), 10)
 	data["seekStepSeconds"] = strconv.FormatInt(p.seekSeconds(), 10)
 	data["danmakuMaxCount"] = strconv.Itoa(p.commentLimit())

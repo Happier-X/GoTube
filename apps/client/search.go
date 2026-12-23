@@ -758,6 +758,7 @@ func (a *app) searchResultsView() {
 				return "筛选"
 			}).Style(touchStyle).OnClick(func() { showFilters.Set(!showFilters.Get()) })
 		})
+		ui.Dynamic(func() { a.shortDramaSearchSection(a.submittedQuery.Get()) })
 		ui.Show(showFilters, func() {
 			ui.Column().Style(sectionStyle).Children(func() {
 				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {

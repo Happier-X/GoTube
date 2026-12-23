@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/egoist/mygo"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -13,24 +11,19 @@ import (
 type phoneTab struct{ label, path, icon string }
 
 func phoneTabs(c androidHomeConfig, custom bool) []phoneTab {
+	_ = custom
 	tabs := []phoneTab{{"首页", "/", "M3 11l9-8 9 8v9h-6v-6H9v6H3z"}}
 	for _, cat := range browseCategories {
 		tabs = append(tabs, phoneTab{cat.label, cat.path(), cat.icon})
 	}
-	for _, opt := range []struct {
-		enabled           bool
-		label, path, icon string
-	}{
-		{c.CanWatchLive, "电视直播", "/live", "M3 5h18v13H3z M10 9l5 3-5 3z M8 21h8"},
-		{c.CanWatchWebLive, "网络直播", "/web-live", menuIconPaths["网络直播"]},
-		{c.AdvancedRecommendationEnabled, "高级推荐", "/advanced", "M15 9a6 6 0 1 1-12 0 6 6 0 1 1 12 0 M21 15a6 6 0 1 1-12 0 6 6 0 1 1 12 0"},
-		{c.WatchRoom.Enabled, "观影室", "/watch-room", menuIconPaths["用户管理"]},
-		{custom, "自定义", "/custom", menuIconPaths["我的收藏"]},
-	} {
-		if opt.enabled {
-			tabs = append(tabs, phoneTab{opt.label, opt.path, opt.icon})
-		}
+	livePath := "/live"
+	if !c.CanWatchLive && c.CanWatchWebLive {
+		livePath = "/web-live"
 	}
+	tabs = append(tabs,
+		phoneTab{"短剧", "/short-drama", menuIconPaths["短剧"]},
+		phoneTab{"直播", livePath, "M3 5h18v13H3z M10 9l5 3-5 3z M8 21h8"},
+	)
 	return tabs
 }
 
@@ -54,43 +47,35 @@ func (a *app) mobileBrowseShell(title string, content func()) {
 	cell := s.Of(s.Shrink(0), s.Dynamic(func() s.Attr { return s.Width(size.Get().Width / 5) }))
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Show(bars, func() {
-			ui.Row().Style(rowStyle, s.Gap(0), s.Height(48), s.Padding(0, 16), s.Background(s.Palette.Surface), s.Shrink(0)).Children(func() {
-				ui.Row().Style(s.Width(88), s.Gap(8)).Children(func() {
+			ui.Row().Style(rowStyle, s.Gap(4), s.Height(48), s.Padding(0, 8), s.Background(s.Palette.Surface), s.Shrink(0)).Children(func() {
+				if title == "电视直播" || title == "直播" {
+					headerButton("返回上一级", upIcon, s.Palette.Text, a.androidBack)
+				}
+				ui.ButtonBase().Label("返回首页").Style(s.Grow(1), s.MinWidth(0), s.Height(44), s.Justify(s.Start)).OnClick(func() {
+					if a.router.Path() != "/" {
+						a.router.Replace("/")
+					}
+				}).Children(func() {
+					ui.Text(func() string { return firstNonempty(cfg.Get().SiteName, "GoTube") }).Role(ui.RoleHeading).Level(1).Style(brandStyle, s.FontSize(24), s.SingleLine(true), s.TextAlign(s.Start))
+				})
+				ui.Row().Style(s.Gap(0), s.Shrink(0)).Children(func() {
 					headerButton("搜索", searchGlyph, s.Palette.Text, func() {
 						if a.router.Path() != "/search" {
 							a.notice.Set("")
 							a.router.Push("/search")
 						}
 					})
-					if title == "电视直播" {
-						headerButton("返回上一级", upIcon, s.Palette.Text, a.androidBack)
-					}
-				})
-				ui.ButtonBase().Label("返回首页").Style(equalCellStyle).OnClick(func() {
-					if a.router.Path() != "/" {
-						a.router.Replace("/")
-					}
-				}).Children(func() {
-					ui.Text(func() string { return firstNonempty(cfg.Get().SiteName, "GoTube") }).Role(ui.RoleHeading).Level(1).Style(brandStyle, s.TextColor(s.Palette.Accent), s.FontSize(24), s.SingleLine(true), s.TextAlign(s.Center), s.Width(s.Fill))
-				})
-				ui.Dynamic(func() {
-					if view.Theme().Dark {
-						headerButton("切换浅色", sunGlyph, s.Palette.Text, func() { a.setTheme(mygo.ThemeLight) })
-					} else {
-						headerButton("切换深色", moonGlyph, s.Palette.Text, func() { a.setTheme(mygo.ThemeDark) })
-					}
-				})
-				ui.Box().Style(s.Width(8))
-				ui.Box().Style(s.Width(40), s.Height(40)).Children(func() {
-					headerButton("我的", accountGlyph, s.Palette.Accent, func() { menu.Set(true) })
-					ui.Dynamic(func() {
-						color := s.Hex("#eab308")
-						if a.unread != nil && cfg.Get().hasInbox() && a.unread.Get() > 0 {
-							color = s.Hex("#ef4444")
-						} else if a.pendingUpdate() == "" {
-							return
-						}
-						ui.Box().Label("新消息提醒").PassThrough(true).Style(s.Position(s.Absolute), s.Top(2), s.Right(2), s.Width(8), s.Height(8), s.Radius(4), s.Background(color))
+					ui.Box().Style(s.Width(40), s.Height(40)).Children(func() {
+						headerButton("我的", accountGlyph, s.Palette.Text, func() { menu.Set(true) })
+						ui.Dynamic(func() {
+							color := s.Hex("#eab308")
+							if a.unread != nil && cfg.Get().hasInbox() && a.unread.Get() > 0 {
+								color = s.Hex("#ef4444")
+							} else if a.pendingUpdate() == "" {
+								return
+							}
+							ui.Box().Label("新消息提醒").PassThrough(true).Style(s.Position(s.Absolute), s.Top(2), s.Right(2), s.Width(8), s.Height(8), s.Radius(4), s.Background(color))
+						})
 					})
 				})
 			})
@@ -163,6 +148,7 @@ func (a *app) mobileBrowseShell(title string, content func()) {
 						})
 					})
 					link("我的收藏", "/favorites")
+					link("观看历史", "/history")
 					menuBadge("设置", func() { menu.Set(false); a.router.Push("/settings") }, a.pendingUpdate)
 					ui.Show(func() bool { c := cfg.Get(); return c.canAdmin() && c.StorageType != "localstorage" }, func() { link("管理面板", "/admin/users") })
 					ui.Show(func() bool { return cfg.Get().downloads() }, func() { link("离线下载", "/downloads") })
@@ -177,10 +163,8 @@ func (a *app) mobileBrowseShell(title string, content func()) {
 						menuAction(label, func() { more.Set(!more.Peek()) })
 					})
 					ui.Show(more, func() {
-						link("观看历史", "/history")
 						link("账号与设置", "/account")
 						link("本机下载", "/phone-downloads")
-						link("短剧", "/shorts")
 						link("直链播放", "/direct")
 						a.mobileExtras(menu)
 						ui.Show(func() bool { return cfg.Get().Announcement != "" }, func() {
@@ -197,8 +181,6 @@ func (a *app) mobileBrowseShell(title string, content func()) {
 	})
 }
 
-var sunGlyph = playbackIcon("M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0 M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1 1 M18 18l1 1 M5 19l1-1 M18 6l1-1")
-var moonGlyph = playbackIcon("M20.9 13.4A9 9 0 0 1 10.6 3.1 9 9 0 1 0 20.9 13.4Z")
 var accountGlyph = playbackIcon("M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21v-2a6 5 0 0 1 6-5h4a6 5 0 0 1 6 5v2")
 var searchGlyph = playbackIcon("M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6")
 

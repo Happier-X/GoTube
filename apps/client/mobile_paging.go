@@ -92,11 +92,13 @@ func scrollFeed[T any](a *app, scroll *ui.ScrollState, fetch func(context.Contex
 			return "加载更多"
 		}).Style(touchStyle, s.AlignSelf(s.Center)).OnClick(load)
 	})
-	ui.Watch(func() bool { return scroll.Y() > 0 && scroll.MaxY()-scroll.Y() < 180 }, func(near, _ bool) {
-		if near && !failed.Peek() {
-			load()
-		}
-	})
+	if scroll != nil {
+		ui.Watch(func() bool { return scroll.Y() > 0 && scroll.MaxY()-scroll.Y() < 180 }, func(near, _ bool) {
+			if near && !failed.Peek() {
+				load()
+			}
+		})
+	}
 	load()
 }
 func (a *app) doubanFeed(scroll *ui.ScrollState, path func(offset int) string) {

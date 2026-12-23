@@ -132,10 +132,11 @@ type browseCategory struct {
 }
 
 var browseCategories = []browseCategory{
-	{"movie", "电影", "热门电影", "M3 4h18v16H3z M7 4v16 M17 4v16 M3 9h4 M3 15h4 M17 9h4 M17 15h4"},
-	{"tv", "剧集", "热门剧集", "M3 5h18v13H3z M8 22h8 M8 1l4 4 4-4"},
-	{"anime", "动漫", "今日新番放送", "M3 4l5 4h8l5-4v12l-4 4H7l-4-4z M8 13h1 M15 13h1"},
-	{"show", "综艺", "热门综艺", "M12 12Q0 9 5 5Q9 0 12 12Q15 0 19 5Q24 9 12 12Q24 15 19 19Q15 24 12 12Q9 24 5 19Q0 15 12 12Z M12 12L2 22"},
+	{"tv", "电视剧", "热播电视剧", "M3 5h18v13H3z M8 22h8 M8 1l4 4 4-4"},
+	{"movie", "电影", "热播电影", "M3 4h18v16H3z M7 4v16 M17 4v16 M3 9h4 M3 15h4 M17 9h4 M17 15h4"},
+	{"show", "综艺", "热播综艺", "M12 12Q0 9 5 5Q9 0 12 12Q15 0 19 5Q24 9 12 12Q24 15 19 19Q15 24 12 12Q9 24 5 19Q0 15 12 12Z M12 12L2 22"},
+	{"anime", "动漫", "热播动漫", "M3 4l5 4h8l5-4v12l-4 4H7l-4-4z M8 13h1 M15 13h1"},
+	{"doc", "纪录片", "热播纪录片", "M4 4h16v16H4z M8 8h8 M8 12h8 M8 16h5"},
 }
 
 func (c browseCategory) path() string { return "/browse/" + c.kind }
@@ -223,18 +224,9 @@ func (a *app) homePage() {
 		return
 	}
 	a.browseShell("GoTube", func(_ *ui.ScrollState) {
-		ui.Button("直链播放").Style(touchStyle, s.AlignSelf(s.End)).OnClick(func() { a.router.Push("/direct") })
-		ui.Show(a.continueWatching, a.continueRow)
-		movie, tv, anime, show := browseCategories[0], browseCategories[1], browseCategories[2], browseCategories[3]
-		a.recommendationSection(movie)
-		a.homeShorts()
-		a.recommendationSection(anime)
-		a.recommendationSection(tv)
-		a.recommendationSection(show)
-		a.homeUpcoming()
+		a.homeHotWall()
 	})
 }
-
 func (a *app) browsePage(kind string) {
 	for _, category := range browseCategories {
 		if category.kind == kind {
@@ -342,7 +334,7 @@ func (a *app) openHistoryEntry(entry libraryEntry) {
 func (a *app) homeNav() {
 	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 		for _, link := range []struct{ title, path string }{
-			{"我的收藏", "/favorites"}, {"观看历史", "/history"}, {"电视直播", "/live"}, {"直链播放", "/direct"}, {"高级推荐", "/advanced"}, {"短剧", "/shorts"},
+			{"我的收藏", "/favorites"}, {"观看历史", "/history"}, {"电视直播", "/live"}, {"直链播放", "/direct"}, {"高级推荐", "/advanced"}, {"短剧", "/short-drama"},
 		} {
 			if runtime.GOOS == "android" && (link.path == "/live" || link.path == "/advanced") {
 				continue
@@ -388,24 +380,24 @@ func (a *app) recommendationCard(item recommendation) {
 	if item.Rate != "" {
 		meta = strings.TrimSpace(meta + "  ★ " + item.Rate)
 	}
-	if a.mobileConfig != nil {
-		a.ratedCard(item.Title, item.Year, item.Poster, item.Rate)
-		return
-	}
-	posterCard(item.Title, meta, item.Poster, func() {
+	open := func() {
+		if item.ID != "" {
+			a.openDetail("douban", item.ID)
+			return
+		}
 		a.query.Set(item.Title)
 		a.router.Push("/search")
 		a.searchNow()
-	})
+	}
+	if a.mobileConfig != nil {
+		phoneBadges{rating: item.Rate, style: a.mobileConfig.Get().RateBadgeStyle}.card(item.Title, item.Year, item.Poster, 2.0/3, -1, open)
+		return
+	}
+	posterCard(item.Title, meta, item.Poster, open)
 }
 
 func (a *app) browseCatalog(category browseCategory, scroll *ui.ScrollState) {
-	if runtime.GOOS == "android" {
-		a.phoneCatalog(category, scroll)
-		return
-	}
-	ui.Text(category.label).Style(titleStyle)
-	a.browseBoard(category, scroll)
+	a.phoneCatalog(category, scroll)
 }
 func (a *app) browseBoard(category browseCategory, scroll *ui.ScrollState) {
 	mode, region := ui.NewSignal(category.heading), ui.NewSignal("全部")

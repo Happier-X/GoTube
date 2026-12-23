@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -27,12 +28,12 @@ type homeSection struct {
 }
 
 var androidHomeSections = []homeSection{
-	{"hotMovies", "热门电影", "/browse/movie"},
-	{"hotDuanju", "热播短剧", "/shorts"},
-	{"bangumiCalendar", "新番放送", "/browse/anime"},
-	{"hotTvShows", "热门剧集", "/browse/tv"},
-	{"hotVarietyShows", "热门综艺", "/browse/show"},
-	{"upcomingContent", "即将上映", ""},
+	{"hotTvShows", "电视剧热播", "/browse/tv"},
+	{"hotMovies", "电影热播", "/browse/movie"},
+	{"hotVarietyShows", "综艺热播", "/browse/show"},
+	{"hotAnime", "动漫热播", "/browse/anime"},
+	{"hotDocumentary", "纪录片热播", "/browse/doc"},
+	{"hotDuanju", "短剧热播", "/short-drama"},
 }
 
 func normalizeHomeModules(saved []homeModule) []homeModule {
@@ -146,43 +147,140 @@ type androidHomeConfig struct {
 	}
 }
 
-func (a *app) androidHomePage() {
-	config := a.mobileConfig
-	sourceSearch := ui.NewSignal(false)
-	a.load(func(ctx context.Context, client *apiClient) func() {
-		out, err := requestJSON[struct{ Sources []catalogOption }](ctx, client, sourceSearchEndpoint+"/sources")
-		return func() {
-			sourceSearch.Set(err == nil && slices.ContainsFunc(out.Sources, func(option catalogOption) bool {
-				return option.Key != "" && option.Name != ""
-			}))
-		}
-	})
-	a.mobileBrowseShell("首页", func() {
-		ui.ScrollView().Style(scrollBodyStyle).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 8), s.Gap(24)).Children(func() {
-				ui.Row().Style(rowStyle, s.Wrap(true), s.Gap(8), s.Justify(s.End)).Children(func() {
+type homeHotEntry struct {
+	kind  string
+	rec   recommendation
+	short searchResult
+}
 
-					homeAction("直链播放", menuIconPaths["直链播放"], func() { a.router.Push("/direct") })
-					ui.Show(func() bool {
-						enabled := config.Get().EnableSourceSearch
-						return sourceSearch.Get() && (enabled == nil || *enabled)
-					}, func() {
-						homeAction("源站寻片", "M3 5h18 M3 12h9 M3 19h9 M16 10l6 5-6 5z", func() { a.router.Push("/source-search") })
-					})
-					a.aiButton(nil, 0)
-				})
-				ui.Show(a.continueWatching, a.phoneContinue)
-				ui.Dynamic(func() {
-					for _, section := range visibleHomeSections(a.homeModules.Get()) {
-						a.androidHomeSection(section, func() string { return config.Get().TMDBImageBaseURL })
-					}
-				})
-			})
+func (a *app) homeHotCard(entry homeHotEntry) {
+	if entry.kind == "duanju" {
+		a.shortCard(entry.short)
+		return
+	}
+	a.recommendationCard(entry.rec)
+}
+
+func (a *app) homeHotSections(ctx context.Context, client *apiClient, sections []homeSection) ([]homeHotEntry, map[string]error) {
+	buckets := make([][]homeHotEntry, len(sections))
+	problems := make([]error, len(sections))
+	var wg sync.WaitGroup
+	for index, section := range sections {
+		index, section := index, section
+		wg.Go(func() {
+			buckets[index], problems[index] = a.homeHotSectionFetch(ctx, client, section)
 		})
+	}
+	wg.Wait()
+	seen := map[string]bool{}
+	var merged []homeHotEntry
+	maxLen := 0
+	for _, bucket := range buckets {
+		if len(bucket) > maxLen {
+			maxLen = len(bucket)
+		}
+	}
+	for index := 0; index < maxLen; index++ {
+		for _, bucket := range buckets {
+			if index >= len(bucket) {
+				continue
+			}
+			entry := bucket[index]
+			key := entry.kind + "|" + entry.rec.Title + "|" + entry.rec.Year + "|" + entry.short.Title + "|" + entry.short.Year
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			merged = append(merged, entry)
+		}
+	}
+	errorsByCategory := map[string]error{}
+	for index, err := range problems {
+		if err != nil {
+			errorsByCategory[sections[index].id] = err
+		}
+	}
+	return merged, errorsByCategory
+}
 
+func (a *app) homeHotSectionFetch(ctx context.Context, client *apiClient, section homeSection) ([]homeHotEntry, error) {
+	if section.id == "hotDuanju" {
+		page, err := client.shortDramaPage(ctx, "feed", "dongpian", "", "", "", "", "")
+		if err != nil {
+			return nil, err
+		}
+		items := page.Items[:min(12, len(page.Items))]
+		out := make([]homeHotEntry, 0, len(items))
+		for _, item := range items {
+			out = append(out, homeHotEntry{kind: "duanju", short: item.result("dongpian")})
+		}
+		return out, nil
+	}
+	kind, category, region := "tv", "tv", "tv"
+	switch section.id {
+	case "hotMovies":
+		kind, category, region = "movie", "热门", "全部"
+	case "hotVarietyShows":
+		category, region = "show", "show"
+	case "hotAnime":
+		category = "tv_animation"
+	case "hotDocumentary":
+		category = "tv_documentary"
+	}
+	items, err := client.doubanRecommendations(ctx, kind, category, region, 0)
+	if err != nil {
+		return nil, err
+	}
+	items = items[:min(12, len(items))]
+	out := make([]homeHotEntry, 0, len(items))
+	for _, item := range items {
+		out = append(out, homeHotEntry{kind: section.id, rec: item})
+	}
+	return out, nil
+}
+
+func (a *app) homeHotWall() {
+	sections := visibleHomeSections(a.homeModules.Peek())
+	hot := ui.NewSignalFunc([]homeHotEntry(nil), nil)
+	status := ui.NewSignal("正在加载热播内容…")
+	ui.Column().Style(s.Width(s.Fill), s.Padding(12, 8), s.Gap(16)).Children(func() {
+		ui.Text("热播推荐").Role(ui.RoleHeading).Level(2).Style(titleStyle, s.FontSize(22))
+		ui.Dynamic(func() {
+			list := hot.Get()
+			if len(list) == 0 {
+				ui.Row().Style(rowStyle, s.Justify(s.Center), s.Padding(24)).Children(func() {
+					ui.Text(status.Get()).Style(mutedStyle)
+				})
+				return
+			}
+			mediaGrid(list, func(entry homeHotEntry) { a.homeHotCard(entry) })
+		})
+	})
+	a.load(func(ctx context.Context, client *apiClient) func() {
+		entries, problems := a.homeHotSections(ctx, client, sections)
+		return func() {
+			if len(entries) > 0 {
+				hot.Set(entries)
+				status.Set("")
+				return
+			}
+			for _, err := range problems {
+				status.Set("热播内容加载失败 · " + humanError(err))
+				return
+			}
+			status.Set("暂无热播内容，请稍后再试")
+		}
 	})
 }
 
+func (a *app) androidHomePage() {
+	a.mobileBrowseShell("首页", func() {
+		scroll := ui.NewScrollState()
+		ui.ScrollView().TrackScroll(scroll).Style(scrollBodyStyle).Children(func() {
+			a.homeHotWall()
+		})
+	})
+}
 func homeAction(label, path string, click func()) {
 	size := ui.Current().Size()
 	ui.ButtonBase().Label(label).Style(s.Height(36), s.Radius(18), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Dynamic(func() s.Attr {

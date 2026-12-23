@@ -283,6 +283,9 @@ func (c *apiClient) detail(ctx context.Context, source, id string, fresh bool) (
 }
 
 func (c *apiClient) detailMetadata(ctx context.Context, source, id string, fresh bool) (searchResult, error) {
+	if source == shortDramaSource {
+		return c.shortDramaDetailResult(ctx, id)
+	}
 	if source == "directplay" {
 		return directPlaybackDetail(id)
 	}

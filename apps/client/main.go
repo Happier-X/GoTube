@@ -23,8 +23,8 @@ var (
 	dangerStyle  = s.TextColor(s.Palette.Danger)
 	rowStyle     = s.Of(s.Width(s.Fill), s.Gap(10), s.Align(s.Center))
 	touchStyle   = s.Of(s.MinHeight(44), s.Radius(12))
-	brandStyle   = s.Of(s.FontSize(30), s.FontWeight(s.Bold), s.TextColor(s.Hex("#27ae60")))
-	primaryStyle = s.Of(touchStyle, s.Radius(8), s.Width(s.Fill), s.Background(s.Hex("#15803d")), s.TextColor(s.Hex("#ffffff")))
+	brandStyle   = s.Of(s.FontSize(24), s.FontWeight(s.Bold), s.TextColor(s.Hex("#ff5a65")))
+	primaryStyle = s.Of(touchStyle, s.Radius(8), s.Width(s.Fill), s.Background(s.Hex("#c91322")), s.TextColor(s.Hex("#ffffff")))
 )
 
 type app struct {
@@ -51,17 +51,16 @@ type app struct {
 	categories      *ui.Signal[[]customCategory]
 	specialCount    *ui.Signal[int]
 
-	confirmedPlain   string
-	siteURL          *ui.Signal[string]
-	username         *ui.Signal[string]
-	password         *ui.Signal[string]
-	signedIn         *ui.Signal[bool]
-	notice           *ui.Signal[string]
-	theme            *ui.Signal[mygo.ThemeSource]
-	continueWatching *ui.Signal[bool]
-	homeModules      *ui.Signal[[]homeModule]
-	historyRevision  *ui.Signal[int]
-	busy             *ui.Signal[bool]
+	confirmedPlain  string
+	siteURL         *ui.Signal[string]
+	username        *ui.Signal[string]
+	password        *ui.Signal[string]
+	signedIn        *ui.Signal[bool]
+	notice          *ui.Signal[string]
+	theme           *ui.Signal[mygo.ThemeSource]
+	homeModules     *ui.Signal[[]homeModule]
+	historyRevision *ui.Signal[int]
+	busy            *ui.Signal[bool]
 
 	resultsClient                *apiClient
 	cancelSearch                 context.CancelFunc
@@ -140,13 +139,9 @@ func newApp() *app {
 	a.exactSearch = ui.NewSignal(saved.ExactSearch)
 	a.aggregateSearch = ui.NewSignal(saved.AggregateSearch)
 	a.historyRevision = ui.NewSignal(0)
-	a.continueWatching = ui.NewSignal(!saved.HideContinueWatching)
 	a.homeModules = ui.NewSignalFunc(normalizeHomeModules(saved.HomeModules), nil)
-	a.theme = ui.NewSignal(mygo.ThemeSource(saved.Theme))
-	if saved.Theme == "" {
-		a.theme.Set(mygo.ThemeSystem)
-	}
-	mygo.Theme.SetSource(a.theme.Get())
+	a.theme = ui.NewSignal(mygo.ThemeDark)
+	mygo.Theme.SetSource(mygo.ThemeDark)
 	a.bindSession(a.api)
 	return a
 }
@@ -169,26 +164,17 @@ func (a *app) bindSession(client *apiClient) {
 
 // view 是窗口的根视图：一个 Router，页面与控件都在 main.go 里。
 func (a *app) view() {
-	ui.Watch(a.theme.Get, func(mode, previous mygo.ThemeSource) {
-		if previous != "" && mode != previous {
-			mygo.Theme.SetSource(mode)
-		}
-	})
-	light := ui.LightTheme().WithAccent(s.Hex("#15803d"))
-	dark := ui.DarkTheme().WithAccent(s.Hex("#4ade80"))
-	light.Background = s.Hex("#f9fafb")
-	light.Text = s.Hex("#111827")
-	light.Surface = s.Hex("#ffffff")
-	dark.Background = s.Hex("#030712")
-	dark.Surface = s.Hex("#111827")
+	dark := ui.DarkTheme().WithAccent(s.Hex("#ff5a65"))
+	dark.Background = s.Hex("#0a0b0e")
+	dark.Surface = s.Hex("#14171f")
 	view := ui.Current()
-	fullscreenTheme := ui.DarkTheme().WithAccent(s.Hex("#4ade80"))
+	fullscreenTheme := ui.DarkTheme().WithAccent(s.Hex("#ff5a65"))
 	fullscreenTheme.Background = s.Hex("#000000")
 	ui.Effect(func() {
 		if a.fullscreen.Get() {
 			view.SetTheme(fullscreenTheme)
 		} else {
-			view.SetThemes(light, dark)
+			view.SetTheme(dark)
 		}
 	})
 	a.fullscreenBackShortcut(runtime.GOOS)
@@ -365,10 +351,20 @@ func (a *app) signedInRoutes() {
 			}
 		case runtime.GOOS == "android" && r.Match("/source-search"):
 			a.subpage("源站寻片", func() { a.siteCatalog("源站寻片", sourceSearchEndpoint, false) })
-		case runtime.GOOS == "android" && r.Match("/short/{source}/{id}"):
-			a.androidPlaybackWhileVisible(r.Path(), func() { a.resumeShort(r.Param("source"), r.Param("id")) })
+		case r.Match("/short-drama"):
+			r.Title("短剧")
+			a.shortDramaPage()
 		case r.Match("/shorts"):
-			a.subpage("短剧", func() { a.siteCatalog("短剧", "/api/duanju", true) })
+			r.Title("短剧")
+			a.shortDramaPage()
+		case runtime.GOOS == "android" && r.Match("/short/{source}/{id}"):
+			a.androidPlaybackWhileVisible(r.Path(), func() {
+				if r.Param("source") == shortDramaSource {
+					a.detailPage(r.Param("id"), shortDramaSource)
+					return
+				}
+				a.resumeShort(r.Param("source"), r.Param("id"))
+			})
 		case r.Match("/direct"):
 			r.Title("直链播放")
 			if runtime.GOOS == "android" {
@@ -551,6 +547,14 @@ func (a *app) resultCard(item searchResult) {
 
 // detailPage 取 /api/detail，展示分集入口。
 func (a *app) detailPage(id, source string) {
+	if source == shortDramaSource {
+		a.shortDramaDetailPage(id)
+		return
+	}
+	if source == "douban" {
+		a.doubanDetailPage(id)
+		return
+	}
 	if source == "" {
 		ui.Text("缺少 source 参数，无法取详情").Style(dangerStyle)
 		return
@@ -1277,7 +1281,6 @@ func (a *app) saveAccountSettings(site, username, query string) error {
 	saved.Username = username
 	saved.LastQuery = query
 	saved.Theme = string(a.theme.Get())
-	saved.HideContinueWatching = !a.continueWatching.Get()
 	saved.ExactSearch = a.exactSearch.Get()
 	saved.AggregateSearch = a.aggregateSearch.Get()
 	return a.store.saveSettings(saved)
@@ -1403,25 +1406,7 @@ func (a *app) preferences() {
 	a.playbackPreferences()
 }
 func (a *app) appearanceOptions() {
-	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
-		for _, option := range []struct {
-			mode  mygo.ThemeSource
-			label string
-		}{
-			{mygo.ThemeSystem, "跟随系统"}, {mygo.ThemeLight, "浅色"}, {mygo.ThemeDark, "深色"},
-		} {
-			ui.Button(option.label).Style(touchStyle).Disabled(func() bool { return a.theme.Get() == option.mode }).OnClick(func() {
-				a.setTheme(option.mode)
-			})
-		}
-	})
-}
-
-func (a *app) setTheme(mode mygo.ThemeSource) {
-	a.theme.Set(mode)
-	saved := a.store.loadSettings()
-	saved.Theme = string(mode)
-	a.notice.Set(humanError(a.store.saveSettings(saved)))
+	ui.Text("深色模式").Style(mutedStyle)
 }
 
 func (a *app) playPageStyle() s.Attr {

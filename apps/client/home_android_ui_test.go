@@ -8,12 +8,12 @@ import (
 func TestAndroidHomeDefaultSections(t *testing.T) {
 	sections := visibleHomeSections(normalizeHomeModules(nil))
 	want := []homeSection{
-		{"hotMovies", "热门电影", "/browse/movie"},
-		{"hotDuanju", "热播短剧", "/shorts"},
-		{"bangumiCalendar", "新番放送", "/browse/anime"},
-		{"hotTvShows", "热门剧集", "/browse/tv"},
-		{"hotVarietyShows", "热门综艺", "/browse/show"},
-		{"upcomingContent", "即将上映", ""},
+		{"hotTvShows", "电视剧热播", "/browse/tv"},
+		{"hotMovies", "电影热播", "/browse/movie"},
+		{"hotVarietyShows", "综艺热播", "/browse/show"},
+		{"hotAnime", "动漫热播", "/browse/anime"},
+		{"hotDocumentary", "纪录片热播", "/browse/doc"},
+		{"hotDuanju", "短剧热播", "/short-drama"},
 	}
 	if !reflect.DeepEqual(sections, want) {
 		t.Fatalf("sections = %#v", sections)
@@ -31,7 +31,7 @@ func TestAndroidHomeImportLayout(t *testing.T) {
 		t.Fatalf("layout = %#v, %v", modules, ok)
 	}
 	sections := visibleHomeSections(modules)
-	if len(sections) != 5 || sections[0].id != "hotDuanju" || sections[1].id != "bangumiCalendar" {
+	if len(sections) != 5 || sections[0].id != "hotDuanju" || sections[1].id != "hotTvShows" {
 		t.Fatalf("visible = %#v", sections)
 	}
 	for _, invalid := range []string{"", "null", "{}", "[broken]"} {

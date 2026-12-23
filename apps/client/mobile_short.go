@@ -11,6 +11,10 @@ import (
 )
 
 func (a *app) openShort(item searchResult) {
+	if item.Source == shortDramaSource {
+		a.openDetail(item.Source, item.ID)
+		return
+	}
 	a.router.Push("/short/" + url.PathEscape(item.Source) + "/" + url.PathEscape(item.ID))
 }
 
@@ -99,12 +103,7 @@ func (a *app) shortControls(d *searchResult, index int, choice androidWatchChoic
 					if desc := plainDescription(d.Desc); desc != "" {
 						ui.Text(desc).Style(mutedStyle)
 					}
-					homeOptional(a, "/api/duanju/recommends", func(items []searchResult) {
-						ui.Text("更多短剧").Style(titleStyle)
-						mediaGrid(items, func(item searchResult) {
-							phoneBadges{year: item.Year, episodes: len(item.Episodes), source: item.SourceName}.card(item.Title, item.Remarks, item.Poster, 2.0/3, -1, func() { more.Set(false); a.openShort(item) })
-						})
-					})
+					a.shortDramaHotShelf()
 				})
 			})
 		})

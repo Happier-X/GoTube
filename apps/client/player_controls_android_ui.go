@@ -38,7 +38,7 @@ type androidPlayback struct {
 
 var (
 	videoInk         = s.Hex("#f8fafc")
-	videoAccent      = s.Hex("#4ade80")
+	videoAccent      = s.Hex("#ff5a65")
 	videoPlay        = playbackIcon("M8 5l12 7-12 7z")
 	videoPause       = playbackIcon("M9 5v14m6-14v14")
 	videoReplay      = playbackIcon("M4 11a8 8 0 1 1 2 6M4 5v6h6")

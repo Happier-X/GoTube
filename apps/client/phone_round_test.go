@@ -164,7 +164,7 @@ func TestPhoneCatalogNarrow(t *testing.T) {
 	cfg := androidHomeConfig{SiteName: "很长的站点名称 GoTube", CanWatchLive: true, CanWatchWebLive: true, AdvancedRecommendationEnabled: true}
 	cfg.WatchRoom.Enabled = true
 	tabs := phoneTabs(cfg, true)
-	if len(tabs) != 10 || tabs[7].label != "高级推荐" || tabs[8].path != "/watch-room" || tabs[9].path != "/custom" || len(phoneTabs(androidHomeConfig{}, false)) != 5 {
+	if len(tabs) != 8 || tabs[6].label != "短剧" || tabs[7].label != "直播" || len(phoneTabs(androidHomeConfig{}, false)) != 8 {
 		t.Fatal(tabs)
 	}
 	for _, w := range []int{320, 390} {
@@ -176,7 +176,7 @@ func TestPhoneCatalogNarrow(t *testing.T) {
 		selected := ui.NewSignal("时刻表")
 		var query func() string
 		tt := ui.NewTester(func() {
-			ui.Current().SetTheme(ui.DarkTheme().WithAccent(s.Hex("#4ade80")))
+			ui.Current().SetTheme(ui.DarkTheme().WithAccent(s.Hex("#ff5a65")))
 			a.mobileBrowseShell("动漫", func() {
 				ui.ScrollView().Style(scrollBodyStyle).Children(func() {
 					ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(8)).Children(func() {
@@ -199,12 +199,15 @@ func TestPhoneCatalogNarrow(t *testing.T) {
 			})
 		}, float32(w), float32(h))
 		tt.Advance(time.Second)
-		for label, expect := range map[string]float32{"切换浅色": 40, "首页": float32(w) / 5} {
+		for label, expect := range map[string]float32{"搜索": 40, "首页": float32(w) / 5} {
 			r, ok := tt.Find(label)
 			t.Logf("%d %s %.1f %.1f %.1f %.1f", w, label, r.X, r.Y, r.W, r.H)
-			if !ok || r.W < expect-1 || r.W > expect+1 || label == "切换浅色" && r.X != float32(w-104) {
+			if !ok || r.W < expect-1 || r.W > expect+1 || label == "搜索" && r.X != float32(w-88) {
 				t.Errorf("bounds %s %+v", label, r)
 			}
+		}
+		if tt.HasText("切换浅色") || tt.HasText("切换深色") {
+			t.Fatal(tt.Texts())
 		}
 		// The label uses the platform font. Check the actual text plus
 		// both 8dp insets and the viewport, independent of glyph metrics.
@@ -263,7 +266,7 @@ func TestReverseEpisodeMapping(t *testing.T) {
 
 func TestPhoneSettingsAndTheme(t *testing.T) {
 	store := &deviceStore{dir: t.TempDir()}
-	a := &app{api: newAPIClient("https://site.example", ""), router: ui.NewRouter("/"), theme: ui.NewSignal(mygo.ThemeSystem), store: store, notice: ui.NewSignal(""), mobileConfig: ui.NewSignal(androidHomeConfig{}), specialCount: ui.NewSignal(0)}
+	a := &app{api: newAPIClient("https://site.example", ""), router: ui.NewRouter("/"), theme: ui.NewSignal(mygo.ThemeDark), store: store, notice: ui.NewSignal(""), mobileConfig: ui.NewSignal(androidHomeConfig{}), specialCount: ui.NewSignal(0)}
 	tt := ui.NewTester(func() {
 		ui.Current().SetTheme(ui.LightTheme())
 		a.mobileBrowseShell("首页", func() {
@@ -272,13 +275,13 @@ func TestPhoneSettingsAndTheme(t *testing.T) {
 	}, 390, 844)
 	defer tt.Close()
 
-	for _, label := range []string{"切换深色", "播放设置", "下集预缓冲 · 关"} {
+	for _, label := range []string{"播放设置", "下集预缓冲 · 关"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(label, err, tt.Texts())
 		}
 		tt.Advance(time.Second)
 	}
-	if saved := store.loadSettings(); saved.Theme != string(mygo.ThemeDark) || !saved.NextEpisodePreCache {
-		t.Fatal(saved)
+	if saved := store.loadSettings(); !saved.NextEpisodePreCache || a.theme.Peek() != mygo.ThemeDark {
+		t.Fatal(saved, a.theme.Peek())
 	}
 }
