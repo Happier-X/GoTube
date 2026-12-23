@@ -7,7 +7,6 @@ import { FormEvent, useEffect, useState } from 'react';
 
 import { BackButton } from './BackButton';
 import { useCinemaNavigation } from './CinemaNavigation';
-import MobileBottomNav from './MobileBottomNav';
 import { ThemeToggle } from './ThemeToggle';
 import { UpdateNotification } from './UpdateNotification';
 import { UserMenu } from './UserMenu';
@@ -147,6 +146,14 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
             </div>
           </header>
         )}
+        {!hideNavigation && (
+          <nav className='cinema-mobile-category-nav scrollbar-hide' aria-label='主导航'>
+            {mainNavItems.map(({ label, href, active }) => (
+              <Link key={label} href={href} aria-current={active ? 'page' : undefined}>{label}</Link>
+            ))}
+            <Link href={liveEntry?.href || '/live'} aria-current={isLivePath ? 'page' : undefined}>直播</Link>
+          </nav>
+        )}
 
         {/* 主要布局容器 */}
         <div className='relative z-10 flex w-full min-h-screen'>
@@ -154,9 +161,9 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
           <div className='relative min-w-0 flex-1'>
             {/* 主内容 */}
             <main
-              className={hideNavigation ? 'flex-1 min-h-0' : 'flex-1 md:min-h-0 mb-14 md:mb-0 md:mt-0 mt-[calc(3rem+var(--safe-top))]'}
+              className={hideNavigation ? 'flex-1 min-h-0' : 'flex-1 md:min-h-0 md:mt-0 mt-[calc(5.5rem+var(--safe-top))]'}
               style={{
-                paddingBottom: hideNavigation ? 0 : 'calc(3.5rem + env(safe-area-inset-bottom))',
+                paddingBottom: hideNavigation ? 0 : 'env(safe-area-inset-bottom)',
               }}
             >
               {!hideNavigation && tabs.length > 0 && (
@@ -171,12 +178,6 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
           </div>
         </div>
 
-        {/* 移动端底部导航 */}
-        {!hideNavigation && (
-          <div className='md:hidden'>
-            <MobileBottomNav entries={entries} onSettings={openSettings} settingsOpen={settingsOpen} />
-          </div>
-        )}
       </div>
     </VersionCheckProvider>
   );

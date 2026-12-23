@@ -218,6 +218,7 @@
   backdrop-filter: none;
 }
 .cinema-home-back { display: flex; flex: none; align-items: center; }
+.cinema-mobile-category-nav { display: none; }
 .cinema-home-main-nav { display: flex; align-items: center; gap: .25rem; }
 .cinema-home-main-nav a { padding: .5rem .55rem; color: var(--cinema-muted); font-size: .875rem; font-weight: 650; white-space: nowrap; }
 .cinema-home-main-nav a:hover { color: var(--cinema-ink); }
@@ -529,6 +530,10 @@
   .cinema-home { --home-gutter: 1rem; }
   .cinema-home-topbar { height: calc(3rem + var(--safe-top)); min-height: 0; padding: var(--safe-top) .75rem 0 .75rem; gap: .4rem; z-index: 998; }
   .cinema-home-main-nav { display: none; }
+  .cinema-mobile-category-nav { position: fixed; inset: calc(3rem + var(--safe-top)) 0 auto; z-index: 997; display: flex; align-items: center; gap: 1.05rem; height: 2.5rem; padding: 0 .8rem; overflow-x: auto; border-bottom: 1px solid var(--cinema-border); background: var(--cinema-canvas); }
+  .cinema-mobile-category-nav a { flex: none; padding: .35rem 0; color: var(--cinema-muted); font-size: .84rem; font-weight: 650; white-space: nowrap; }
+  .cinema-mobile-category-nav a[aria-current='page'] { color: var(--cinema-accent); }
+  .cinema-mobile-category-nav a:focus-visible { outline: 2px solid var(--cinema-accent); outline-offset: 2px; border-radius: .3rem; }
   .cinema-home-actions { flex: 1; gap: .35rem; }
   .cinema-home-search { width: auto; flex: 1; min-width: 0; padding: .32rem .6rem; font-size: .75rem; }
   .cinema-home-account { gap: 0; }
