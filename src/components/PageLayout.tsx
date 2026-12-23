@@ -1,16 +1,15 @@
 'use client';
 
-import { Search } from 'lucide-react';
+import { Search, Settings } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 
 import { BackButton } from './BackButton';
-import { catalogCategories, CinemaNavItems, useCinemaNavigation } from './CinemaNavigation';
+import { useCinemaNavigation } from './CinemaNavigation';
 import MobileBottomNav from './MobileBottomNav';
 import MobileHeader from './MobileHeader';
 import Sidebar from './Sidebar';
-import { useSite } from './SiteProvider';
 import { ThemeToggle } from './ThemeToggle';
 import { UpdateNotification } from './UpdateNotification';
 import { UserMenu } from './UserMenu';
@@ -25,12 +24,19 @@ interface PageLayoutProps {
 
 const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLayout = false }: PageLayoutProps) => {
   const router = useRouter();
-  const { siteName } = useSite();
   const { entries, tabs } = useCinemaNavigation();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const openSettings = () => setSettingsOpen(true);
+  const [searchQuery, setSearchQuery] = useState('');
   const [backgroundImage, setBackgroundImage] = useState('');
   const shouldShowSharedBackground = !hideNavigation && activePath !== '/play';
+  const liveEntry = entries.find((entry) => entry.label === '直播');
+
+  const handleHomeSearch = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const query = searchQuery.trim();
+    router.push(query ? `/search?q=${encodeURIComponent(query)}` : '/search');
+  };
 
   useEffect(() => {
     router.prefetch('/search');
@@ -88,14 +94,48 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
         )}
         {!hideNavigation && homeLayout && (
           <header className='cinema-home-topbar'>
-            <Link className='cinema-home-brand' href='/'>{siteName}</Link>
             <nav className='cinema-home-main-nav' aria-label='主导航'>
-              <CinemaNavItems entries={entries.filter(({ href }) => href !== '/search')} onSettings={openSettings} settingsOpen={settingsOpen} />
+              <Link href='/' aria-current='page'>首页</Link>
+              <Link href='/douban?type=tv'>剧集</Link>
+              <Link href='/douban?type=movie'>电影</Link>
+              <Link href='/douban?type=show'>综艺</Link>
+              <Link href='/douban?type=anime'>动漫</Link>
+              <Link href='/douban?type=tv&category=tv_documentary'>纪录片</Link>
+              {liveEntry && !liveEntry.disabled && <Link href={liveEntry.href || '/live'}>直播</Link>}
             </nav>
-            <Link className='cinema-home-search' href='/search'><Search size={16} aria-hidden='true' />搜索影片</Link>
+            <div className='cinema-home-actions'>
+              <form className='cinema-home-search' role='search' onSubmit={handleHomeSearch}>
+                <Search size={16} aria-hidden='true' />
+                <input
+                  type='text'
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  placeholder='搜索影片'
+                  aria-label='搜索影片'
+                  enterKeyHint='search'
+                  autoComplete='off'
+                />
+              </form>
+              <div className='cinema-home-account'>
+                <ThemeToggle />
+                <UserMenu isSettingsOpen={settingsOpen} setIsSettingsOpen={setSettingsOpen} />
+                <UpdateNotification />
+                <button
+                  type='button'
+                  className='cinema-home-icon-button'
+                  onClick={openSettings}
+                  aria-label='设置'
+                  aria-haspopup='dialog'
+                  aria-expanded={settingsOpen}
+                  title='设置'
+                >
+                  <Settings size={19} aria-hidden='true' />
+                </button>
+              </div>
+            </div>
           </header>
         )}
-        {!hideNavigation && (
+        {!hideNavigation && !homeLayout && (
           <div className='cinema-toolbar cinema-account-toolbar flex items-center gap-1 rounded-full px-1.5 py-1'>
             <ThemeToggle />
             <UserMenu isSettingsOpen={settingsOpen} setIsSettingsOpen={setSettingsOpen} />
@@ -133,12 +173,6 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
                   {tabs.map(({ href, label, active }) => (
                     <Link key={href} href={href} aria-current={active ? 'page' : undefined}>{label}</Link>
                   ))}
-                </nav>
-              )}
-              {!hideNavigation && homeLayout && (
-                <nav className='cinema-home-channels scrollbar-hide' aria-label='首页频道'>
-                  <Link href='/' aria-current='page'>推荐</Link>
-                  {catalogCategories.map(({ href, label }) => <Link key={href} href={href}>{label}</Link>)}
                 </nav>
               )}
               {children}

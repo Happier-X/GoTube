@@ -24,6 +24,7 @@ import VideoCard from '@/components/VideoCard';
 
 function DoubanPageClient() {
   const searchParams = useSearchParams();
+  const categoryParam = searchParams.get('category');
   const [doubanData, setDoubanData] = useState<DoubanItem[]>([]);
   const [featuredItem, setFeaturedItem] = useState<DoubanItem>();
   const [loading, setLoading] = useState(false);
@@ -62,7 +63,7 @@ function DoubanPageClient() {
   });
   const [secondarySelection, setSecondarySelection] = useState<string>(() => {
     if (type === 'movie') return '全部';
-    if (type === 'tv') return 'tv';
+    if (type === 'tv') return categoryParam || 'tv';
     if (type === 'show') return 'show';
     return '全部';
   });
