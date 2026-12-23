@@ -107,7 +107,6 @@ function HomeClient() {
   const [slide, setSlide] = useState(0);
   const [paused, setPaused] = useState(true);
   const [heroHovered, setHeroHovered] = useState(false);
-  const [activeCategory, setActiveCategory] = useState<'all' | HotCategoryId>('all');
 
   useEffect(() => {
     setPaused(window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -429,22 +428,7 @@ function HomeClient() {
     ({ id }) => loading || categoryItems[id].length > 0
   );
 
-  const effectiveCategory: 'all' | HotCategoryId =
-    activeCategory !== 'all' && availableCategories.some(({ id }) => id === activeCategory)
-      ? activeCategory
-      : 'all';
-
   const wallItems: HotWallItem[] = (() => {
-    if (effectiveCategory !== 'all') {
-      return categoryItems[effectiveCategory]
-        .slice(0, 18)
-        .map((data, index) => ({
-          key: effectiveCategory + '-' + (data.id ?? index) + '-' + (data.source || ''),
-          category: effectiveCategory,
-          data,
-        }));
-    }
-
     const seen = new Set<string>();
     const buckets = availableCategories.map(({ id }) =>
       categoryItems[id]
@@ -470,11 +454,6 @@ function HomeClient() {
     }
     return merged;
   })();
-
-  const activeCategoryHref =
-    effectiveCategory === 'all'
-      ? '/catalog'
-      : HOT_CATEGORIES.find(({ id }) => id === effectiveCategory)?.href || '/catalog';
 
   const renderHotCard = (item: HotWallItem) => {
     if (item.category === 'duanju') {
@@ -534,38 +513,11 @@ function HomeClient() {
         <div className='cinema-home-sections'>
           <section className='cinema-hot-section' aria-label='热播聚合'>
             <div className='cinema-hot-head'>
-              <div>
-                <h2>热播推荐</h2>
-                <p className='cinema-hot-subtitle'>
-                  聚合剧集、电影、综艺、动漫、纪录片、短剧热播内容
-                </p>
-              </div>
-              <Link href={activeCategoryHref} className='cinema-hot-more'>
+              <h2>热播推荐</h2>
+              <Link href='/catalog' className='cinema-hot-more'>
                 更多
                 <ChevronRight size={16} aria-hidden='true' />
               </Link>
-            </div>
-
-            <div className='cinema-hot-tabs scrollbar-hide' role='group' aria-label='热播分类'>
-              <button
-                type='button'
-                className='cinema-hot-tab'
-                aria-pressed={effectiveCategory === 'all'}
-                onClick={() => setActiveCategory('all')}
-              >
-                全部
-              </button>
-              {availableCategories.map((category) => (
-                <button
-                  key={category.id}
-                  type='button'
-                  className='cinema-hot-tab'
-                  aria-pressed={effectiveCategory === category.id}
-                  onClick={() => setActiveCategory(category.id)}
-                >
-                  {category.label}
-                </button>
-              ))}
             </div>
 
             {loading ? (

@@ -354,14 +354,8 @@
 .cinema-hot-section { padding-top: .75rem; }
 .cinema-home-sections .cinema-hot-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
 .cinema-home-sections .cinema-hot-head h2 { color: var(--cinema-ink); font-size: clamp(1.35rem, 2.2vw, 1.85rem); font-weight: 800; letter-spacing: -.035em; }
-.cinema-hot-subtitle { margin-top: .3rem; color: var(--cinema-muted); font-size: .8rem; }
 .cinema-hot-more { display: inline-flex; flex: none; align-items: center; gap: .15rem; padding: .35rem .75rem; border: 1px solid var(--cinema-border); border-radius: 999px; color: var(--cinema-muted); font-size: .8rem; font-weight: 600; }
 .cinema-hot-more:hover { color: var(--cinema-accent); border-color: var(--cinema-accent); background: rgb(229 9 20 / 8%); }
-.cinema-hot-tabs { display: flex; gap: .5rem; overflow-x: auto; padding-bottom: 1rem; }
-.cinema-hot-tab { flex: none; padding: .42rem .95rem; border: 1px solid var(--cinema-border); border-radius: 999px; background: var(--cinema-surface); color: var(--cinema-muted); font-size: .85rem; font-weight: 650; line-height: 1.2; white-space: nowrap; transition: background-color 160ms ease-out, border-color 160ms ease-out, color 160ms ease-out; }
-.cinema-hot-tab:hover { color: var(--cinema-ink); border-color: var(--cinema-ink); }
-.cinema-hot-tab[aria-pressed='true'] { color: #fff; border-color: var(--cinema-accent); background: var(--cinema-accent); }
-.cinema-hot-tab:focus-visible { outline: 2px solid var(--cinema-accent); outline-offset: 2px; }
 .cinema-hot-wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 1.5rem .9rem; padding-bottom: 1.5rem; }
 .cinema-home-sections .cinema-hot-card { width: 100%; min-width: 0; }
 .cinema-hot-empty { padding: 3rem 1rem; color: var(--cinema-muted); font-size: .9rem; text-align: center; }
@@ -540,7 +534,6 @@
   .cinema-home-account button { width: 2.25rem; height: 2.25rem; padding: .4rem; }
   .cinema-home-sections .cinema-hot-head { align-items: flex-start; }
   .cinema-home-sections .cinema-hot-head h2 { font-size: 1.3rem; }
-  .cinema-hot-subtitle { font-size: .74rem; }
   .cinema-hot-wall { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem .55rem; }
   .cinema-channel { --channel-gutter: 1rem; padding-top: 1rem; }
   .cinema-channel-title { font-size: 1.55rem; }
