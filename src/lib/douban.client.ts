@@ -89,6 +89,7 @@ interface DoubanDetailApiResponse {
 }
 
 type DoubanProxyType =
+  | 'auto'
   | 'direct'
   | 'cors-proxy-zwei'
   | 'cmliussss-cdn-tencent'
@@ -96,13 +97,68 @@ type DoubanProxyType =
   | 'cors-anywhere'
   | 'custom';
 
+type ManualDoubanProxyType = Exclude<DoubanProxyType, 'auto'>;
+
+interface DoubanProxyEndpoint {
+  proxyType: DoubanProxyType;
+  proxyUrl: string;
+}
+
+interface DoubanSourceCandidate {
+  proxyType: ManualDoubanProxyType;
+  proxyUrl: string;
+}
+
+interface DoubanProbeResult {
+  candidate: DoubanSourceCandidate;
+  latency: number;
+}
+
+interface AutoDoubanResolution {
+  signature: string;
+  createdAt: number;
+  first: Promise<DoubanSourceCandidate>;
+  ordered: Promise<DoubanSourceCandidate[]>;
+}
+
+const DOUBAN_PROXY_TYPES = new Set<DoubanProxyType>([
+  'auto',
+  'direct',
+  'cors-proxy-zwei',
+  'cmliussss-cdn-tencent',
+  'cmliussss-cdn-ali',
+  'cors-anywhere',
+  'custom',
+]);
+const AUTO_DOUBAN_CACHE_KEY = 'doubanAutoSourceCacheV1';
+const AUTO_DOUBAN_CACHE_TTL = 10 * 60 * 1000;
+const AUTO_DOUBAN_PROBE_TIMEOUT = 4000;
+let autoDoubanResolution: AutoDoubanResolution | null = null;
+
+function normalizeDoubanProxyType(
+  value: unknown,
+  fallback: DoubanProxyType
+): DoubanProxyType {
+  return typeof value === 'string' && DOUBAN_PROXY_TYPES.has(value as DoubanProxyType)
+    ? (value as DoubanProxyType)
+    : fallback;
+}
+
+function getBrowserStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
+    }
+  } catch {
+    // Storage can be unavailable in restricted browser contexts.
+  }
+  return null;
+}
+
 function normalizeDoubanProxyConfig(
   proxyType: DoubanProxyType,
   proxyUrl: string
-): {
-  proxyType: DoubanProxyType;
-  proxyUrl: string;
-} {
+): DoubanProxyEndpoint {
   const normalizedProxyUrl = proxyUrl.trim();
 
   if (proxyType === 'custom' && !normalizedProxyUrl) {
@@ -118,26 +174,25 @@ function normalizeDoubanProxyConfig(
   };
 }
 
-/**
- * 带超时的 fetch 请求
- */
 async function fetchWithTimeout(
   url: string,
-  proxyUrl: string
+  proxyUrl: string,
+  timeoutMs = 10000,
+  cache?: RequestCache
 ): Promise<Response> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10000); // 10秒超时
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
-  // 检查是否使用代理
   const finalUrl =
     proxyUrl === 'https://cors-anywhere.com/'
-      ? `${proxyUrl}${url}`
+      ? proxyUrl + url
       : proxyUrl
-        ? `${proxyUrl}${encodeURIComponent(url)}`
+        ? proxyUrl + encodeURIComponent(url)
         : url;
 
   const fetchOptions: RequestInit = {
     signal: controller.signal,
+    ...(cache ? { cache } : {}),
     headers: {
       'User-Agent':
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
@@ -157,36 +212,25 @@ async function fetchWithTimeout(
 }
 
 function getDoubanProxyConfig(): {
-  proxyType:
-  | 'direct'
-  | 'cors-proxy-zwei'
-  | 'cmliussss-cdn-tencent'
-  | 'cmliussss-cdn-ali'
-  | 'cors-anywhere'
-  | 'custom';
+  proxyType: DoubanProxyType;
   proxyUrl: string;
-  backupProxyType:
-  | 'direct'
-  | 'cors-proxy-zwei'
-  | 'cmliussss-cdn-tencent'
-  | 'cmliussss-cdn-ali'
-  | 'cors-anywhere'
-  | 'custom';
+  backupProxyType: DoubanProxyType;
   backupProxyUrl: string;
 } {
-  const doubanProxyType =
-    localStorage.getItem('doubanDataSource') ||
-    (window as any).RUNTIME_CONFIG?.DOUBAN_PROXY_TYPE ||
-    'cmliussss-cdn-tencent';
+  const store = getBrowserStorage();
+  const runtimeConfig =
+    typeof window !== 'undefined' ? (window as any).RUNTIME_CONFIG : undefined;
+  const doubanProxyType = normalizeDoubanProxyType(
+    store?.getItem('doubanDataSource') || runtimeConfig?.DOUBAN_PROXY_TYPE,
+    'auto'
+  );
   const doubanProxy =
-    localStorage.getItem('doubanProxyUrl') ||
-    (window as any).RUNTIME_CONFIG?.DOUBAN_PROXY ||
-    '';
-  const doubanProxyBackupType =
-    (localStorage.getItem('doubanDataSourceBackup') as DoubanProxyType | null) ||
-    'direct';
-  const doubanProxyBackupUrl =
-    localStorage.getItem('doubanProxyUrlBackup') || '';
+    store?.getItem('doubanProxyUrl') || runtimeConfig?.DOUBAN_PROXY || '';
+  const doubanProxyBackupType = normalizeDoubanProxyType(
+    store?.getItem('doubanDataSourceBackup'),
+    'direct'
+  );
+  const doubanProxyBackupUrl = store?.getItem('doubanProxyUrlBackup') || '';
   const primaryConfig = normalizeDoubanProxyConfig(doubanProxyType, doubanProxy);
   const backupConfig = normalizeDoubanProxyConfig(
     doubanProxyBackupType,
@@ -245,6 +289,7 @@ function buildDoubanRequester(
         useTencentCDN: false,
         useAliCDN: false,
       };
+    case 'auto':
     case 'direct':
     default:
       return {
@@ -256,25 +301,331 @@ function buildDoubanRequester(
   }
 }
 
+function doubanCandidateKey(candidate: DoubanSourceCandidate): string {
+  return candidate.proxyType + '|' + candidate.proxyUrl;
+}
+
+function dedupeDoubanCandidates(
+  candidates: DoubanSourceCandidate[]
+): DoubanSourceCandidate[] {
+  const seen = new Set<string>();
+  return candidates.filter((candidate) => {
+    const key = doubanCandidateKey(candidate);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function buildAutoDoubanCandidates(
+  primaryProxyUrl: string,
+  backup?: { proxyType: DoubanProxyType; proxyUrl: string }
+): DoubanSourceCandidate[] {
+  const candidates: DoubanSourceCandidate[] = [
+    { proxyType: 'direct', proxyUrl: '' },
+    { proxyType: 'cmliussss-cdn-tencent', proxyUrl: '' },
+    { proxyType: 'cmliussss-cdn-ali', proxyUrl: '' },
+    { proxyType: 'cors-proxy-zwei', proxyUrl: '' },
+  ];
+  const add = (proxyType: DoubanProxyType, proxyUrl: string) => {
+    if (proxyType === 'auto') return;
+    const normalizedUrl = proxyUrl.trim();
+    if (proxyType === 'custom' && !normalizedUrl) return;
+    candidates.push({ proxyType, proxyUrl: normalizedUrl });
+  };
+  add('custom', primaryProxyUrl);
+  if (backup) add(backup.proxyType, backup.proxyUrl);
+  return dedupeDoubanCandidates(candidates);
+}
+
+function currentTimeMs(): number {
+  return typeof performance !== 'undefined' &&
+    typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+async function probeDoubanCandidate(
+  candidate: DoubanSourceCandidate
+): Promise<DoubanProbeResult | null> {
+  const requester = buildDoubanRequester(candidate.proxyType, candidate.proxyUrl);
+  const startedAt = currentTimeMs();
+  try {
+    let response: Response;
+    if (requester.useDirectApi) {
+      const params = new URLSearchParams({
+        kind: 'movie',
+        category: '热门',
+        type: '全部',
+        limit: '1',
+        start: '0',
+      });
+      response = await fetchWithTimeout(
+        '/api/douban/categories?' + params.toString(),
+        '',
+        AUTO_DOUBAN_PROBE_TIMEOUT,
+        'no-store'
+      );
+    } else {
+      const baseUrl = requester.useTencentCDN
+        ? 'https://m.douban.cmliussss.net'
+        : requester.useAliCDN
+          ? 'https://m.douban.cmliussss.com'
+          : 'https://m.douban.com';
+      const params = new URLSearchParams({
+        start: '0',
+        limit: '1',
+        category: '热门',
+        type: '全部',
+      });
+      const target =
+        baseUrl +
+        '/rexxar/api/v2/subject/recent_hot/movie?' +
+        params.toString();
+      const proxyUrl =
+        requester.useTencentCDN || requester.useAliCDN
+          ? ''
+          : requester.requestProxyUrl;
+      response = await fetchWithTimeout(
+        target,
+        proxyUrl,
+        AUTO_DOUBAN_PROBE_TIMEOUT,
+        'no-store'
+      );
+    }
+    if (!response.ok) return null;
+    await response.json();
+    return {
+      candidate,
+      latency: Math.max(0, currentTimeMs() - startedAt),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function readAutoDoubanCache(
+  signature: string
+): { candidates: DoubanSourceCandidate[]; timestamp: number } | null {
+  const store = getBrowserStorage();
+  if (!store) return null;
+  try {
+    const raw = store.getItem(AUTO_DOUBAN_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      signature?: unknown;
+      timestamp?: unknown;
+      candidates?: unknown;
+    };
+    if (parsed.signature !== signature || typeof parsed.timestamp !== 'number') {
+      return null;
+    }
+    const age = Date.now() - parsed.timestamp;
+    if (age < 0 || age >= AUTO_DOUBAN_CACHE_TTL) return null;
+    if (!Array.isArray(parsed.candidates) || parsed.candidates.length === 0) {
+      return null;
+    }
+    const candidates: DoubanSourceCandidate[] = [];
+    for (const rawCandidate of parsed.candidates) {
+      if (!rawCandidate || typeof rawCandidate !== 'object') return null;
+      const record = rawCandidate as {
+        proxyType?: unknown;
+        proxyUrl?: unknown;
+      };
+      const proxyType = normalizeDoubanProxyType(record.proxyType, 'direct');
+      if (proxyType === 'auto' || typeof record.proxyUrl !== 'string') {
+        return null;
+      }
+      candidates.push({ proxyType, proxyUrl: record.proxyUrl });
+    }
+    return candidates.length > 0
+      ? {
+          candidates: dedupeDoubanCandidates(candidates),
+          timestamp: parsed.timestamp,
+        }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeAutoDoubanCache(
+  signature: string,
+  candidates: DoubanSourceCandidate[],
+  timestamp = Date.now()
+): void {
+  const store = getBrowserStorage();
+  if (!store) return;
+  try {
+    store.setItem(
+      AUTO_DOUBAN_CACHE_KEY,
+      JSON.stringify({ signature, timestamp, candidates })
+    );
+  } catch {
+    // Ignore storage quota or privacy-mode failures.
+  }
+}
+
+function getAutoDoubanResolution(
+  candidates: DoubanSourceCandidate[]
+): AutoDoubanResolution {
+  const signature = candidates.map(doubanCandidateKey).join(';');
+  if (
+    autoDoubanResolution &&
+    autoDoubanResolution.signature === signature &&
+    Date.now() - autoDoubanResolution.createdAt < AUTO_DOUBAN_CACHE_TTL
+  ) {
+    return autoDoubanResolution;
+  }
+  const cached = readAutoDoubanCache(signature);
+  if (cached) {
+    const resolution: AutoDoubanResolution = {
+      signature,
+      createdAt: cached.timestamp,
+      first: Promise.resolve(cached.candidates[0]),
+      ordered: Promise.resolve(cached.candidates),
+    };
+    autoDoubanResolution = resolution;
+    return resolution;
+  }
+
+  let resolveFirst!: (candidate: DoubanSourceCandidate) => void;
+  let hasFirst = false;
+  const first = new Promise<DoubanSourceCandidate>((resolve) => {
+    resolveFirst = resolve;
+  });
+  const probes = candidates.map(async (candidate) => {
+    const result = await probeDoubanCandidate(candidate);
+    if (result && !hasFirst) {
+      hasFirst = true;
+      resolveFirst(candidate);
+    }
+    return result;
+  });
+  const ordered = Promise.all(probes).then((results) => {
+    const successes = results
+      .filter((result): result is DoubanProbeResult => result !== null)
+      .sort((a, b) => a.latency - b.latency);
+    const order = dedupeDoubanCandidates([
+      ...successes.map((result) => result.candidate),
+      ...candidates,
+    ]);
+    if (successes.length > 0) {
+      writeAutoDoubanCache(signature, order);
+    }
+    if (!hasFirst) {
+      hasFirst = true;
+      resolveFirst(order[0]);
+    }
+    return order;
+  });
+  const resolution: AutoDoubanResolution = {
+    signature,
+    createdAt: Date.now(),
+    first,
+    ordered,
+  };
+  autoDoubanResolution = resolution;
+  return resolution;
+}
+
+function promoteAutoDoubanCandidate(
+  resolution: AutoDoubanResolution,
+  ordered: DoubanSourceCandidate[],
+  working: DoubanSourceCandidate
+): void {
+  const next = dedupeDoubanCandidates([working, ...ordered]);
+  writeAutoDoubanCache(resolution.signature, next);
+  autoDoubanResolution = null;
+}
+
+async function requestDoubanAutomatically<T>(
+  primary: DoubanProxyEndpoint,
+  backup: DoubanProxyEndpoint | undefined,
+  runner: (requester: ReturnType<typeof buildDoubanRequester>) => Promise<T>
+): Promise<T> {
+  const candidates = buildAutoDoubanCandidates(primary.proxyUrl, backup);
+  const resolution = getAutoDoubanResolution(candidates);
+  const tried = new Set<string>();
+  const attempt = (candidate: DoubanSourceCandidate) =>
+    runner(buildDoubanRequester(candidate.proxyType, candidate.proxyUrl));
+
+  let first: DoubanSourceCandidate;
+  try {
+    first = await resolution.first;
+  } catch {
+    first = candidates[0];
+  }
+  tried.add(doubanCandidateKey(first));
+  let lastError: unknown;
+  try {
+    return await attempt(first);
+  } catch (error) {
+    lastError = error;
+  }
+
+  const ordered = await resolution.ordered.catch(() => candidates);
+  for (const candidate of ordered) {
+    const key = doubanCandidateKey(candidate);
+    if (tried.has(key)) continue;
+    tried.add(key);
+    try {
+      const result = await attempt(candidate);
+      promoteAutoDoubanCandidate(resolution, ordered, candidate);
+      return result;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('所有豆瓣数据源均不可用');
+}
+
 async function requestDoubanWithFallback<T>(
   primary: { proxyType: DoubanProxyType; proxyUrl: string },
   backup: { proxyType: DoubanProxyType; proxyUrl: string },
   runner: (requester: ReturnType<typeof buildDoubanRequester>) => Promise<T>
 ): Promise<T> {
-  const primaryRequester = buildDoubanRequester(primary.proxyType, primary.proxyUrl);
-  const backupRequester = buildDoubanRequester(backup.proxyType, backup.proxyUrl);
+  if (primary.proxyType === 'auto') {
+    return requestDoubanAutomatically(primary, backup, runner);
+  }
+  const primaryRequester = buildDoubanRequester(
+    primary.proxyType,
+    primary.proxyUrl
+  );
+  if (backup.proxyType === 'auto') {
+    try {
+      return await runner(primaryRequester);
+    } catch (primaryError) {
+      console.warn('[Douban] 主渠道失败，切换自动优选', primaryError);
+      return requestDoubanAutomatically(
+        { proxyType: 'auto', proxyUrl: primary.proxyUrl },
+        undefined,
+        runner
+      );
+    }
+  }
+  const backupRequester = buildDoubanRequester(
+    backup.proxyType,
+    backup.proxyUrl
+  );
 
   try {
     return await runner(primaryRequester);
   } catch (primaryError) {
     const sameStrategy =
-      primary.proxyType === backup.proxyType && primary.proxyUrl === backup.proxyUrl;
+      primary.proxyType === backup.proxyType &&
+      primary.proxyUrl === backup.proxyUrl;
     if (sameStrategy) {
       throw primaryError;
     }
 
     console.warn(
-      `[Douban] 主渠道失败，切换备用渠道: ${primary.proxyType} -> ${backup.proxyType}`,
+      '[Douban] 主渠道失败，切换备用渠道: ' +
+        primary.proxyType +
+        ' -> ' +
+        backup.proxyType,
       primaryError
     );
     return runner(backupRequester);

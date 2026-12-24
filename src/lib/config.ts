@@ -302,7 +302,7 @@ async function getInitConfig(
         Number(process.env.NEXT_PUBLIC_SEARCH_MAX_PAGE) || 5,
       SiteInterfaceCacheTime: cfgFile.cache_time || 7200,
       DoubanProxyType:
-        process.env.NEXT_PUBLIC_DOUBAN_PROXY_TYPE || 'cmliussss-cdn-tencent',
+        process.env.NEXT_PUBLIC_DOUBAN_PROXY_TYPE || 'auto',
       DoubanProxy: process.env.NEXT_PUBLIC_DOUBAN_PROXY || '',
       DoubanImageProxyType:
         process.env.NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE ||
@@ -545,7 +545,7 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
       Announcement: '',
       SearchDownstreamMaxPage: 5,
       SiteInterfaceCacheTime: 7200,
-      DoubanProxyType: 'cmliussss-cdn-tencent',
+      DoubanProxyType: 'auto',
       DoubanProxy: '',
       DoubanImageProxyType: 'cmliussss-cdn-tencent',
       DoubanImageProxy: '',
@@ -566,6 +566,9 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
       TurnstileSecretKey: '',
       DefaultUserTags: [],
     };
+  }
+  if (!adminConfig.SiteConfig.DoubanProxyType) {
+    adminConfig.SiteConfig.DoubanProxyType = 'auto';
   }
   // 确保弹幕配置存在
   if (adminConfig.SiteConfig.DanmakuSourceType === undefined) {

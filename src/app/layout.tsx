@@ -73,7 +73,7 @@ export default async function RootLayout({
     process.env.ANNOUNCEMENT_DISPLAY_MODE === 'every' ? 'every' : 'once';
 
   let doubanProxyType =
-    process.env.NEXT_PUBLIC_DOUBAN_PROXY_TYPE || 'cmliussss-cdn-tencent';
+    process.env.NEXT_PUBLIC_DOUBAN_PROXY_TYPE || 'auto';
   let doubanProxy = process.env.NEXT_PUBLIC_DOUBAN_PROXY || '';
   let doubanImageProxyType =
     process.env.NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE || 'cmliussss-cdn-tencent';

@@ -48,7 +48,6 @@ export const LOCAL_SETTINGS_KEYS: string[] = [
   'danmakuMaxCount',
   'danmaku_heatmap_disabled',
   'homeContinueWatchingEnabled',
-  'homeModules',
   'danmakuTraditionalToSimplified',
   'searchTraditionalToSimplified',
   'exactSearch',

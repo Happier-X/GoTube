@@ -11,17 +11,12 @@ import {
   Copy,
   Download,
   ExternalLink,
-  Eye,
-  EyeOff,
   Gauge,
   Globe,
   History,
-  Home,
   LogOut,
   MessageSquare,
   Monitor,
-  MoveDown,
-  MoveUp,
   Package,
   Puzzle,
   Rss,
@@ -187,9 +182,7 @@ export const UserMenu: React.FC<{
   const [speedTestTimeout, setSpeedTestTimeout] = useState(4000); // 测速超时时间（毫秒）
   const [fluidSearch, setFluidSearch] = useState(true);
   const [tmdbBackdropDisabled, setTmdbBackdropDisabled] = useState(false);
-  const [doubanDataSource, setDoubanDataSource] = useState(
-    'cmliussss-cdn-tencent'
-  );
+  const [doubanDataSource, setDoubanDataSource] = useState('auto');
   const [doubanDataSourceBackup, setDoubanDataSourceBackup] =
     useState('direct');
   const [animeDataSource, setAnimeDataSource] = useState('direct');
@@ -298,7 +291,6 @@ export const UserMenu: React.FC<{
   const [isDownloadSectionOpen, setIsDownloadSectionOpen] = useState(false);
   const [isBufferSectionOpen, setIsBufferSectionOpen] = useState(false);
   const [isDanmakuSectionOpen, setIsDanmakuSectionOpen] = useState(false);
-  const [isHomepageSectionOpen, setIsHomepageSectionOpen] = useState(false);
 
   // 本地设置云同步状态
   const [syncMode, setSyncMode] = useState<'off' | 'manual' | 'auto'>('off');
@@ -308,64 +300,9 @@ export const UserMenu: React.FC<{
   const [isCloudBackupDropdownOpen, setIsCloudBackupDropdownOpen] =
     useState(false);
 
-  // 首页模块配置
-  interface HomeModule {
-    id: string;
-    name: string;
-    enabled: boolean;
-    order: number;
-  }
-
-  const defaultHomeModules: HomeModule[] = [
-    { id: 'hotTvShows', name: '电视剧热播', enabled: true, order: 0 },
-    { id: 'hotMovies', name: '电影热播', enabled: true, order: 1 },
-    { id: 'hotVarietyShows', name: '综艺热播', enabled: true, order: 2 },
-    { id: 'hotAnime', name: '动漫热播', enabled: true, order: 3 },
-    { id: 'hotDocumentary', name: '纪录片热播', enabled: true, order: 4 },
-    { id: 'hotDuanju', name: '短剧热播', enabled: true, order: 5 },
-  ];
-
-  const normalizeHomeModules = (raw: unknown): HomeModule[] => {
-    if (!Array.isArray(raw)) return defaultHomeModules;
-    const hasFullSet = defaultHomeModules.every((def) =>
-      raw.some((item: any) => item && item.id === def.id)
-    );
-    if (!hasFullSet) {
-      const savedById = new Map(
-        raw
-          .filter((item: any) => item && typeof item === 'object' && typeof item.id === 'string')
-          .map((item: any) => [item.id, item])
-      );
-      return defaultHomeModules.map((def) => {
-        const saved = savedById.get(def.id) as { enabled?: boolean } | undefined;
-        return saved ? { ...def, enabled: saved.enabled !== false } : def;
-      });
-    }
-    const known = new Map(defaultHomeModules.map((module) => [module.id, module]));
-    const normalized: HomeModule[] = [];
-    raw.forEach((item: any) => {
-      if (!item || typeof item !== 'object') return;
-      const def = known.get(item.id);
-      if (!def || normalized.some((entry) => entry.id === def.id)) return;
-      normalized.push({
-        ...def,
-        enabled: item.enabled !== false,
-        order: typeof item.order === 'number' ? item.order : def.order,
-      });
-    });
-    defaultHomeModules.forEach((def) => {
-      if (!normalized.some((entry) => entry.id === def.id)) normalized.push(def);
-    });
-    return normalized
-      .sort((a, b) => a.order - b.order)
-      .map((module, index) => ({ ...module, order: index }));
-  };
-
-  const [homeModules, setHomeModules] =
-    useState<HomeModule[]>(defaultHomeModules);
-
   // 豆瓣数据源选项
   const doubanDataSourceOptions = [
+    { value: 'auto', label: '自动优选（自动选择最快数据源）' },
     { value: 'direct', label: '直连（服务器直接请求豆瓣）' },
     { value: 'cors-proxy-zwei', label: 'Cors Proxy By Zwei' },
     {
@@ -375,6 +312,10 @@ export const UserMenu: React.FC<{
     { value: 'cmliussss-cdn-ali', label: '豆瓣 CDN By CMLiussss（阿里云）' },
     { value: 'custom', label: '自定义代理' },
   ];
+
+  const doubanBackupDataSourceOptions = doubanDataSourceOptions.filter(
+    (option) => option.value !== 'auto'
+  );
 
   const animeDataSourceOptions = [
     { value: 'direct', label: '直连（浏览器直连 Bangumi）' },
@@ -678,7 +619,7 @@ export const UserMenu: React.FC<{
       const savedDoubanDataSource = localStorage.getItem('doubanDataSource');
       const defaultDoubanProxyType =
         (window as any).RUNTIME_CONFIG?.DOUBAN_PROXY_TYPE ||
-        'cmliussss-cdn-tencent';
+        'auto';
       if (savedDoubanDataSource !== null) {
         setDoubanDataSource(savedDoubanDataSource);
       } else if (defaultDoubanProxyType) {
@@ -697,7 +638,11 @@ export const UserMenu: React.FC<{
       const savedDoubanDataSourceBackup = localStorage.getItem(
         'doubanDataSourceBackup'
       );
-      setDoubanDataSourceBackup(savedDoubanDataSourceBackup || 'direct');
+      setDoubanDataSourceBackup(
+        savedDoubanDataSourceBackup && savedDoubanDataSourceBackup !== 'auto'
+          ? savedDoubanDataSourceBackup
+          : 'direct'
+      );
 
       const savedDoubanProxyUrlBackup = localStorage.getItem(
         'doubanProxyUrlBackup'
@@ -870,16 +815,6 @@ export const UserMenu: React.FC<{
       );
       if (savedDanmakuHeatmapDisabled !== null) {
         setDanmakuHeatmapDisabled(savedDanmakuHeatmapDisabled === 'true');
-      }
-
-      // 加载首页模块配置
-      const savedHomeModules = localStorage.getItem('homeModules');
-      if (savedHomeModules !== null) {
-        try {
-          setHomeModules(normalizeHomeModules(JSON.parse(savedHomeModules)));
-        } catch (error) {
-          console.error('解析首页模块配置失败:', error);
-        }
       }
 
       // 加载弹幕繁简转换设置
@@ -1941,6 +1876,9 @@ export const UserMenu: React.FC<{
 
   const handleDoubanDataSourceChange = (value: string) => {
     setDoubanDataSource(value);
+    if (value === 'auto') {
+      setIsDoubanBackupDropdownOpen(false);
+    }
     if (typeof window !== 'undefined') {
       localStorage.setItem('doubanDataSource', value);
     }
@@ -2135,53 +2073,6 @@ export const UserMenu: React.FC<{
     }
   };
 
-  // 首页模块配置处理函数
-  const handleHomeModuleToggle = (id: string, enabled: boolean) => {
-    const updatedModules = homeModules.map((module) =>
-      module.id === id ? { ...module, enabled } : module
-    );
-    setHomeModules(updatedModules);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('homeModules', JSON.stringify(updatedModules));
-      // 触发自定义事件通知首页刷新
-      window.dispatchEvent(new CustomEvent('homeModulesUpdated'));
-    }
-  };
-
-  const handleHomeModuleMoveUp = (index: number) => {
-    if (index === 0) return;
-    const updatedModules = [...homeModules];
-    const temp = updatedModules[index];
-    updatedModules[index] = updatedModules[index - 1];
-    updatedModules[index - 1] = temp;
-    // 更新order
-    updatedModules.forEach((module, idx) => {
-      module.order = idx;
-    });
-    setHomeModules(updatedModules);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('homeModules', JSON.stringify(updatedModules));
-      window.dispatchEvent(new CustomEvent('homeModulesUpdated'));
-    }
-  };
-
-  const handleHomeModuleMoveDown = (index: number) => {
-    if (index === homeModules.length - 1) return;
-    const updatedModules = [...homeModules];
-    const temp = updatedModules[index];
-    updatedModules[index] = updatedModules[index + 1];
-    updatedModules[index + 1] = temp;
-    // 更新order
-    updatedModules.forEach((module, idx) => {
-      module.order = idx;
-    });
-    setHomeModules(updatedModules);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('homeModules', JSON.stringify(updatedModules));
-      window.dispatchEvent(new CustomEvent('homeModulesUpdated'));
-    }
-  };
-
   // 获取感谢信息
   const getThanksInfo = (dataSource: string) => {
     switch (dataSource) {
@@ -2204,7 +2095,7 @@ export const UserMenu: React.FC<{
   const handleResetSettings = () => {
     const defaultDoubanProxyType =
       (window as any).RUNTIME_CONFIG?.DOUBAN_PROXY_TYPE ||
-      'cmliussss-cdn-tencent';
+      'auto';
     const defaultDoubanProxy =
       (window as any).RUNTIME_CONFIG?.DOUBAN_PROXY || '';
     const defaultDoubanImageProxyType =
@@ -2250,7 +2141,6 @@ export const UserMenu: React.FC<{
         (window as any).RUNTIME_CONFIG?.DANMAKU_AUTO_LOAD_DEFAULT !== false) ||
       false;
     setDisableAutoLoadDanmaku(!defaultDanmakuAutoLoad);
-    setHomeModules(defaultHomeModules);
     setDanmakuTraditionalToSimplified(false);
     setSearchTraditionalToSimplified(false);
 
@@ -2289,10 +2179,8 @@ export const UserMenu: React.FC<{
       );
       localStorage.setItem('danmakuMaxCount', '5000');
       localStorage.setItem('danmaku_heatmap_disabled', 'false');
-      localStorage.setItem('homeModules', JSON.stringify(defaultHomeModules));
       localStorage.setItem('danmakuTraditionalToSimplified', 'false');
       localStorage.setItem('searchTraditionalToSimplified', 'false');
-      window.dispatchEvent(new CustomEvent('homeModulesUpdated'));
     }
   };
 
@@ -2409,8 +2297,7 @@ export const UserMenu: React.FC<{
         break;
       case 'doubanDataSource':
         setDoubanDataSource(
-          (window as any).RUNTIME_CONFIG?.DOUBAN_PROXY_TYPE ||
-            'cmliussss-cdn-tencent'
+          (window as any).RUNTIME_CONFIG?.DOUBAN_PROXY_TYPE || 'auto'
         );
         break;
       case 'doubanDataSourceBackup':
@@ -2484,9 +2371,6 @@ export const UserMenu: React.FC<{
         break;
       case 'danmaku_heatmap_disabled':
         setDanmakuHeatmapDisabled(false);
-        break;
-      case 'homeModules':
-        setHomeModules(defaultHomeModules);
         break;
       case 'danmakuTraditionalToSimplified':
         setDanmakuTraditionalToSimplified(false);
@@ -2624,14 +2508,6 @@ export const UserMenu: React.FC<{
           break;
         case 'danmaku_heatmap_disabled':
           setDanmakuHeatmapDisabled(value === 'true');
-          break;
-        case 'homeModules':
-          try {
-            const parsed = JSON.parse(value);
-            if (Array.isArray(parsed)) setHomeModules(normalizeHomeModules(parsed));
-          } catch {
-            // 忽略解析失败
-          }
           break;
         case 'danmakuTraditionalToSimplified':
           setDanmakuTraditionalToSimplified(value === 'true');
@@ -3250,7 +3126,9 @@ export const UserMenu: React.FC<{
                         豆瓣数据代理
                       </h4>
                       <p className='text-xs text-gray-500 dark:text-gray-400 mt-1'>
-                        选择获取豆瓣数据的方式
+                        {doubanDataSource === 'auto'
+                          ? '自动测试可用线路并选择响应最快的豆瓣数据源'
+                          : '选择获取豆瓣数据的方式'}
                       </p>
                     </div>
                     <div className='relative' data-dropdown='douban-datasource'>
@@ -3305,6 +3183,12 @@ export const UserMenu: React.FC<{
                       )}
                     </div>
 
+                    {doubanDataSource === 'auto' && (
+                      <p className='text-xs text-gray-500 dark:text-gray-400'>
+                        测速结果会缓存 10 分钟，当前线路失败时自动切换备用线路。
+                      </p>
+                    )}
+
                     {/* 感谢信息 */}
                     {getThanksInfo(doubanDataSource) && (
                       <div className='mt-3'>
@@ -3355,6 +3239,8 @@ export const UserMenu: React.FC<{
                     </div>
                   )}
 
+                  {doubanDataSource !== 'auto' && (
+                    <>
                   <div className='space-y-3'>
                     <div>
                       <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300'>
@@ -3378,7 +3264,7 @@ export const UserMenu: React.FC<{
                         className='w-full px-3 py-2.5 pr-10 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-red-500 transition-all duration-200 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 shadow-sm hover:border-gray-400 dark:hover:border-gray-500 text-left'
                       >
                         {
-                          doubanDataSourceOptions.find(
+                          doubanBackupDataSourceOptions.find(
                             (option) => option.value === doubanDataSourceBackup
                           )?.label
                         }
@@ -3392,7 +3278,7 @@ export const UserMenu: React.FC<{
                       </div>
                       {isDoubanBackupDropdownOpen && (
                         <div className='absolute z-50 w-full mt-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg shadow-lg max-h-60 overflow-auto'>
-                          {doubanDataSourceOptions.map((option) => (
+                          {doubanBackupDataSourceOptions.map((option) => (
                             <button
                               key={option.value}
                               type='button'
@@ -3444,6 +3330,9 @@ export const UserMenu: React.FC<{
                         </p>
                       )}
                     </div>
+                  )}
+
+                    </>
                   )}
 
                   {/* 分割线 */}
@@ -5135,130 +5024,6 @@ export const UserMenu: React.FC<{
               )}
             </div>
 
-            {/* 首页设置 */}
-            <div className='border border-gray-200 dark:border-gray-700 rounded-lg overflow-visible'>
-              <button
-                onClick={() => setIsHomepageSectionOpen(!isHomepageSectionOpen)}
-                className='w-full px-3 py-2.5 md:px-4 md:py-3 bg-gray-50 dark:bg-gray-800 hover:bg-gray-100 dark:hover:bg-gray-750 transition-colors flex items-center justify-between'
-              >
-                <div className='flex items-center gap-2'>
-                  <Home className='w-5 h-5 text-gray-600 dark:text-gray-400' />
-                  <h3 className='text-base font-semibold text-gray-800 dark:text-gray-200'>
-                    首页设置
-                  </h3>
-                </div>
-                {isHomepageSectionOpen ? (
-                  <ChevronUp className='w-5 h-5 text-gray-600 dark:text-gray-400' />
-                ) : (
-                  <ChevronDown className='w-5 h-5 text-gray-600 dark:text-gray-400' />
-                )}
-              </button>
-              {isHomepageSectionOpen && (
-                <div className='p-3 md:p-4 space-y-4 md:space-y-6'>
-                  <div>
-                    <p className='text-xs text-gray-500 dark:text-gray-400 mb-3'>
-                      配置首页模块的显示与顺序
-                    </p>
-                  </div>
-
-                  {/* 模块显示与排序 */}
-                  <div className='space-y-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3'>
-                    <div>
-                      <h4 className='text-sm font-semibold text-gray-800 dark:text-gray-200'>
-                        模块显示与排序
-                      </h4>
-                      <p className='text-xs text-gray-500 dark:text-gray-400 mt-1'>
-                        控制首页组件和内容模块的显示/隐藏与顺序
-                      </p>
-                    </div>
-                    {/* 模块列表 */}
-                    <div className='space-y-2'>
-                      {homeModules.map((module, index) => (
-                        <div
-                          key={module.id}
-                          className='flex items-center gap-2 p-3 bg-gray-50 dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700'
-                        >
-                          {/* 左侧：显示/隐藏开关 */}
-                          <button
-                            onClick={() =>
-                              handleHomeModuleToggle(module.id, !module.enabled)
-                            }
-                            className='flex-shrink-0'
-                            title={module.enabled ? '点击隐藏' : '点击显示'}
-                          >
-                            {module.enabled ? (
-                              <Eye className='w-5 h-5 text-red-600 dark:text-red-400' />
-                            ) : (
-                              <EyeOff className='w-5 h-5 text-gray-400 dark:text-gray-500' />
-                            )}
-                          </button>
-
-                          {/* 中间：模块名称 */}
-                          <div className='flex-1'>
-                            <span
-                              className={`text-sm font-medium ${
-                                module.enabled
-                                  ? 'text-gray-900 dark:text-gray-100'
-                                  : 'text-gray-400 dark:text-gray-500'
-                              }`}
-                            >
-                              {module.name}
-                            </span>
-                          </div>
-
-                          {/* 右侧：上下移动按钮 */}
-                          <div className='flex gap-1'>
-                            <button
-                              onClick={() => handleHomeModuleMoveUp(index)}
-                              disabled={index === 0}
-                              className='p-1.5 rounded hover:bg-gray-200 dark:hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors'
-                              title='上移'
-                            >
-                              <MoveUp className='w-4 h-4 text-gray-600 dark:text-gray-400' />
-                            </button>
-                            <button
-                              onClick={() => handleHomeModuleMoveDown(index)}
-                              disabled={index === homeModules.length - 1}
-                              className='p-1.5 rounded hover:bg-gray-200 dark:hover:bg-gray-700 disabled:opacity-30 disabled:cursor-not-allowed transition-colors'
-                              title='下移'
-                            >
-                              <MoveDown className='w-4 h-4 text-gray-600 dark:text-gray-400' />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* 恢复默认按钮 */}
-                  <button
-                    onClick={() => {
-                      setHomeModules(defaultHomeModules);
-                      if (typeof window !== 'undefined') {
-                        localStorage.setItem(
-                          'homeModules',
-                          JSON.stringify(defaultHomeModules)
-                        );
-                        window.dispatchEvent(
-                          new CustomEvent('homeModulesUpdated')
-                        );
-                      }
-                    }}
-                    className='w-full px-4 py-2 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-300 text-sm font-medium rounded-lg transition-colors'
-                  >
-                    恢复默认配置
-                  </button>
-
-                  {/* 提示信息 */}
-                  <div className='text-xs text-gray-500 dark:text-gray-400 p-3 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg'>
-                    <p>
-                      💡
-                      提示：点击眼睛图标可显示/隐藏模块，使用箭头按钮调整模块顺序
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
           </div>
 
           {/* 底部说明 */}

@@ -7932,7 +7932,7 @@ const SiteConfigComponent = ({
     AnnouncementDisplayMode: 'once',
     SearchDownstreamMaxPage: 1,
     SiteInterfaceCacheTime: 7200,
-    DoubanProxyType: 'cmliussss-cdn-tencent',
+    DoubanProxyType: 'auto',
     DoubanProxy: '',
     DoubanImageProxyType: 'cmliussss-cdn-tencent',
     DoubanImageProxy: '',
@@ -7984,6 +7984,7 @@ const SiteConfigComponent = ({
 
   // 豆瓣数据源选项
   const doubanDataSourceOptions = [
+    { value: 'auto', label: '自动优选（自动选择最快数据源）' },
     { value: 'direct', label: '直连（服务器直接请求豆瓣）' },
     { value: 'cors-proxy-zwei', label: 'Cors Proxy By Zwei' },
     {
@@ -8046,7 +8047,7 @@ const SiteConfigComponent = ({
       setSiteSettings({
         ...config.SiteConfig,
         DoubanProxyType:
-          config.SiteConfig.DoubanProxyType || 'cmliussss-cdn-tencent',
+          config.SiteConfig.DoubanProxyType || 'auto',
         DoubanProxy: config.SiteConfig.DoubanProxy || '',
         DoubanImageProxyType:
           config.SiteConfig.DoubanImageProxyType || 'cmliussss-cdn-tencent',
@@ -8338,7 +8339,9 @@ const SiteConfigComponent = ({
             )}
           </div>
           <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
-            选择获取豆瓣数据的方式
+            {siteSettings.DoubanProxyType === 'auto'
+              ? '自动测试可用线路并选择响应最快的豆瓣数据源'
+              : '选择获取豆瓣数据的方式'}
           </p>
 
           {/* 感谢信息 */}

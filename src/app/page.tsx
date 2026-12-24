@@ -17,78 +17,26 @@ import ShortDramaCard from '@/components/ShortDramaCard';
 import { useSite } from '@/components/SiteProvider';
 import VideoCard from '@/components/VideoCard';
 
-// 首页模块配置接口
-interface HomeModule {
-  id: string;
-  name: string;
-  enabled: boolean;
-  order: number;
-}
-
 type HotCategoryId = 'tv' | 'movie' | 'variety' | 'anime' | 'documentary' | 'duanju';
 
 interface HotCategoryDef {
   id: HotCategoryId;
-  moduleId: string;
   label: string;
   href: string;
 }
 
 const HOT_CATEGORIES: HotCategoryDef[] = [
-  { id: 'tv', moduleId: 'hotTvShows', label: '电视剧', href: '/douban?type=tv' },
-  { id: 'movie', moduleId: 'hotMovies', label: '电影', href: '/douban?type=movie' },
-  { id: 'variety', moduleId: 'hotVarietyShows', label: '综艺', href: '/douban?type=show' },
-  { id: 'anime', moduleId: 'hotAnime', label: '动漫', href: '/douban?type=anime' },
-  { id: 'documentary', moduleId: 'hotDocumentary', label: '纪录片', href: '/douban?type=tv&category=tv_documentary' },
-  { id: 'duanju', moduleId: 'hotDuanju', label: '短剧', href: '/short-drama' },
+  { id: 'tv', label: '电视剧', href: '/douban?type=tv' },
+  { id: 'movie', label: '电影', href: '/douban?type=movie' },
+  { id: 'variety', label: '综艺', href: '/douban?type=show' },
+  { id: 'anime', label: '动漫', href: '/douban?type=anime' },
+  { id: 'documentary', label: '纪录片', href: '/douban?type=tv&category=tv_documentary' },
+  { id: 'duanju', label: '短剧', href: '/short-drama' },
 ];
-
-const DEFAULT_HOME_MODULES: HomeModule[] = HOT_CATEGORIES.map((category, index) => ({
-  id: category.moduleId,
-  name: `${category.label}热播`,
-  enabled: true,
-  order: index,
-}));
 
 type HotWallItem =
   | { key: string; category: Exclude<HotCategoryId, 'duanju'>; data: DoubanItem }
   | { key: string; category: 'duanju'; data: ShortDramaItem };
-
-const normalizeHomeModules = (raw: unknown): HomeModule[] => {
-  if (!Array.isArray(raw)) return DEFAULT_HOME_MODULES;
-  const hasFullSet = DEFAULT_HOME_MODULES.every((def) =>
-    raw.some((item: any) => item && item.id === def.id)
-  );
-  if (!hasFullSet) {
-    const savedById = new Map(
-      raw
-        .filter((item: any) => item && typeof item === 'object' && typeof item.id === 'string')
-        .map((item: any) => [item.id, item])
-    );
-    return DEFAULT_HOME_MODULES.map((def) => {
-      const saved = savedById.get(def.id) as { enabled?: boolean } | undefined;
-      return saved ? { ...def, enabled: saved.enabled !== false } : def;
-    });
-  }
-  const known = new Map(DEFAULT_HOME_MODULES.map((module) => [module.id, module]));
-  const normalized: HomeModule[] = [];
-  raw.forEach((item: any) => {
-    if (!item || typeof item !== 'object') return;
-    const def = known.get(item.id);
-    if (!def || normalized.some((entry) => entry.id === def.id)) return;
-    normalized.push({
-      ...def,
-      enabled: item.enabled !== false,
-      order: typeof item.order === 'number' ? item.order : def.order,
-    });
-  });
-  DEFAULT_HOME_MODULES.forEach((def) => {
-    if (!normalized.some((entry) => entry.id === def.id)) normalized.push(def);
-  });
-  return normalized
-    .sort((a, b) => a.order - b.order)
-    .map((module, index) => ({ ...module, order: index }));
-};
 
 function HomeClient() {
   // 移除了 activeTab 状态，收藏夹功能已移到 UserMenu
@@ -120,9 +68,6 @@ function HomeClient() {
     return () => window.clearInterval(timer);
   }, [features.length, heroHovered, paused, selection]);
 
-  // 首页模块配置状态
-  const [homeModules, setHomeModules] = useState<HomeModule[]>(DEFAULT_HOME_MODULES);
-
   const [showAnnouncement, setShowAnnouncement] = useState(false);
   const [showHttpWarning, setShowHttpWarning] = useState(true);
 
@@ -153,40 +98,6 @@ function HomeClient() {
         // The stage can still use the regular home recommendations.
       });
     return () => controller.abort();
-  }, []);
-
-  const loadHomeLayoutSettings = () => {
-    if (typeof window === 'undefined') return;
-
-    const savedHomeModules = localStorage.getItem('homeModules');
-    if (savedHomeModules) {
-      try {
-        setHomeModules(normalizeHomeModules(JSON.parse(savedHomeModules)));
-      } catch (error) {
-        console.error('解析首页模块配置失败:', error);
-      }
-    }
-
-  };
-
-  // 加载首页模块配置
-  useEffect(() => {
-    loadHomeLayoutSettings();
-  }, []);
-
-  // 监听首页模块配置更新事件
-  useEffect(() => {
-    const handleHomeModulesUpdated = () => {
-      loadHomeLayoutSettings();
-    };
-
-    window.addEventListener('homeModulesUpdated', handleHomeModulesUpdated);
-    return () => {
-      window.removeEventListener(
-        'homeModulesUpdated',
-        handleHomeModulesUpdated
-      );
-    };
   }, []);
 
   // 检查公告弹窗状态
@@ -417,12 +328,7 @@ function HomeClient() {
     duanju: hotDuanju,
   };
 
-  const enabledCategories = homeModules
-    .filter((module) => module.enabled)
-    .map((module) => HOT_CATEGORIES.find((category) => category.moduleId === module.id))
-    .filter((category): category is HotCategoryDef => Boolean(category));
-
-  const availableCategories = enabledCategories.filter(
+  const availableCategories = HOT_CATEGORIES.filter(
     ({ id }) => loading || categoryItems[id].length > 0
   );
 

@@ -24,6 +24,7 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
   const searchParams = useSearchParams();
   const { entries } = useCinemaNavigation();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
   const openSettings = () => setSettingsOpen(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [backgroundImage, setBackgroundImage] = useState('');
@@ -54,6 +55,17 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
     router.prefetch('/search');
     router.prefetch('/play');
   }, [router]);
+
+  useEffect(() => {
+    if (!homeLayout) {
+      setScrolled(false);
+      return;
+    }
+    const sync = () => setScrolled(window.scrollY > 24);
+    sync();
+    window.addEventListener('scroll', sync, { passive: true });
+    return () => window.removeEventListener('scroll', sync);
+  }, [homeLayout]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !shouldShowSharedBackground) {
@@ -101,7 +113,7 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
         )}
 
         {!hideNavigation && (
-          <header className='cinema-home-topbar'>
+          <header className='cinema-home-topbar' data-scrolled={scrolled ? 'true' : 'false'}>
             {isPlayOrLive && (
               <div className='cinema-home-back'>
                 <BackButton />
