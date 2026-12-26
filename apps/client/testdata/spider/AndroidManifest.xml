@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.mygo.gotubespidertest">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+    <application android:label="GoTube Spider test" />
+    <instrumentation android:name="dev.mygo.Probe" android:targetPackage="com.moontvplus.mygo.preview" />
+</manifest>

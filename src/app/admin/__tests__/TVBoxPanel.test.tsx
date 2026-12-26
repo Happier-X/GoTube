@@ -2,6 +2,54 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import TVBoxPanel from '../TVBoxPanel';
 
+it('requires a reviewed plugin pin before a phone-only source can be imported', async () => {
+  const original = global.fetch;
+  const jar = 'https://plugins.example/test.jar';
+  const fetchMock = jest
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        version: 'v',
+        folders: [],
+        rows: [
+          {
+            key: 'spider',
+            name: '本地视频',
+            kind: 'jar',
+            reason: '需绑定独立运行服务',
+            phone: { jar, spider: 'Example', siteKey: 'Example', ext: '' },
+          },
+        ],
+      }),
+    })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true }) });
+  global.fetch = fetchMock;
+  try {
+    const refresh = jest.fn();
+    render(<TVBoxPanel refresh={refresh} />);
+    fireEvent.change(screen.getByLabelText('TVBox 订阅地址'), {
+      target: { value: 'https://site.example/sub' },
+    });
+    fireEvent.click(screen.getByText('预览订阅'));
+    const box = await screen.findByLabelText(/本地视频/);
+    expect(box).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('插件 SHA-256 ' + jar), {
+      target: { value: 'b'.repeat(64) },
+    });
+    fireEvent.click(box);
+    expect(screen.getByText('检测所选')).toBeDisabled();
+    fireEvent.click(screen.getByText('导入所选 (1)'));
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({
+      keys: ['spider'],
+      pins: { [jar]: { sha256: 'b'.repeat(64), hosts: [] } },
+    });
+  } finally {
+    global.fetch = original;
+  }
+});
+
 it('previews, checks and imports only selected sources', async () => {
   const original = global.fetch;
   const refresh = jest.fn().mockResolvedValue(undefined);

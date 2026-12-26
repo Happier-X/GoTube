@@ -27,6 +27,9 @@ func (c *apiClient) resolveScript(ctx context.Context, d *searchResult, index in
 	if !hasPlaybackEpisode(*d, index) {
 		return nil
 	}
+	if len(d.spiderEpisodes) > 0 {
+		return c.resolvePhoneSpider(ctx, d, index)
+	}
 	raw := d.Episodes[index]
 	u, err := url.Parse(raw)
 	if err != nil || u.Path != "/api/source-script/play" {

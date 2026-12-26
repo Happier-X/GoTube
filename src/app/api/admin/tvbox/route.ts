@@ -3,10 +3,16 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
-import { loadBox, markDuplicates, mergeBox } from '@/lib/server/box-config';
+import {
+  approvePhoneRows,
+  loadBox,
+  markDuplicates,
+  mergeBox,
+} from '@/lib/server/box-config';
 import { publicHttp } from '@/lib/server/box-http';
 import { refreshBox, saveBoxConfig } from '@/lib/server/box-subscription';
 import { checkBoxRow } from '@/lib/server/box-vod';
+import { phoneApi } from '@/lib/tvbox';
 
 export const runtime = 'nodejs';
 
@@ -21,7 +27,14 @@ export async function POST(request: NextRequest) {
   if (!request.headers.get('content-type')?.startsWith('application/json'))
     return NextResponse.json({ error: '需要 JSON 请求' }, { status: 415 });
   try {
-    const { action, url: raw, auto, keys, version } = await request.json();
+    const {
+      action,
+      url: raw,
+      auto,
+      keys,
+      version,
+      pins,
+    } = await request.json();
     const url = publicHttp(raw);
     if (!url) throw new Error('请输入有效的公网 HTTP 或 HTTPS 订阅地址');
     if (action === 'preview' || action === 'import' || action === 'check') {
@@ -42,7 +55,12 @@ export async function POST(request: NextRequest) {
         !keys.length ||
         keys.length > 1000 ||
         keys.some(
-          (k) => !preview.rows.some((row) => !row.reason && row.key === k)
+          (k) =>
+            !preview.rows.some(
+              (row) =>
+                row.key === k &&
+                (!row.reason || (action === 'import' && row.phone))
+            )
         )
       )
         throw new Error('请勾选可用源');
@@ -53,7 +71,10 @@ export async function POST(request: NextRequest) {
         );
         return NextResponse.json({ checks: Object.fromEntries(checks) });
       }
-      await saveBoxConfig(mergeBox(cfg, url, preview, keys, auto === true));
+      const approved = approvePhoneRows(preview, keys, pins);
+      await saveBoxConfig(
+        mergeBox(cfg, url, preview, keys, auto === true, false, approved)
+      );
     } else {
       const cfg = await getConfig();
       const subs = cfg.TVBoxSubscriptions || [];
@@ -62,6 +83,13 @@ export async function POST(request: NextRequest) {
       else if (action === 'remove')
         await saveBoxConfig({
           ...cfg,
+          SourceConfig: cfg.SourceConfig.filter(
+            (s) =>
+              !(
+                s.api === phoneApi + s.key &&
+                subs.find((sub) => sub.url === url)?.android?.[s.key]
+              )
+          ),
           TVBoxSubscriptions: subs.filter((s) => s.url !== url),
         });
       else if (action === 'toggle')

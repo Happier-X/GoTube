@@ -59,7 +59,7 @@ export async function GET(request: NextRequest) {
       ? false
       : listEnabledSourceScripts().then((scripts) => scripts.length > 0),
     direct && auth
-      ? getAvailableApiSites(auth.username).catch(() => undefined)
+      ? getAvailableApiSites(auth.username, false, params.get('spider') === '1').catch(() => undefined)
       : undefined,
   ]);
   const plan = sites && mobileSources(sites, publicConfig);

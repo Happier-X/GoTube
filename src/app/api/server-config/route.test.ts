@@ -87,7 +87,7 @@ it('omits the plan when device direct access is disabled', async () => {
 
 it('includes only safe endpoints available to this account', async () => {
   const { Mobile } = await config('?mobile=1&direct=1');
-  expect(getAvailableApiSites).toHaveBeenCalledWith('viewer');
+  expect(getAvailableApiSites).toHaveBeenCalledWith('viewer', false, false);
   expect(Mobile.Plan.server).toBe(true);
   expect(Mobile.Plan.sources.map((s: { key: string }) => s.key)).toEqual([
     'public',

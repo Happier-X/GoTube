@@ -21,6 +21,7 @@ import (
 type cmsSite struct {
 	Key, Name, API string
 	Weight         float64
+	Plugin         *phoneSpider
 }
 
 var cmsEndpoint = regexp.MustCompile(`(?i)^https://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/api(?:\.php)?/provide/vod/?$`)
@@ -78,6 +79,7 @@ type cmsVideo struct {
 	Desc    string   `json:"vod_content" xml:"des"`
 	Douban  cmsValue `json:"vod_douban_id" xml:"douban"`
 	Play    string   `json:"vod_play_url" xml:"-"`
+	From    string   `json:"vod_play_from" xml:"-"`
 	Lines   []string `json:"-" xml:"dl>dd"`
 }
 

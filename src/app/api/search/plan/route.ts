@@ -11,7 +11,11 @@ export async function GET(request: NextRequest) {
   const username = getAuthInfoFromCookie(request)?.username;
   if (!username) return NextResponse.json({ error: '未授权' }, { status: 401 });
   const [sites, config] = await Promise.all([
-    getAvailableApiSites(username),
+    getAvailableApiSites(
+      username,
+      false,
+      request.nextUrl.searchParams.get('spider') === '1'
+    ),
     getConfig(),
   ]);
   const plan = mobileSources(sites, config);

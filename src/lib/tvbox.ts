@@ -7,6 +7,16 @@ export type BoxKind =
   | 'jar'
   | 'live'
   | 'unknown';
+export type PhoneRule = {
+  jar: string;
+  spider: string;
+  siteKey: string;
+  ext: string;
+};
+export type PhoneApproval = { sha256: string; hosts: string[] };
+export type PhoneSpider = PhoneRule & PhoneApproval;
+export const phoneApi = 'https://mobile.tvbox.invalid/';
+
 export type BoxRow = {
   key: string;
   name: string;
@@ -16,6 +26,7 @@ export type BoxRow = {
   epg?: string;
   reason?: string;
   rule?: string;
+  phone?: PhoneRule;
 };
 export type BoxPreview = {
   folders: { name: string; url: string }[];
@@ -27,6 +38,7 @@ export type BoxSubscription = {
   auto: boolean;
   checked: string;
   problem?: string;
+  android?: Record<string, PhoneSpider>;
 };
 export const boxNames: Record<BoxKind, string> = {
   cms: 'CMS',

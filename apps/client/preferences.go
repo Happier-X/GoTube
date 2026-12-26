@@ -68,6 +68,7 @@ func (a *app) playbackOptions(phone bool) {
 			next := !direct.Peek()
 			if save(func(p *settings) { p.DisableDirectCMS = !next }) {
 				direct.Set(next)
+				a.api.resetSpiderPlan()
 			}
 		})
 		ui.Text("手机直连豆瓣和公开片源，服务方可见你的 IP。豆瓣可见筛选条件和影片编号，片源可见搜索词。直连慢或失败时由站点代查。").Style(mutedStyle)
@@ -97,6 +98,42 @@ func (a *app) playbackOptions(phone bool) {
 			}
 		})
 		ui.Text("短剧共用下集预缓冲开关，当前集缓冲充足才会准备下一集。").Style(mutedStyle)
+		trusted := ui.NewSignal(prefs.TrustedSpiderSite == a.api.base && a.api.base != "")
+		confirm := ui.NewSignal(false)
+		setTrusted := func(allow bool) {
+			site := ""
+			if allow {
+				site = a.api.base
+			}
+			if save(func(p *settings) { p.TrustedSpiderSite = site }) {
+				trusted.Set(allow)
+				a.api.resetSpiderPlan()
+			}
+		}
+		ui.Button(func() string {
+			if trusted.Get() && !direct.Get() {
+				return "TVBox 本地爬虫 · 已暂停"
+			}
+			if trusted.Get() {
+				return "TVBox 本地爬虫 · 开"
+			}
+			return "TVBox 本地爬虫 · 关"
+		}).Style(touchStyle).OnClick(func() {
+			if trusted.Peek() {
+				setTrusted(false)
+			} else {
+				confirm.Set(true)
+			}
+		})
+		ui.Text("Android 10 及以上可用。需开启片源直连，仅对当前站点有效。").Style(mutedStyle)
+		ui.Show(func() bool { return trusted.Get() && direct.Get() }, func() {
+			summary := ui.NewSignal("")
+			ui.Button("查看本机插件状态").Style(touchStyle).OnClick(func() {
+				summary.Set(a.api.spiderSummary())
+			})
+			ui.Show(func() bool { return summary.Get() != "" }, func() { ui.Text(summary).Style(mutedStyle) })
+		})
+		ui.AlertDialog(confirm, "信任此站点的 TVBox 插件？", a.api.base+" 的站长可分发第三方代码。插件在隔离进程中运行，可将搜索词和影片编号发送到站长允许的域名。仅对可信站点开启。", ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: "允许", OnClick: func() { setTrusted(true) }})
 		quick := ui.NewSignal(prefs.quickSeconds())
 		ui.Button(func() string { return fmt.Sprintf("快捷快进 · %d 秒", quick.Get()) }).Style(touchStyle).OnClick(func() {
 			values := []int64{90, 120, 15, 30, 60}

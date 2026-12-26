@@ -55,6 +55,28 @@ it('does not fetch for non-owners', async () => {
   expect((await send('preview')).status).toBe(403);
   expect(readBox).not.toHaveBeenCalled();
 });
+it('binds an approved JAR to Android only and revokes it on unsubscribe', async () => {
+  (readBox as jest.Mock).mockResolvedValue({
+    url,
+    text: JSON.stringify({
+      spider: './example.jar',
+      sites: [{ api: 'csp_Example', name: '示例' }],
+    }),
+  });
+  const { rows, version } = await (await send('preview')).json();
+  const keys = [rows[0].key];
+  expect((await send('import', { keys, version })).status).toBe(400);
+  expect((await send('check', { keys, version })).status).toBe(400);
+  const pins = { [rows[0].phone.jar]: { sha256: 'a'.repeat(64), hosts: [] } };
+  expect((await send('import', { keys, version, pins })).status).toBe(200);
+  expect(cfg.TVBoxSubscriptions?.[0].android?.[keys[0]]?.spider).toBe(
+    'Example'
+  );
+  expect(cfg.SourceConfig).toHaveLength(1);
+  expect((await send('remove')).status).toBe(200);
+  expect(cfg.SourceConfig).toHaveLength(0);
+  expect(cfg.TVBoxSubscriptions).toHaveLength(0);
+});
 it('rejects preview changes before writing', async () => {
   const { rows, version } = await (await send('preview')).json();
   (readBox as jest.Mock).mockResolvedValueOnce({

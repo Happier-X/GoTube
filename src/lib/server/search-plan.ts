@@ -1,16 +1,28 @@
 import type { AdminConfig } from '@/lib/admin.types';
 import type { ApiSite } from '@/lib/config';
+import { phoneApi, PhoneSpider } from '@/lib/tvbox';
 import { yellowWords } from '@/lib/yellow';
 
-// Only standard, credential-free CMS paths can leave the server. Enforce the
-// same shape on Android, even when the user connects to a different site.
+// Only share public CMS paths and owner-approved phone plugins. The caller
+// filters site keys by account and device capability before building the plan.
 export function mobileSources(sites: ApiSite[], config: AdminConfig) {
   const ads = new Set(config.ClientAdSourceApis || []);
   const weights = new Map(
     config.SourceConfig.map((s) => [s.key, s.weight ?? 0])
   );
+  const approved = new Map<string, PhoneSpider>();
+  for (const sub of config.TVBoxSubscriptions || []) {
+    for (const [key, pin] of Object.entries(sub.android || {}))
+      if (sub.keys.includes(key)) approved.set(key, pin);
+  }
   const sources = sites
-    .flatMap((site) => {
+    .flatMap<{
+      key: string;
+      name: string;
+      api: string;
+      weight: number;
+      plugin?: PhoneSpider;
+    }>((site) => {
       if (
         !/^[\w-]{1,64}$/.test(site.key) ||
         site.proxyMode ||
@@ -18,6 +30,22 @@ export function mobileSources(sites: ApiSite[], config: AdminConfig) {
         ads.has(site.key)
       )
         return [];
+      if (
+        site.api === phoneApi + site.key &&
+        /^tb_jar_[a-f0-9]{20}$/.test(site.key)
+      ) {
+        const plugin = approved.get(site.key);
+        if (!plugin || config.SpecialSourceApis?.includes(site.key)) return [];
+        return [
+          {
+            key: site.key,
+            name: site.name,
+            api: '',
+            plugin,
+            weight: weights.get(site.key) || 0,
+          },
+        ];
+      }
       if (
         site.key.startsWith('tb_') &&
         !/^tb_(cms|xml)_[a-f0-9]{20}$/.test(site.key)
@@ -44,7 +72,9 @@ export function mobileSources(sites: ApiSite[], config: AdminConfig) {
         },
       ];
     })
-    .sort((a, b) => b.weight - a.weight)
+    .sort(
+      (a, b) => b.weight - a.weight || Number(!!b.plugin) - Number(!!a.plugin)
+    )
     .slice(0, 24);
   return {
     sources,

@@ -25,6 +25,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 import java.util.Calendar
 
+internal class MoonSpiderService : SpiderServiceBase()
+
 class MoonAndroidPlugin : MyGoPlugin {
     private val rooms = MoonRoomHost()
     private var previousOrientation: Int? = null
@@ -344,6 +346,14 @@ class MoonAndroidPlugin : MyGoPlugin {
 
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
         when (method) {
+            "tvBoxSpider" -> {
+                val app = PluginHost.activity?.applicationContext
+                    ?: return reply.failure(PluginFailure("NoActivity", "No activity"))
+                SpiderServiceBase.run(app, args) { result, issue ->
+                    reply.success(JSONObject().put("data", result ?: "").put("issue", issue))
+                }
+                return
+            }
             "releaseUpdateDevice", "releaseUpdateValidate", "releaseUpdateInstall" -> {
                 callMoonUpdate(method, args, reply)
                 return

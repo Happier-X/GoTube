@@ -19,16 +19,19 @@ type cmsPlan struct {
 }
 
 type directCatalog struct {
-	http        *http.Client
-	slots       chan struct{}
-	details     chan struct{}
-	mu          sync.Mutex
-	plan        *cmsPlan
-	expires     time.Time
-	loading     chan struct{}
-	cooldown    map[string]time.Time
-	doubanRetry map[string]time.Time
-	cache       map[string]cmsSnapshot
+	runSpider    spiderRunner
+	spiderSlots  chan struct{}
+	spiderStatus map[string]spiderReport
+	http         *http.Client
+	slots        chan struct{}
+	details      chan struct{}
+	mu           sync.Mutex
+	plan         *cmsPlan
+	expires      time.Time
+	loading      chan struct{}
+	cooldown     map[string]time.Time
+	doubanRetry  map[string]time.Time
+	cache        map[string]cmsSnapshot
 }
 type cmsSnapshot struct {
 	items       []searchResult
@@ -39,11 +42,13 @@ type cmsSnapshot struct {
 
 func newDirectCatalog() *directCatalog {
 	return &directCatalog{
-		http:     newCMSHTTP(),
-		slots:    make(chan struct{}, 5),
-		details:  make(chan struct{}, androidDetailConcurrency),
-		cache:    map[string]cmsSnapshot{},
-		cooldown: map[string]time.Time{},
+		runSpider:   nativeSpider,
+		spiderSlots: make(chan struct{}, 2),
+		http:        newCMSHTTP(),
+		slots:       make(chan struct{}, 5),
+		details:     make(chan struct{}, androidDetailConcurrency),
+		cache:       map[string]cmsSnapshot{},
+		cooldown:    map[string]time.Time{},
 	}
 }
 
@@ -85,7 +90,11 @@ func (c *apiClient) refreshDirectPlan(ctx context.Context) {
 	d := c.direct
 	check, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
-	plan, err := requestJSON[cmsPlan](check, c, "/api/search/plan")
+	path := "/api/search/plan"
+	if c.spiderEnabled() {
+		path += "?spider=1"
+	}
+	plan, err := requestJSON[cmsPlan](check, c, path)
 	enabled := c.directEnabled()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -113,12 +122,23 @@ func (c *apiClient) installPlanLocked(plan cmsPlan) *cmsPlan {
 	}
 	seen := map[string]bool{}
 	for _, s := range plan.Sources {
-		if !cmsKey.MatchString(s.Key) || !cmsEndpoint.MatchString(s.API) || seen[s.Key] || c.scope.special(s.Key) {
+		valid := cmsEndpoint.MatchString(s.API)
+		if s.Plugin != nil {
+			valid = c.spiderEnabled() && s.validSpider()
+		}
+		if !cmsKey.MatchString(s.Key) || !valid || seen[s.Key] || c.scope.special(s.Key) {
 			return nil
 		}
 		seen[s.Key] = true
 	}
 	d.plan = &plan
+	for key, report := range d.spiderStatus {
+		if !slices.ContainsFunc(plan.Sources, func(site cmsSite) bool {
+			return site.Key == key && site.Plugin != nil && site.cacheIdentity() == report.identity
+		}) {
+			delete(d.spiderStatus, key)
+		}
+	}
 	clear(d.cache)
 	clear(d.cooldown)
 	return d.plan
@@ -133,7 +153,7 @@ func cloneCMS(items []searchResult) []searchResult {
 	return out
 }
 func (d *directCatalog) lookup(ctx context.Context, p *cmsPlan, s cmsSite, field, value string, refresh bool) ([]searchResult, error) {
-	key := phoneKey(s.Key, s.API, field, value)
+	key := phoneKey(s.Key, s.cacheIdentity(), field, value)
 	d.mu.Lock()
 	cached := d.cache[key]
 	// Reuse only a recent validated CMS detail response, once. Explicit retries
@@ -145,11 +165,15 @@ func (d *directCatalog) lookup(ctx context.Context, p *cmsPlan, s cmsSite, field
 		return cloneCMS(cached.items), nil
 	}
 	blocked := time.Now().Before(d.cooldown[s.Key])
+	report := d.spiderStatus[s.Key]
 	d.mu.Unlock()
 	if !refresh && time.Now().Before(cached.until) {
 		return cloneCMS(cached.items), nil
 	}
 	if blocked && !refresh {
+		if s.Plugin != nil && report.identity == s.cacheIdentity() && report.issue != nil {
+			return nil, report.issue
+		}
 		return nil, errCMS
 	}
 	// A full queue of background searches must never delay a tapped episode.
@@ -157,19 +181,42 @@ func (d *directCatalog) lookup(ctx context.Context, p *cmsPlan, s cmsSite, field
 	if field == "ids" {
 		slots = d.details
 	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case slots <- struct{}{}:
+	var items []searchResult
+	var err error
+	if s.Plugin != nil {
+		// The native bridge has its own queue. A cold JAR must not occupy
+		// any slots needed for ordinary CMS requests.
+		request, stop := context.WithTimeout(ctx, 20*time.Second)
+		defer stop()
+		items, err = d.spiderList(request, s, p, field, value)
+	} else {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case slots <- struct{}{}:
+		}
+		defer func() { <-slots }()
+		request, stop := context.WithTimeout(ctx, 5*time.Second)
+		defer stop()
+		items, err = d.fetch(request, s, p, field, value)
 	}
-	defer func() { <-slots }()
-	request, stop := context.WithTimeout(ctx, 5*time.Second)
-	defer stop()
-	items, err := d.fetch(request, s, p, field, value)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.plan != p || ctx.Err() != nil {
 		return items, err
+	}
+	if s.Plugin != nil {
+		if err == context.Canceled {
+			return nil, err
+		}
+		if err == context.DeadlineExceeded {
+			err = spiderIssue("timeout")
+		}
+		d.recordSpiderLocked(s, err)
+		if err != nil && retrySpider(err) {
+			delete(d.cooldown, s.Key)
+			return nil, err
+		}
 	}
 	if err != nil {
 		d.cooldown[s.Key] = time.Now().Add(time.Minute)
@@ -197,7 +244,7 @@ func (d *directCatalog) lookup(ctx context.Context, p *cmsPlan, s cmsSite, field
 	snapshot := cmsSnapshot{items: cloneCMS(items), until: time.Now().Add(45 * time.Second)}
 	if field == "ids" && !refresh {
 		snapshot.firstPlay = time.Now().Add(15 * time.Second)
-	} else if field == "wd" {
+	} else if field == "wd" && s.Plugin == nil {
 		snapshot.searchUntil = time.Now().Add(15 * time.Second)
 	}
 	d.cache[key] = snapshot
@@ -218,7 +265,7 @@ func (c *apiClient) takeSearchEpisode(item searchResult, index int) (searchResul
 		return searchResult{}, false
 	}
 	for _, site := range d.plan.Sources {
-		if site.Key != item.Source {
+		if site.Key != item.Source || site.Plugin != nil {
 			continue
 		}
 		if cached := d.cache[phoneKey(site.Key, site.API, "ids", item.ID)]; now.Before(cached.until) {
@@ -258,6 +305,22 @@ const cmsHeadStart = 650 * time.Millisecond
 func (c *apiClient) fastDetail(ctx context.Context, source, id string, fresh bool, index int) (searchResult, error) {
 	if err := ctx.Err(); err != nil {
 		return searchResult{}, err
+	}
+	if spiderKey.MatchString(source) && c.spiderEnabled() {
+		if p := c.directPlan(ctx); p != nil {
+			for _, site := range p.Sources {
+				if site.Key == source && site.Plugin != nil {
+					items, err := c.direct.lookup(ctx, p, site, "ids", id, fresh)
+					if err != nil {
+						return searchResult{}, err
+					}
+					if len(items) == 0 || items[0].ID != id || (index >= 0 && !hasPlaybackEpisode(items[0], index)) {
+						return searchResult{}, errCMS
+					}
+					return items[0], nil
+				}
+			}
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -333,10 +396,10 @@ func (c *apiClient) hybridSearch(ctx context.Context, p *cmsPlan, query string, 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type batch struct {
-		items       []searchResult
-		failed      string
-		local, done bool
-		err         error
+		items               []searchResult
+		failed              string
+		local, done, plugin bool
+		err                 error
 	}
 	events := make(chan batch, len(p.Sources)+2)
 	send := func(v batch) {
@@ -361,11 +424,24 @@ func (c *apiClient) hybridSearch(ctx context.Context, p *cmsPlan, query string, 
 	}
 	localCtx, stop := context.WithTimeout(ctx, 7*time.Second)
 	defer stop()
+	spiderCtx, stopSpider := context.WithTimeout(ctx, 15*time.Second)
+	defer stopSpider()
 	keys := make([]string, 0, len(p.Sources))
+	cmsLeft := 0
 	for _, site := range p.Sources {
 		keys = append(keys, site.Key)
+		request := localCtx
+		if site.Plugin != nil {
+			request = spiderCtx
+		} else {
+			cmsLeft++
+		}
 		go func() {
-			items, err := c.direct.lookup(localCtx, p, site, "wd", query, refresh)
+			items, err := c.direct.lookup(request, p, site, "wd", query, refresh)
+			if site.Plugin != nil {
+				send(batch{local: true, plugin: true, items: items, err: err})
+				return
+			}
 			if err != nil {
 				send(batch{local: true, failed: site.Key})
 				return
@@ -398,10 +474,16 @@ func (c *apiClient) hybridSearch(ctx context.Context, p *cmsPlan, query string, 
 			}
 			if event.local {
 				local--
+				if !event.plugin {
+					cmsLeft--
+				}
+				if event.err != nil && lastErr == nil {
+					lastErr = event.err
+				}
 				if event.failed != "" {
 					failed = append(failed, event.failed)
 				}
-				if local == 0 && len(failed) > 0 {
+				if !event.plugin && cmsLeft == 0 && len(failed) > 0 {
 					pending++
 					go remote("&retryLocal=" + url.QueryEscape(strings.Join(failed, ",")))
 				}

@@ -2,7 +2,8 @@
 import { ReadableStream } from 'node:stream/web';
 import { TextDecoder } from 'node:util';
 import type { AdminConfig } from '@/lib/admin.types';
-import { mergeBox, parseBox } from './box-config';
+import { approvePhoneRows, mergeBox, parseBox } from './box-config';
+import { mobileSources } from './search-plan';
 import { publicHttp, readBox } from './box-http';
 import { boxDetail, boxPlay, boxResults } from './box-vod';
 
@@ -49,6 +50,98 @@ const mock = (text: string) =>
     }),
   });
 const config = { SourceConfig: [], LiveConfig: [] } as unknown as AdminConfig;
+it('only delegates an explicitly pinned Spider to an authorized phone', () => {
+  const preview = parseBox(raw, base);
+  const jar = preview.rows.find((r) => r.kind === 'jar')!;
+  expect(jar.phone).toEqual({
+    jar: 'https://site.example/dir/plugin.jar',
+    spider: 'Test',
+    siteKey: 'F',
+    ext: '',
+  });
+  const keys = [jar.key];
+  expect(() => approvePhoneRows(preview, keys, {})).toThrow();
+  const approve = (hosts: string[]) =>
+    approvePhoneRows(preview, keys, {
+      [jar.phone!.jar]: { sha256: 'b'.repeat(64), hosts, spider: 'Other' },
+    });
+  expect(() => approve(['127.0.0.1'])).toThrow();
+  const pins = approve(['media.example']);
+  const saved = mergeBox(config, base, preview, keys, true, false, pins);
+  const cfg = {
+    ...saved,
+    SiteConfig: { DisableYellowFilter: true },
+  } as AdminConfig;
+  expect(mobileSources([], cfg).sources).toEqual([]);
+  const plan = mobileSources(saved.SourceConfig, cfg);
+  expect(plan.sources[0]).toMatchObject({
+    key: jar.key,
+    api: '',
+    plugin: { spider: 'Test', hosts: ['media.example'] },
+  });
+  expect(JSON.stringify(plan)).not.toContain(base);
+  expect(
+    mobileSources(saved.SourceConfig, { ...cfg, SpecialSourceApis: keys })
+      .sources
+  ).toEqual([]);
+  const changed = parseBox(raw.replace('csp_Test', 'csp_Other'), base);
+  expect(() => mergeBox(cfg, base, changed, keys, true, true)).toThrow();
+  expect(() =>
+    mergeBox(
+      cfg,
+      base,
+      parseBox(raw.replace('plugin.jar', 'other.jar'), base),
+      keys,
+      true,
+      true
+    )
+  ).toThrow();
+  expect(
+    mergeBox(cfg, base, preview, keys, true, true).TVBoxSubscriptions[0].android
+  ).toEqual(pins);
+});
+it('normalizes Android class names and keeps each original subscription key', () => {
+  const sites = [
+    'Example',
+    'csp_Example',
+    'com.github.catvod.spider.Example',
+    'csp_com.github.catvod.spider.Example',
+  ].map((api, i) => ({
+    key: '来源' + i,
+    type: 3,
+    api,
+    ext: { group: i },
+  }));
+  const { rows } = parseBox(
+    JSON.stringify({ spider: './example.jar', sites }),
+    base
+  );
+  expect(rows.map((row) => row.phone)).toEqual(
+    sites.map((site) => ({
+      jar: 'https://site.example/dir/example.jar',
+      spider: 'Example',
+      siteKey: site.key,
+      ext: JSON.stringify(site.ext),
+    }))
+  );
+});
+it('does not offer invalid classes or credential-bearing downloads to phones', () => {
+  for (const spider of [
+    'http://public.example/plugin.jar',
+    'https://jar.example/plugin?token=secret',
+    'https://127.0.0.1/private',
+  ]) {
+    expect(
+      parseBox(
+        JSON.stringify({ spider, sites: [{ api: 'csp_Example' }] }),
+        base
+      ).rows[0].phone
+    ).toBeUndefined();
+  }
+  expect(
+    parseBox(raw.replace('csp_Test', 'csp_../Other'), base).rows[5].phone
+  ).toBeUndefined();
+});
 it('reads nested repositories, comments, base64, M3U and relative URLs', () => {
   expect(
     parseBox(

@@ -6,6 +6,7 @@ import { normalizeApiBaseUrl } from '@/lib/url';
 import { AdminConfig } from './admin.types';
 import { fetchConfigSubscription } from './config-subscription';
 import { setServerTmdbImageBaseUrl } from './tmdb-image-base';
+import { phoneApi } from './tvbox';
 
 const BUILTIN_DANMAKU_API_BASE = 'https://mtvpls-danmu.netlify.app/87654321';
 const DEFAULT_LIVE_REFRESH_INTERVAL_HOURS = 12;
@@ -854,7 +855,8 @@ export async function getCacheTime(): Promise<number> {
 
 export async function getAvailableApiSites(
   user?: string,
-  specialOnly = false
+  specialOnly = false,
+  includePhone = false
 ): Promise<ApiSite[]> {
   const config = await getConfig();
   const specialSourceSet = new Set(config.SpecialSourceApis || []);
@@ -862,7 +864,12 @@ export async function getAvailableApiSites(
   const filterSpecialSources = <T extends { key: string }>(sites: T[]): T[] =>
     sites.filter((site) => specialSourceSet.has(site.key) === specialOnly);
   const allApiSites = filterSpecialSources(
-    config.SourceConfig.filter((s) => !s.disabled)
+    config.SourceConfig.filter(
+      (s) =>
+        !s.disabled &&
+        (!s.api?.startsWith(phoneApi) ||
+          (!!user && includePhone && !specialOnly))
+    )
   );
 
   if (!user) {

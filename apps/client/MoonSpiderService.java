@@ -1,0 +1,369 @@
+package dev.mygo;
+
+import android.app.Service;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.os.Binder;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.ParcelFileDescriptor;
+import android.os.Process;
+
+import com.github.catvod.crawler.Spider;
+import dalvik.system.InMemoryDexClassLoader;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.*;
+import java.net.*;
+import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.security.cert.Certificate;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import javax.net.ssl.HttpsURLConnection;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+
+/**
+ * One Android isolated UID per operation. Only open a verified read-only file
+ * in the child. No site client, account, WebView, cookies or filesystem API is
+ * delegated. A provider can ask for a bounded GET to an exact approved host.
+ */
+abstract class SpiderServiceBase extends Service {
+    // Do not include messages, URLs or rule parameters in logs.
+    private static void report(String stage, Throwable error) {
+        android.util.Log.w("GoTubeSpider", stage + ": " + error.getClass().getSimpleName());
+    }
+    private static final int RUN = IBinder.FIRST_CALL_TRANSACTION, GET = RUN + 1, DONE = RUN + 2;
+    private static final int JAR_LIMIT = 8 << 20, RESPONSE_LIMIT = 192 << 10;
+    private static final AtomicInteger serial = new AtomicInteger();
+    private static final ExecutorService workers = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(4), new ThreadPoolExecutor.AbortPolicy());
+    private static final ExecutorService connections = Executors.newFixedThreadPool(2);
+    private static final class Failure extends IOException {
+        final String stage;
+        Failure(String stage) { this.stage = stage; }
+    }
+
+    private static byte[] read(InputStream in, int cap) throws IOException {
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        for (int n; (n = in.read(buf)) != -1; ) {
+            if (data.size() + n > cap) throw new IOException();
+            data.write(buf, 0, n);
+        }
+        return data.toByteArray();
+    }
+
+    private static boolean external(InetAddress ip) {
+        if (ip.isSiteLocalAddress() || ip.isLoopbackAddress() || ip.isLinkLocalAddress() ||
+                ip.isAnyLocalAddress() || ip.isMulticastAddress()) return false;
+        byte[] b = ip.getAddress();
+        int a = b[0] & 255, c = b[1] & 255;
+        if (b.length == 16) return (a & 224) == 32 && !(a == 32 && c == 2);
+        return a != 0 && a < 224 && !(a == 100 && c >= 64 && c <= 127)
+                && !(a == 198 && (c == 18 || c == 19)) && !(a == 192 && c == 0);
+    }
+
+    // Lazy initialization keeps the HTTP stack out of the isolated process.
+    private static final class Network {
+        static final OkHttpClient client = new OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false).callTimeout(4, TimeUnit.SECONDS)
+            .dns(host -> {
+                List<InetAddress> ips = Arrays.asList(InetAddress.getAllByName(host));
+                for (InetAddress ip : ips) if (!external(ip)) throw new UnknownHostException();
+                return ips;
+            }).build();
+        static byte[] get(String raw, Set<String> allowed, int limit) throws IOException {
+            if (raw == null || raw.length() > 8192) throw new IOException();
+            Request req = new Request.Builder().url(raw).get().build();
+            okhttp3.HttpUrl url = req.url();
+            if (!url.isHttps() || url.port() != 443 || !url.username().isEmpty() ||
+                    !url.password().isEmpty() || !allowed.contains(url.host())) throw new Failure("denied");
+            okhttp3.Call call = client.newCall(req);
+            if (limit == JAR_LIMIT) call.timeout().timeout(18, TimeUnit.SECONDS);
+            try (Response res = call.execute()) {
+                if (res.code() != 200 || res.body() == null) throw new IOException();
+                return read(res.body().byteStream(), limit);
+            }
+        }
+    }
+
+    // A shared JAR is fetched only once. Never cache an unverified response.
+    private static final ConcurrentHashMap<String, CompletableFuture<File>> downloads = new ConcurrentHashMap<>();
+    private static File artifact(Context ctx, JSONObject plugin) throws Exception {
+        String key = plugin.getString("sha256");
+        CompletableFuture<File> task = new CompletableFuture<>();
+        CompletableFuture<File> active = downloads.putIfAbsent(key, task);
+        if (active != null) return active.get();
+        try {
+            File file = loadArtifact(ctx, plugin);
+            task.complete(file);
+            return file;
+        } catch (Exception e) {
+            task.completeExceptionally(e);
+            throw e;
+        } finally {
+            downloads.remove(key, task);
+        }
+    }
+
+    private static File loadArtifact(Context ctx, JSONObject plugin) throws Exception {
+        String pin = plugin.getString("sha256");
+        if (!pin.matches("[a-f0-9]{64}")) throw new IOException();
+        File folder = new File(ctx.getCacheDir(), "tvbox-pins");
+        if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException();
+        File file = new File(folder, pin);
+        if (file.isFile()) {
+            try (InputStream in = new FileInputStream(file)) {
+                if (matches(read(in, JAR_LIMIT), pin)) return file;
+            }
+            if (!file.delete()) throw new IOException();
+        }
+        String url = plugin.getString("jar");
+        URI uri = new URI(url);
+        if (uri.getQuery() != null || uri.getUserInfo() != null || uri.getFragment() != null) throw new IOException();
+        byte[] data = Network.get(url, Collections.singleton(uri.getHost()), JAR_LIMIT);
+        if (!matches(data, pin)) throw new Failure("digest");
+        return store(folder, file, data);
+    }
+    private static synchronized File store(File folder, File file, byte[] data) throws IOException {
+        File[] cached = folder.listFiles();
+        if (cached != null && cached.length >= 8) {
+            Arrays.sort(cached, Comparator.comparingLong(File::lastModified));
+            for (int i = 0; i <= cached.length - 8; i++) cached[i].delete();
+        }
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            if (!file.setReadOnly()) throw new IOException();
+            out.write(data);
+        }
+        return file;
+    }
+
+    private static boolean matches(byte[] data, String pin) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(data);
+        StringBuilder hex = new StringBuilder(64);
+        for (byte b : digest) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
+        return pin.equals(hex.toString());
+    }
+
+    @androidx.annotation.Keep
+    public static void run(Context app, JSONObject args, BiConsumer<String, String> reply) {
+        if (Build.VERSION.SDK_INT < 29) { reply.accept(null, "android"); return; }
+        long queued = android.os.SystemClock.elapsedRealtime();
+        try {
+            workers.execute(() -> {
+                String result = null, stage = "busy";
+                try {
+                    if (android.os.SystemClock.elapsedRealtime() - queued < 4000) {
+                        stage = "download";
+                        File jar = artifact(app, args.getJSONObject("plugin"));
+                        // Keep a verified download for the next search, but never
+                        // start a late provider call after its caller gave up.
+                        stage = "loading";
+                        long now = android.os.SystemClock.elapsedRealtime();
+                        long end = queued + Math.min(22000, Math.max(0, args.optLong("budget", 10000)));
+                        if (now + 300 < end) {
+                            stage = "process";
+                            result = invoke(app, args, jar, Math.min(end, now + 5500));
+                        }
+                    }
+                } catch (Exception failure) {
+                    Throwable cause = failure instanceof ExecutionException ? failure.getCause() : failure;
+                    if (cause instanceof Failure) stage = ((Failure) cause).stage;
+                    else if (cause instanceof TimeoutException) stage = "timeout";
+                    report(stage, failure);
+                }
+                reply.accept(result, result == null ? stage : "");
+            });
+        } catch (RejectedExecutionException busy) { reply.accept(null, "busy"); }
+    }
+
+    private static String invoke(Context ctx, JSONObject args, File file, long end) throws Exception {
+        JSONObject plugin = args.getJSONObject("plugin");
+        Set<String> allowed = new HashSet<>();
+        JSONArray hosts = plugin.getJSONArray("hosts");
+        if (hosts.length() > 12) throw new IOException();
+        for (int i = 0; i < hosts.length(); i++) allowed.add(hosts.getString(i));
+        CompletableFuture<String> result = new CompletableFuture<>();
+        AtomicInteger remaining = new AtomicInteger(5);
+        AtomicBoolean deniedRequest = new AtomicBoolean();
+        IBinder callback = new Binder() {
+            @Override protected boolean onTransact(int code, Parcel in, Parcel out, int flags) {
+                if (result.isDone() || android.os.SystemClock.elapsedRealtime() >= end) return false;
+                if (code == DONE) {
+                    String raw = in.readString();
+                    if (raw != null && !raw.isEmpty() && raw.length() <= RESPONSE_LIMIT) result.complete(raw);
+                    else {
+                        String stage = in.readString();
+                        if (!Arrays.asList("archive","class","init","library","call","reply").contains(stage)) stage = "reply";
+                        result.completeExceptionally(new Failure(deniedRequest.get() ? "denied" : stage));
+                    }
+                    return true;
+                }
+                if (code != GET || out == null || remaining.decrementAndGet() < 0) return false;
+                try { out.writeByteArray(Network.get(in.readString(), allowed, RESPONSE_LIMIT)); }
+                catch (Exception denied) {
+                    if (denied instanceof Failure) deniedRequest.set(true);
+                    out.writeByteArray(null);
+                }
+                return true;
+            }
+        };
+        ServiceConnection conn = new ServiceConnection() {
+            @Override public void onServiceConnected(ComponentName name, IBinder service) {
+                if (result.isDone()) return;
+                Parcel input = Parcel.obtain();
+                try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)) {
+                    input.writeFileDescriptor(fd.getFileDescriptor());
+                    input.writeString(args.toString());
+                    input.writeStrongBinder(callback);
+                    if (!service.transact(RUN, input, null, IBinder.FLAG_ONEWAY)) result.complete(null);
+                } catch (Exception e) { report("bind", e); result.complete(null); }
+                finally { input.recycle(); }
+            }
+            @Override public void onServiceDisconnected(ComponentName name) { result.complete(null); }
+            @Override public void onBindingDied(ComponentName name) { result.complete(null); }
+            @Override public void onNullBinding(ComponentName name) { result.complete(null); }
+        };
+        Intent intent = new Intent(ctx, MoonSpiderService.class);
+        if (!ctx.bindIsolatedService(intent, Context.BIND_AUTO_CREATE,
+                "task" + serial.incrementAndGet(), connections, conn)) return null;
+        try {
+            return result.get(Math.max(1, end - android.os.SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
+        } finally {
+            result.complete(null);
+            ctx.unbindService(conn);
+        }
+    }
+
+    // The following code only runs under the isolated UID.
+    @Override public IBinder onBind(Intent intent) {
+        AtomicBoolean used = new AtomicBoolean();
+        return new Binder() {
+            @Override protected boolean onTransact(int code, Parcel input, Parcel out, int flags) {
+                if (code != RUN || !used.compareAndSet(false, true)) return false;
+                ParcelFileDescriptor fd = input.readFileDescriptor();
+                String args = input.readString();
+                IBinder callback = input.readStrongBinder();
+                String result = null, stage = "reply";
+                try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(fd)) {
+                    result = execute(read(in, JAR_LIMIT), new JSONObject(args), callback);
+                } catch (Throwable failure) {
+                    if (failure instanceof Failure) stage = ((Failure)failure).stage;
+                    else if (failure instanceof LinkageError) stage = "library";
+                    else if (failure instanceof ReflectiveOperationException || failure instanceof ClassCastException) stage = "class";
+                    else stage = "call";
+                    report(stage, failure);
+                }
+                Parcel reply = Parcel.obtain();
+                try {
+                    reply.writeString(result != null && result.length() <= RESPONSE_LIMIT ? result : null);
+                    reply.writeString(stage);
+                    callback.transact(DONE, reply, null, IBinder.FLAG_ONEWAY);
+                } catch (Exception ignored) { }
+                finally { reply.recycle(); }
+                return true;
+            }
+        };
+    }
+
+    private String execute(byte[] jar, JSONObject args, IBinder callback) throws Exception {
+        if (!Process.isIsolated()) throw new SecurityException();
+        JSONObject plugin = args.getJSONObject("plugin");
+        String name = plugin.getString("spider");
+        if (!name.matches("[A-Za-z_][A-Za-z0-9_]{0,95}") ||
+                !matches(jar, plugin.getString("sha256"))) throw new SecurityException();
+        List<ByteBuffer> dex = new ArrayList<>();
+        int left = 24 << 20, count = 0;
+        Set<String> names = new HashSet<>();
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(jar))) {
+            for (ZipEntry entry; (entry = zip.getNextEntry()) != null; ) {
+                if (++count > 512) throw new IOException();
+                byte[] content = read(zip, left);
+                left -= content.length;
+                String path = entry.getName();
+                if (!names.add(path) || path.startsWith("/") || path.contains("../")) throw new IOException();
+                if (!path.matches("classes[0-9]*[.]dex")) continue;
+                if (content.length < 112 || content[0] != 'd' || content[1] != 'e' ||
+                    content[2] != 'x' || content[3] != '\n') throw new IOException();
+                if (path.equals("classes.dex")) dex.add(0, ByteBuffer.wrap(content));
+                else dex.add(ByteBuffer.wrap(content));
+            }
+        } catch (IOException e) { throw new Failure("archive"); }
+        if (!names.contains("classes.dex")) throw new Failure("archive");
+        URL.setURLStreamHandlerFactory(protocol -> "https".equals(protocol) ? new URLStreamHandler() {
+            @Override protected URLConnection openConnection(URL url) {
+                return new BrokerConnection(url, callback);
+            }
+        } : null);
+        ClassLoader loader = new InMemoryDexClassLoader(dex.toArray(new ByteBuffer[0]), getClassLoader());
+        Context context = getApplicationContext();
+        // Some providers read the shared CatVod context in their constructor.
+        try {
+            Class<?> boot = loader.loadClass("com.github.catvod.spider.Init");
+            for (Class<?> type : new Class<?>[]{Context.class, android.app.Application.class}) {
+                try {
+                    java.lang.reflect.Method init = boot.getMethod("init", type);
+                    if (!java.lang.reflect.Modifier.isStatic(init.getModifiers())) continue;
+                    init.invoke(null, context);
+                    break;
+                } catch (NoSuchMethodException ignored) { }
+            }
+        } catch (ClassNotFoundException ignored) {
+            // The plugin need not provide a global initializer.
+        } catch (ReflectiveOperationException failure) { throw new Failure("init"); }
+        Spider spider = loader.loadClass("com.github.catvod.spider." + name)
+                .asSubclass(Spider.class).getDeclaredConstructor().newInstance();
+        try {
+            spider.siteKey = plugin.optString("siteKey");
+            try { spider.init(context, plugin.getString("ext")); }
+            catch (Exception failure) { throw new Failure("init"); }
+            String value = args.getString("value");
+            switch (args.getString("op")) {
+                case "search": return spider.searchContent(value, false, "1");
+                case "detail": return spider.detailContent(Collections.singletonList(value));
+                case "play": return spider.playerContent(args.getString("flag"), value, Collections.emptyList());
+                default: throw new IOException();
+            }
+        } finally { spider.destroy(); }
+    }
+
+    private static final class BrokerConnection extends HttpsURLConnection {
+        private final IBinder callback;
+        private byte[] bytes;
+        BrokerConnection(URL url, IBinder callback) { super(url); this.callback = callback; }
+        @Override public void connect() throws IOException {
+            if (connected) return;
+            if (!"GET".equals(getRequestMethod()) || getDoOutput()) throw new IOException();
+            Parcel in = Parcel.obtain(), out = Parcel.obtain();
+            try {
+                in.writeString(url.toExternalForm());
+                if (!callback.transact(GET, in, out, 0)) throw new IOException();
+                bytes = out.createByteArray();
+                if (bytes == null) throw new IOException();
+                connected = true;
+                responseCode = HTTP_OK;
+            } catch (android.os.RemoteException e) { throw new IOException(e); }
+            finally { in.recycle(); out.recycle(); }
+        }
+        @Override public InputStream getInputStream() throws IOException { connect(); return new ByteArrayInputStream(bytes); }
+        @Override public int getResponseCode() throws IOException { connect(); return responseCode; }
+        @Override public void disconnect() { connected = false; }
+        @Override public boolean usingProxy() { return false; }
+        @Override public String getCipherSuite() { throw new UnsupportedOperationException(); }
+        @Override public Certificate[] getLocalCertificates() { return null; }
+        @Override public Certificate[] getServerCertificates() { throw new UnsupportedOperationException(); }
+    }
+}

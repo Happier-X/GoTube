@@ -53,6 +53,7 @@ type settings struct {
 	Theme                  string         `json:"theme,omitempty"`
 	DisableAutoSource      bool           `json:"disable_auto_source,omitempty"`
 	DisableDirectCMS       bool           `json:"disable_direct_cms,omitempty"`
+	TrustedSpiderSite      string         `json:"trusted_spider_site,omitempty"`
 	DisablePlaybackAdBlock bool           `json:"disable_playback_adblock,omitempty"`
 	NextEpisodePreCache    bool           `json:"next_episode_pre_cache,omitempty"`
 	AutoNext               bool           `json:"auto_next,omitempty"`

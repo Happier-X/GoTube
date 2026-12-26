@@ -2,7 +2,13 @@ import { createHash } from 'crypto';
 import JSON5 from 'json5';
 
 import type { AdminConfig } from '@/lib/admin.types';
-import type { BoxKind, BoxPreview, BoxRow } from '@/lib/tvbox';
+import {
+  BoxKind,
+  BoxPreview,
+  BoxRow,
+  phoneApi,
+  PhoneSpider,
+} from '@/lib/tvbox';
 import { publicHttp, readBox } from './box-http';
 
 type Dict = Record<string, unknown>;
@@ -111,7 +117,7 @@ export function parseBox(
         ? 'drpy'
         : /\.m?js(?:$|\?)/i.test(asset)
         ? 'js'
-        : /^csp_/i.test(api) || type === 3
+        : /^(?:csp_|com\.github\.catvod\.spider\.)/i.test(api) || type === 3
         ? 'jar'
         : type === 0
         ? 'xml'
@@ -128,12 +134,32 @@ export function parseBox(
           ? ext || asset
           : asset;
       const rule = endpoint(script.split(';')[0], base) || script;
+      const jar = publicHttp(rule);
+      const init =
+        typeof site.ext === 'object' && site.ext !== null
+          ? JSON.stringify(site.ext)
+          : ext;
+      const spider = api
+        .replace(/^csp_/, '')
+        .replace(/^com\.github\.catvod\.spider\./, '');
+      const phone =
+        kind === 'jar' &&
+        !runtimeEndpoint(key) &&
+        /^[a-zA-Z_][a-zA-Z0-9_]{0,95}$/.test(spider) &&
+        id.length <= 256 &&
+        jar.startsWith('https://') &&
+        !new URL(jar).port &&
+        !new URL(jar).search &&
+        init.length <= 4096
+          ? { jar, spider, siteKey: id, ext: init }
+          : undefined;
       add(
         kind,
         name,
         'https://tvbox.invalid/' + key,
         {
           rule: [id, api, rule].filter(Boolean).join(' · ').slice(0, 700),
+          phone,
           reason: runtimeEndpoint(key) ? undefined : '需绑定独立运行服务',
         },
         binding
@@ -195,6 +221,37 @@ export async function loadBox(url: string) {
 function canonical(url: string) {
   return url.replace(/\/+$/, '');
 }
+
+// Only a manual, version-checked owner import can authorize executable
+// content. Never take a digest, network policy or class override from a feed.
+export function approvePhoneRows(
+  preview: BoxPreview,
+  keys: string[],
+  pins: unknown
+) {
+  const approved: Record<string, PhoneSpider> = {};
+  for (const row of preview.rows) {
+    if (!row.phone || !keys.includes(row.key)) continue;
+    const pin = object(pins) && pins[row.phone.jar];
+    if (
+      !object(pin) ||
+      typeof pin.sha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(pin.sha256) ||
+      !Array.isArray(pin.hosts) ||
+      pin.hosts.length > 12 ||
+      !pin.hosts.every(
+        (h) =>
+          typeof h === 'string' &&
+          /^[a-z0-9.-]{1,245}\.[a-z]{2,}$/i.test(h) &&
+          publicHttp('https://' + h + '/') === 'https://' + h + '/'
+      )
+    ) {
+      throw new Error('请先核对手机插件的 SHA-256 和允许访问的域名');
+    }
+    approved[row.key] = { ...row.phone, sha256: pin.sha256, hosts: pin.hosts };
+  }
+  return approved;
+}
 export function markDuplicates(preview: BoxPreview, cfg: AdminConfig) {
   const existing = new Map([
     ...cfg.SourceConfig.map((s) => [canonical(s.api), s.key] as const),
@@ -214,10 +271,12 @@ export function mergeBox(
   preview: BoxPreview,
   keys: string[],
   auto: boolean,
-  refresh = false
+  refresh = false,
+  approved: Record<string, PhoneSpider> = {}
 ) {
   const selected = new Set(keys);
   const old = cfg.TVBoxSubscriptions?.find((s) => s.url === url);
+  const android = { ...old?.android };
   const sources = [...cfg.SourceConfig],
     lives = [...(cfg.LiveConfig || [])];
   // Moving an approved source to a new host requires explicit review.
@@ -225,8 +284,21 @@ export function mergeBox(
     !!next && (!previous || new URL(previous).origin !== new URL(next).origin);
   const accepted: string[] = [];
   for (const row of markDuplicates(preview, cfg).rows) {
-    if (row.reason || !selected.has(row.key)) continue;
+    if (!selected.has(row.key)) continue;
     const { key, name } = row;
+    const pin = refresh ? android[key] : approved[key];
+    if (pin) {
+      if (
+        !row.phone ||
+        pin.jar !== row.phone.jar ||
+        pin.spider !== row.phone.spider ||
+        pin.siteKey !== row.phone.siteKey ||
+        pin.ext !== row.phone.ext
+      )
+        continue;
+      android[key] = pin;
+    } else if (row.reason || (refresh && row.phone)) continue;
+    else delete android[key];
     if (row.kind === 'live') {
       const i = lives.findIndex((s) => s.key === key);
       if (
@@ -249,13 +321,13 @@ export function mergeBox(
       else lives[i] = entry;
     } else {
       const i = sources.findIndex((s) => s.key === key);
-      if (refresh && (i < 0 || originChanged(sources[i].api, row.url)))
-        continue;
+      const api = pin ? phoneApi + key : row.url;
+      if (refresh && (i < 0 || originChanged(sources[i].api, api))) continue;
       const entry = {
         ...sources[i],
         key,
         name,
-        api: row.url,
+        api,
         from: 'custom' as const,
       };
       if (i < 0) sources.push(entry);
@@ -266,6 +338,7 @@ export function mergeBox(
   if (!accepted.length) throw new Error('未找到可同步的已选源，已保留原配置');
   const next = {
     url,
+    android: Object.keys(android).length ? android : undefined,
     keys: refresh
       ? keys
       : Array.from(new Set([...(old?.keys || []), ...accepted])),
