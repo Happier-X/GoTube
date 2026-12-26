@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -184,6 +185,32 @@ func (a *app) homeHotSectionFetch(ctx context.Context, client *apiClient, sectio
 	return out, nil
 }
 
+// Show the first results immediately. Coalesce nearby replies so six feeds
+// don't repeatedly unmount the same visible posters and their image watchers.
+func homeWallUpdates(buckets [][]homeHotEntry, hot *ui.Signal[[]homeHotEntry]) func(int, []homeHotEntry) {
+	view := ui.Current()
+	var cancel func()
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	return func(i int, entries []homeHotEntry) {
+		if reflect.DeepEqual(buckets[i], entries) {
+			return
+		}
+		buckets[i] = entries
+		if len(hot.Peek()) == 0 {
+			hot.Set(mergeHomeBuckets(buckets))
+		} else if cancel == nil {
+			cancel = view.After(80*time.Millisecond, func() {
+				cancel = nil
+				hot.Set(mergeHomeBuckets(buckets))
+			})
+		}
+	}
+}
+
 func (a *app) homeHotWall(mobile bool) {
 	sections := androidHomeSections
 	if !mobile && a.homeModules != nil {
@@ -193,6 +220,7 @@ func (a *app) homeHotWall(mobile bool) {
 	pending := len(sections)
 	var problem error
 	hot := ui.NewSignalFunc([]homeHotEntry(nil), nil)
+	update := homeWallUpdates(buckets, hot)
 	status := ui.NewSignal("正在加载热播内容…")
 	ui.Column().Style(s.Width(s.Fill), s.Padding(12, 8), s.Gap(16)).Children(func() {
 		ui.Text("热播推荐").Role(ui.RoleHeading).Level(2).Style(titleStyle, s.FontSize(22))
@@ -233,8 +261,7 @@ func (a *app) homeHotWall(mobile bool) {
 					}
 					client.homeFeeds[section.id] = homeFeedCache{entries, time.Now()}
 					client.savePhoneCache()
-					buckets[i] = entries
-					hot.Set(mergeHomeBuckets(buckets))
+					update(i, entries)
 				}
 				if pending == 0 && len(hot.Peek()) == 0 {
 					if problem != nil {

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"image"
 	"testing"
 	"time"
 
@@ -21,9 +22,105 @@ func TestMobileHeroSources(t *testing.T) {
 	}
 	feed.Source = "TMDB"
 	feed.List[0].Backdrop = "/wide.jpg"
+	feed.List[0].Poster = "/poster.jpg"
 	got = feed.banners("https://image.example/")
-	if got[0].doubanID != "" || got[0].backdrop != "https://image.example/t/p/w1280/wide.jpg" {
+	if got[0].doubanID != "" || got[0].backdrop != "https://image.example/t/p/w1280/wide.jpg" || got[0].poster != "https://image.example/t/p/w342/poster.jpg" {
 		t.Fatal(got)
+	}
+}
+
+func TestBannerPrefetch(t *testing.T) {
+	items := []homeBanner{{backdrop: "first"}, {backdrop: "second"}, {backdrop: "third"}}
+	visible := ui.NewSignal(false)
+	slide := ui.NewSignal(0)
+	loaded := ui.NewSignal[ui.ImageSource](nil)
+	bitmap := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 2, 2)))
+	var requests []string
+	tt := ui.NewTester(func() {
+		ui.Dynamic(func() {
+			ui.Text(items[slide.Get()].backdrop)
+			rotateBanner(items, slide, visible, func(url string) ui.Reader[ui.ImageSource] {
+				requests = append(requests, url)
+				if url == "second" {
+					return loaded
+				}
+				return ui.NewSignal[ui.ImageSource](bitmap)
+			})
+		})
+	}, 390, 844)
+	defer tt.Close()
+	tt.Advance(20 * time.Second)
+	visible.Set(true)
+	tt.Advance(4 * time.Second)
+	if len(requests) != 0 {
+		t.Fatal("prefetched offscreen or too soon", requests)
+	}
+	tt.Advance(5 * time.Second)
+	if len(requests) != 1 || requests[0] != "second" || !tt.HasText("first") {
+		t.Fatal("changed before the image was ready", requests, tt.Texts())
+	}
+	visible.Set(false)
+	tt.Advance(time.Second)
+	loaded.Set(bitmap)
+	tt.Advance(15 * time.Second)
+	if len(requests) != 1 || !tt.HasText("first") {
+		t.Fatal("continued offscreen", requests, tt.Texts())
+	}
+	visible.Set(true)
+	tt.Advance(7 * time.Second)
+	if !tt.HasText("first") {
+		t.Fatal("advanced too early", tt.Texts())
+	}
+	tt.Advance(2 * time.Second)
+	if !tt.HasText("second") {
+		t.Fatal("did not resume", requests, tt.Texts())
+	}
+	loaded.Set(nil)
+	tt.Advance(16 * time.Second)
+	if !tt.HasText("first") {
+		t.Fatal("failed to wrap", requests, tt.Texts())
+	}
+	tt.Advance(14 * time.Second)
+	if !tt.HasText("third") {
+		t.Fatal("did not skip stalled image", requests, tt.Texts())
+	}
+}
+
+func TestHomeWallUpdates(t *testing.T) {
+	buckets := make([][]homeHotEntry, 6)
+	hot := ui.NewSignalFunc([]homeHotEntry(nil), nil)
+	var update func(int, []homeHotEntry)
+	tt := ui.NewTester(func() {
+		update = homeWallUpdates(buckets, hot)
+	}, 390, 844)
+	defer tt.Close()
+	entries := func(i int) []homeHotEntry {
+		return []homeHotEntry{{kind: "tv", rec: recommendation{Title: fmt.Sprint(i)}}}
+	}
+	update(3, entries(3))
+	if list := hot.Peek(); len(list) != 1 || list[0].rec.Title != "3" {
+		t.Fatal("first result delayed")
+	}
+	for _, i := range []int{5, 1, 4, 0, 2} {
+		update(i, entries(i))
+	}
+	if len(hot.Peek()) != 1 {
+		t.Fatal("burst was not grouped")
+	}
+	tt.Advance(100 * time.Millisecond)
+	list := hot.Peek()
+	if len(list) != 6 || list[0].rec.Title != "0" || list[5].rec.Title != "5" {
+		t.Fatal("lost or reordered entries", list)
+	}
+	update(2, entries(2))
+	tt.Advance(100 * time.Millisecond)
+	if &list[0] != &hot.Peek()[0] {
+		t.Fatal("unchanged results rebuilt the grid")
+	}
+	update(2, entries(20))
+	tt.Advance(100 * time.Millisecond)
+	if hot.Peek()[2].rec.Title != "20" {
+		t.Fatal("late change did not refresh")
 	}
 }
 

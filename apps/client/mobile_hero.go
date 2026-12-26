@@ -30,19 +30,19 @@ type trendingResponse struct {
 }
 
 func (feed trendingResponse) banners(base string) []homeBanner {
-	imageURL := func(path string) string {
+	imageURL := func(path, size string) string {
 		if strings.HasPrefix(path, "/") {
-			return strings.TrimRight(firstNonempty(base, "https://image.tmdb.org"), "/") + "/t/p/w1280" + path
+			return strings.TrimRight(firstNonempty(base, "https://image.tmdb.org"), "/") + "/t/p/" + size + path
 		}
 		return path
 	}
 	var out []homeBanner
 	for _, item := range feed.List {
-		cover := imageURL(item.Backdrop)
+		cover := imageURL(item.Backdrop, "w1280")
 		if item.Title == "" || !isAllowedPlaybackURL(cover) || (item.Backdrop == item.Poster && feed.Source != "TX") {
 			continue
 		}
-		b := homeBanner{title: item.Title, backdrop: cover, poster: imageURL(item.Poster), overview: item.Overview, year: strings.Split(item.Date, "-")[0]}
+		b := homeBanner{title: item.Title, backdrop: cover, poster: imageURL(item.Poster, "w342"), overview: item.Overview, year: strings.Split(item.Date, "-")[0]}
 		if feed.Source == "Douban" && string(item.ID) != "null" {
 			b.doubanID = strings.Trim(string(item.ID), "\"")
 		}
@@ -87,14 +87,56 @@ func (a *app) mobileHero() {
 	})
 }
 
+const bannerMaxSide = 1280
+
+// Start only one image after the initial posters have had a head start.
+// Keep the current title and action together until the next bitmap is ready.
+func rotateBanner(items []homeBanner, slide *ui.Signal[int], visible ui.Reader[bool], load func(string) ui.Reader[ui.ImageSource]) {
+	if len(items) < 2 {
+		return
+	}
+	view := ui.Current()
+	ui.Watch(visible.Get, func(on, _ bool) {
+		if !on {
+			return
+		}
+		i := slide.Peek()
+		candidate := ui.NewSignal(-1)
+		due := ui.NewSignal(false)
+		ui.OnCleanup(view.After(5*time.Second, func() { candidate.Set((i + 1) % len(items)) }))
+		ui.OnCleanup(view.After(8*time.Second, func() { due.Set(true) }))
+		ui.Watch(candidate.Get, func(next, _ int) {
+			if next < 0 {
+				return
+			}
+			var image ui.Reader[ui.ImageSource]
+			if url := items[next].backdrop; url != "" {
+				image = load(url)
+			}
+			// Skip a stalled image without blocking the carousel indefinitely.
+			if len(items) > 2 {
+				ui.OnCleanup(view.After(8*time.Second, func() {
+					after := (next + 1) % len(items)
+					if after == i {
+						after = (after + 1) % len(items)
+					}
+					candidate.Set(after)
+				}))
+			}
+			ui.Watch(func() bool { return due.Get() && (image == nil || image.Get() != nil) }, func(ready, _ bool) {
+				if ready {
+					slide.Set(next)
+				}
+			})
+		})
+	})
+}
+
 func (a *app) bannerCarousel(items []homeBanner) {
 	slide := ui.NewSignal(0)
 	view := ui.Current()
 	ui.Dynamic(func() {
 		i := slide.Get()
-		if len(items) > 1 {
-			ui.OnCleanup(view.After(8*time.Second, func() { slide.Set((i + 1) % len(items)) }))
-		}
 		b := items[i]
 		open := func() {
 			if b.doubanID != "" {
@@ -104,9 +146,13 @@ func (a *app) bannerCarousel(items []homeBanner) {
 			a.featured = b
 			a.router.Push("/featured")
 		}
-		ui.Box().Label("首页轮播").Style(s.Width(s.Fill), s.Dynamic(func() s.Attr { return s.Height(min(356, max(228, view.Size().Get().Width*0.66))) }), s.Shrink(0), s.Overflow(s.Clip), s.Background(s.Palette.Surface)).Children(func() {
+		hero := ui.Box().Label("首页轮播").Style(s.Width(s.Fill), s.Dynamic(func() s.Attr { return s.Height(min(356, max(228, view.Size().Get().Width*0.66))) }), s.Shrink(0), s.Overflow(s.Clip), s.Background(s.Palette.Surface))
+		rotateBanner(items, slide, hero.InView(ui.InViewOptions{}), func(url string) ui.Reader[ui.ImageSource] {
+			return netimage.Load(url, netimage.Options{MaxSide: bannerMaxSide})
+		})
+		hero.Children(func() {
 			if b.backdrop != "" {
-				netimage.Image(b.backdrop, netimage.Options{MaxSide: 1280}).Style(s.Width(s.Fill), s.Height(s.Fill))
+				netimage.Image(b.backdrop, netimage.Options{MaxSide: bannerMaxSide, NoFade: true}).Style(s.Width(s.Fill), s.Height(s.Fill))
 			}
 			ui.Column().Style(
 				s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill),

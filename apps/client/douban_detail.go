@@ -13,7 +13,14 @@ import (
 )
 
 func (info doubanInfo) posterURL() string {
-	return firstNonempty(info.CoverURL, info.Pic.Large, info.Pic.Normal)
+	// The list and detail header both display a 360px bitmap. Reuse the
+	// list's normal URL and cache entry when richer metadata arrives.
+	for _, raw := range []string{info.Pic.Normal, info.CoverURL, info.Pic.Large} {
+		if url := strings.TrimSpace(raw); isAllowedPlaybackURL(url) {
+			return url
+		}
+	}
+	return ""
 }
 
 func normalizeDoubanTitle(value string) string {

@@ -13,7 +13,11 @@ import (
 	"time"
 )
 
-const doubanHeadStart = 900 * time.Millisecond
+const (
+	doubanHeadStart = 900 * time.Millisecond
+	doubanUserAgent = "GoTube/1.0 Android"
+	doubanOrigin    = "https://movie.douban.com"
+)
 
 var (
 	doubanSubjectID = regexp.MustCompile(`^[0-9]{1,20}$`)
@@ -28,9 +32,9 @@ func (d *directCatalog) doubanJSON(ctx context.Context, path string, dest any) e
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "GoTube/1.0 Android")
-	req.Header.Set("Origin", "https://movie.douban.com")
-	req.Header.Set("Referer", "https://movie.douban.com/")
+	req.Header.Set("User-Agent", doubanUserAgent)
+	req.Header.Set("Origin", doubanOrigin)
+	req.Header.Set("Referer", doubanOrigin+"/")
 	res, err := d.http.Do(req)
 	if err != nil {
 		return err

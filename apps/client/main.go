@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/netimage"
 )
 
 var (
@@ -74,6 +75,9 @@ type app struct {
 
 func main() {
 	configurePlatform()
+	if runtime.GOOS == "android" {
+		netimage.SetClient(phoneImageClient(http.DefaultTransport))
+	}
 	mygo.App.WhenReady(func() {
 		a := newApp()
 		options := mygo.WindowOptions{
