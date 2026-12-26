@@ -4,200 +4,320 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
-	"os"
-	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 type updateDevice struct {
-	Build     int64
-	Directory string
+	Build              int64
+	Directory, Version string
 }
 
 type releaseUpdateUI struct {
-	busy    *ui.Signal[bool]
-	status  *ui.Signal[string]
-	release *ui.Signal[releaseManifest]
-	file    *ui.Signal[string]
+	busy, auto, downloading, prompt *ui.Signal[bool]
+	status, file, current           *ui.Signal[string]
+	release                         *ui.Signal[releaseManifest]
+	progress                        *ui.Signal[float64]
+	lifetime                        context.Context
+	cancel                          context.CancelFunc
+	automatic                       bool
 }
 
 func newReleaseUpdateUI() releaseUpdateUI {
 	return releaseUpdateUI{
-		busy:    ui.NewSignal(false),
-		status:  ui.NewSignal(""),
-		release: ui.NewSignal(releaseManifest{}),
-		file:    ui.NewSignal(""),
+		busy:        ui.NewSignal(false),
+		auto:        ui.NewSignal(true),
+		downloading: ui.NewSignal(false),
+		prompt:      ui.NewSignal(false),
+		status:      ui.NewSignal(""),
+		current:     ui.NewSignal(""),
+		file:        ui.NewSignal(""),
+		release:     ui.NewSignal(releaseManifest{}),
+		progress:    ui.NewSignal(0.0),
+		lifetime:    context.Background(),
+	}
+}
+
+func releaseNotes(body string) string {
+	lines := []string{}
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(strings.TrimLeft(line, "#* -"))
+		if line == "" || releaseCode.MatchString(line) || strings.Contains(line, "sha256:") {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	notes := []rune(strings.Join(lines, "\n"))
+	if len(notes) > 400 {
+		return string(notes[:400]) + "…"
+	}
+	return string(notes)
+}
+
+func (a *app) startReleaseUpdates() {
+	st := &a.update
+	ctx, stop := context.WithCancel(context.Background())
+	st.lifetime = ctx
+	ui.OnCleanup(stop)
+	st.auto.Set(!a.store.loadSettings().DisableAutoUpdate)
+	ui.OnCleanup(ui.Current().After(2*time.Second, func() {
+		if ctx.Err() == nil && !st.busy.Peek() && st.current.Peek() == "" {
+			a.checkAppRelease(true)
+		}
+	}))
+	ui.Dialog(st.prompt, func(panel ui.Element) {
+		panel.Label("应用更新").Style(s.Width(s.Fill), s.MaxWidth(440), s.Padding(20), s.Gap(12), s.Radius(20), s.Background(s.Palette.Surface)).Children(func() {
+			a.releasePanel(true)
+		})
+	})
+}
+
+func (a *app) saveAutoUpdate(enabled bool) {
+	st := &a.update
+	saved := a.store.loadSettings()
+	saved.DisableAutoUpdate = !enabled
+	if err := a.store.saveSettings(saved); err != nil {
+		st.auto.Set(!enabled)
+		st.status.Set("保存自动更新设置失败")
+		return
+	}
+	st.auto.Set(enabled)
+	if !enabled && st.automatic && st.cancel != nil {
+		st.cancel()
 	}
 }
 
 func (a *app) releaseUpdateControls() {
-	state := a.update
-	ui.Button("检查应用更新").Style(touchStyle).Disabled(state.busy).OnClick(func() {
-		a.runReleaseUpdate("正在检查更新…", func() func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
-			defer cancel()
-			var device updateDevice
-			deviceCtx, stop := context.WithTimeout(ctx, 5*time.Second)
-			deviceErr := mygo.Native(moonAndroidPlugin).Call(deviceCtx, "releaseUpdateDevice", nil, &device)
-			stop()
-			var release releaseManifest
-			var err error
-			if deviceErr == nil && device.Build > 0 {
-				release, err = checkReleaseUpdate(ctx, device.Build)
+	st := &a.update
+	ui.Switch(st.auto, "").Label("自动更新").Style(s.Width(s.Fill), s.Height(s.Auto), s.MinHeight(54), s.Reverse(true), s.Gap(10)).OnChange(func() { a.saveAutoUpdate(st.auto.Peek()) }).Children(func() {
+		ui.Column().Style(equalCellStyle, s.Gap(4)).Children(func() {
+			ui.Text("自动更新").Style(s.FontSize(16))
+			ui.Text("启动时后台下载，完成后在此安装").Style(mutedStyle, s.FontSize(12))
+		})
+	})
+	ui.Row().Style(rowStyle).Children(func() {
+		ui.Text(func() string {
+			if st.current.Get() == "" {
+				return "GoTube"
 			}
-			return func() {
-				if deviceErr != nil || device.Build <= 0 {
-					state.status.Set("无法读取安装版本，请确认当前使用的是官方正式包")
-					return
-				}
-				if err != nil {
-					state.release.Set(releaseManifest{})
-					state.file.Set("")
-					switch {
-					case errors.Is(err, errUpdateStale):
-						state.status.Set("更新渠道版本低于当前安装版本，请稍后重试")
-					case errors.Is(err, errUpdateManifest):
-						state.status.Set("暂时无法验证更新清单，请稍后重试")
-					default:
-						state.status.Set("无法连接 GitHub 或官网更新服务，请检查网络后重试")
-					}
-					return
-				}
-				if state.release.Get() != release {
-					state.file.Set("")
-				}
-				state.release.Set(release)
-				switch {
-				case release.Version == "" && release.fromWebsite:
-					state.status.Set("已安装官网当前发布的版本")
-				case release.Version == "":
-					state.status.Set("已是最新版本")
-				default:
-					state.status.Set("发现新版本 " + release.Version)
-				}
-			}
-		})
+			return "GoTube  v" + st.current.Get()
+		}).Style(equalCellStyle, mutedStyle)
+		ui.Button("检查更新").Style(touchStyle).Disabled(st.busy).OnClick(func() { a.checkAppRelease(false) })
 	})
-	ui.Show(func() bool { return state.release.Get().Version != "" && state.file.Get() == "" }, func() {
-		ui.Button("下载更新").Style(touchStyle).Disabled(state.busy).OnClick(func() {
-			release := state.release.Get()
-			a.runReleaseUpdate("正在测速…", func() func() {
-				file, err := a.downloadRelease(release)
-				return func() {
-					if err != nil {
-						state.status.Set("下载失败，所有可用来源均未通过下载或校验，请重试")
-						log.Printf("应用更新下载失败: %v", err)
-						return
-					}
-					state.file.Set(file)
-					state.status.Set("安装包已校验，可以安装")
-				}
-			})
-		})
-	})
-	ui.Show(func() bool { return state.file.Get() != "" }, func() {
-		ui.Button("安装更新").Style(touchStyle).Disabled(state.busy).OnClick(func() {
-			args := releaseInstallArgs(state.release.Get(), state.file.Get())
-			a.runReleaseUpdate("正在校验安装包…", func() func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
-				defer cancel()
-				var started bool
-				err := mygo.Native(moonAndroidPlugin).Call(ctx, "releaseUpdateInstall", args, &started)
-				return func() {
-					switch {
-					case err != nil:
-						state.file.Set("")
-						state.status.Set("无法打开安装包，请重新下载")
-						log.Printf("打开更新安装包失败: %v", err)
-					case !started:
-						state.status.Set("允许安装未知应用后，返回并点击安装更新")
-					default:
-						state.status.Set("请在系统安装器确认更新")
-					}
-				}
-			})
-		})
-	})
-	ui.Show(func() bool { return state.status.Get() != "" }, func() {
-		ui.Text(state.status).Style(mutedStyle)
-	})
+	a.releasePanel(false)
 }
 
-func (a *app) runReleaseUpdate(status string, work func() func()) {
-	a.update.busy.Set(true)
-	a.update.status.Set(status)
+func (a *app) releasePanel(dialog bool) {
+	st := &a.update
+	view := ui.Current()
+	ui.Dynamic(func() {
+		m := st.release.Get()
+		if m.Version == "" {
+			return
+		}
+		ready := st.file.Get() != ""
+		title := "发现新版本 v" + m.Version
+		if ready {
+			title = "更新包已就绪 · v" + m.Version
+		}
+		if st.downloading.Get() {
+			title = "正在下载 v" + m.Version
+		}
+		ui.Text(title).Style(s.FontSize(17), s.FontWeight(s.Bold))
+		ui.Text(fmt.Sprintf("安装包 %.1f MB", float64(m.Size)/(1<<20))).Style(mutedStyle, s.FontSize(13))
+		if st.downloading.Get() {
+			ui.ProgressBar(st.progress).Label("更新下载进度").Style(s.Width(s.Fill), s.Height(5))
+			ui.Button("取消下载").Style(touchStyle).OnClick(func() {
+				if st.cancel != nil {
+					st.cancel()
+				}
+			})
+			return
+		}
+		if m.notes != "" {
+			ui.Text(m.notes).Style(mutedStyle, s.FontSize(13), s.MaxLines(5))
+		}
+		ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
+			if dialog {
+				ui.Button("稍后再说").Style(touchStyle).OnClick(func() { st.prompt.Set(false) })
+			}
+			if ready {
+				ui.PrimaryButton("安装更新").Style(touchStyle).Disabled(st.busy).OnClick(a.installRelease)
+				if !dialog {
+					ui.Button("重新下载").Style(touchStyle).Disabled(st.busy).OnClick(func() { a.beginReleaseDownload(false, true) })
+				}
+			} else {
+				label := "下载更新"
+				if dialog {
+					label = "立即更新"
+				}
+				ui.PrimaryButton(label).Style(touchStyle).Disabled(st.busy).OnClick(func() { a.beginReleaseDownload(false, false) })
+			}
+		})
+		if !dialog {
+			ui.Button("前往下载页").Style(touchStyle).OnClick(func() {
+				view.OpenURLThen(releaseWeb+"/tag/client-v"+m.Version, func(err error) {
+					if err != nil {
+						st.status.Set("无法打开下载页")
+					}
+				})
+			})
+		}
+	})
+	ui.Show(func() bool { return st.status.Get() != "" }, func() { ui.Text(st.status).Style(mutedStyle, s.FontSize(13)) })
+}
+
+func (a *app) checkAppRelease(startup bool) {
+	st := &a.update
+	if st.busy.Peek() {
+		return
+	}
+	st.busy.Set(true)
+	st.status.Set("正在检查更新…")
+	ctx, stop := context.WithTimeout(st.lifetime, 65*time.Second)
 	go func() {
-		done := work()
+		defer stop()
+		d, err := readUpdateDevice(ctx)
+		var m releaseManifest
+		if err == nil {
+			m, err = checkReleaseUpdate(ctx, d.Build)
+		}
+		path := ""
+		if err == nil && m.valid() {
+			path = cachedRelease(ctx, d, m)
+		}
 		a.win.Update(func() {
-			done()
-			a.update.busy.Set(false)
+			if st.lifetime.Err() != nil {
+				return
+			}
+			st.busy.Set(false)
+			if d.Version != "" {
+				st.current.Set(d.Version)
+			}
+			if err != nil {
+				switch {
+				case d.Build == 0:
+					st.status.Set("无法读取正式版安装信息")
+				case errors.Is(err, errUpdateStale):
+					st.status.Set("更新渠道版本低于当前安装版本，请稍后重试")
+				case errors.Is(err, errUpdateManifest):
+					st.status.Set("暂时无法验证更新清单，请稍后重试")
+				default:
+					st.status.Set("检查更新失败，请稍后重试")
+				}
+				return
+			}
+			if st.acceptRelease(m, path, startup) {
+				a.beginReleaseDownload(true, false)
+			}
 		})
 	}()
 }
 
-func releaseInstallArgs(release releaseManifest, path string) map[string]any {
-	return map[string]any{
-		"path":        path,
-		"size":        release.Size,
-		"sha256":      release.SHA256,
-		"version":     release.Version,
-		"versionCode": release.VersionCode,
+func (a *app) beginReleaseDownload(automatic, reset bool) {
+	st := &a.update
+	m := st.release.Peek()
+	if st.busy.Peek() || !m.valid() || automatic && !st.auto.Peek() {
+		return
 	}
-}
-
-func (a *app) downloadRelease(release releaseManifest) (string, error) {
-	deviceCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	var device updateDevice
-	native := mygo.Native(moonAndroidPlugin)
-	if err := native.Call(deviceCtx, "releaseUpdateDevice", nil, &device); err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(device.Directory, 0700); err != nil {
-		return "", err
-	}
-	mirror := updateClient(nil)
-	for _, source := range rankReleaseSources(context.Background(), mirror, release) {
-		client := mirror
-		switch {
-		case source.address == websiteAPKURL:
-			client = updateClient(websiteDownloadHost)
-		case source.index == 0:
-			client = updateClient(githubUpdateHost)
-		}
-		file, err := os.CreateTemp(device.Directory, "download-*.apk")
-		if err != nil {
-			return "", err
-		}
-		ctx, stop := context.WithTimeout(context.Background(), 2*time.Minute)
-		err = fetchReleaseAPK(ctx, client, release, source, file, func(host string, count int64) {
+	ctx, stop := context.WithCancel(st.lifetime)
+	st.cancel = stop
+	st.automatic = automatic
+	st.busy.Set(true)
+	st.progress.Set(0)
+	st.status.Set("正在选择下载线路…")
+	st.downloading.Set(true)
+	go func() {
+		var previous int64
+		var last time.Time
+		path, err := downloadRelease(ctx, m, reset, func(host string, count int64) {
+			speed := float64(0)
+			now := time.Now()
+			if !last.IsZero() && count > previous && now.Sub(last) > 50*time.Millisecond {
+				speed = float64(count-previous) / now.Sub(last).Seconds() / (1 << 20)
+			}
+			previous, last = count, now
+			label := fmt.Sprintf("%.1f / %.1f MB · %d%%", float64(count)/(1<<20), float64(m.Size)/(1<<20), count*100/m.Size)
+			if speed > 0 {
+				label += fmt.Sprintf(" · %.1f MB/s", speed)
+			}
 			a.win.Update(func() {
-				a.update.status.Set(fmt.Sprintf("下载中 · %s · %d%%", host, count*100/release.Size))
+				if ctx.Err() != nil {
+					return
+				}
+				st.progress.Set(float64(count) / float64(m.Size))
+				st.status.Set(label)
 			})
 		})
-		stop()
-		closeErr := file.Close()
-		if err == nil {
-			err = closeErr
-		}
-		if err == nil {
-			verify, cancel := context.WithTimeout(context.Background(), 35*time.Second)
-			err = native.Call(verify, "releaseUpdateValidate", releaseInstallArgs(release, file.Name()), nil)
-			cancel()
-		}
-		if err == nil {
-			path := filepath.Join(device.Directory, "release.apk")
-			err = os.Rename(file.Name(), path)
-			if err == nil {
-				return path, nil
+		a.win.Update(func() {
+			defer stop()
+			if st.lifetime.Err() != nil {
+				return
 			}
-		}
-		os.Remove(file.Name())
-		log.Printf("更新来源 #%d 校验或传输失败", source.index+1)
+			st.automatic = false
+			st.cancel = nil
+			st.busy.Set(false)
+			st.downloading.Set(false)
+			switch {
+			case err == nil:
+				st.file.Set(path)
+				st.status.Set("安装包已校验，可在系统安装器中确认更新")
+			case ctx.Err() != nil:
+				st.status.Set("下载已取消，可稍后继续")
+			default:
+				st.status.Set("下载或校验失败，请重试或前往下载页")
+			}
+		})
+	}()
+}
+
+func (a *app) installRelease() {
+	st := &a.update
+	if st.busy.Peek() || st.file.Peek() == "" || !st.release.Peek().valid() {
+		return
 	}
-	return "", fmt.Errorf("没有成功下载并通过校验的来源")
+	args := releaseInstallArgs(st.release.Peek(), st.file.Peek())
+	st.busy.Set(true)
+	st.status.Set("正在校验安装包…")
+	go func() {
+		ctx, stop := context.WithTimeout(st.lifetime, 35*time.Second)
+		defer stop()
+		var started bool
+		err := mygo.Native(moonAndroidPlugin).Call(ctx, "releaseUpdateInstall", args, &started)
+		a.win.Update(func() {
+			if st.lifetime.Err() != nil {
+				return
+			}
+			st.busy.Set(false)
+			switch {
+			case err != nil:
+				st.file.Set("")
+				st.status.Set("无法打开安装包，请重新下载")
+			case !started:
+				st.status.Set("允许安装未知应用后，返回并点击安装更新")
+			default:
+				st.status.Set("请在系统安装器确认更新")
+			}
+		})
+	}()
+}
+
+// acceptRelease decides whether startup may download without opening a dialog.
+func (st *releaseUpdateUI) acceptRelease(m releaseManifest, path string, startup bool) bool {
+	if !m.valid() {
+		st.release.Set(releaseManifest{})
+		st.file.Set("")
+		st.status.Set("已是最新版本")
+		st.prompt.Set(false)
+		return false
+	}
+	st.release.Set(m)
+	st.file.Set(path)
+	st.status.Set("")
+	st.prompt.Set(startup && !st.auto.Peek())
+	return startup && st.auto.Peek() && path == ""
 }

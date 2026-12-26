@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -227,45 +228,101 @@ func channelRequest(mode, genre, region, year, sort string, start int) []url.Val
 	}
 }
 
-func (a *app) channelFeed(scroll *ui.ScrollState, mode, genre, region, year, sort string) {
-	scrollFeed(a, scroll, func(ctx context.Context, client *apiClient, page int) ([]recommendation, bool, error) {
-		requests := channelRequest(mode, genre, region, year, sort, (page-1)*25)
-		lists := make([][]recommendation, len(requests))
-		var lastErr error
-		for index, query := range requests {
-			out, err := requestJSON[struct{ List []recommendation }](ctx, client, "/api/douban/recommends?"+query.Encode())
-			if err != nil {
-				lastErr = err
+type channelCacheEntry struct {
+	items []recommendation
+	saved time.Time
+}
+
+// Cache only public first pages per site session. Pagination always fetches fresh data.
+func (c *apiClient) channelList(ctx context.Context, query url.Values) ([]recommendation, error) {
+	key := query.Encode()
+	first := query.Get("start") == "0"
+	var cached channelCacheEntry
+	if first {
+		c.mu.RLock()
+		cached = c.channelPages[key]
+		c.mu.RUnlock()
+		if time.Since(cached.saved) < 5*time.Minute {
+			return cached.items, nil
+		}
+	}
+	out, err := requestJSON[struct{ List []recommendation }](ctx, c, "/api/douban/recommends?"+key)
+	if err != nil {
+		if ctx.Err() == nil && time.Since(cached.saved) < time.Hour {
+			return cached.items, nil
+		}
+		return nil, err
+	}
+	if first && len(out.List) > 0 && ctx.Err() == nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.channelPages == nil {
+			c.channelPages = make(map[string]channelCacheEntry)
+		}
+		if _, exists := c.channelPages[key]; !exists && len(c.channelPages) >= 24 {
+			var oldest string
+			for k, v := range c.channelPages {
+				if oldest == "" || v.saved.Before(c.channelPages[oldest].saved) {
+					oldest = k
+				}
+			}
+			delete(c.channelPages, oldest)
+		}
+		c.channelPages[key] = channelCacheEntry{out.List, time.Now()}
+	}
+	return out.List, nil
+}
+
+func (c *apiClient) channelPage(ctx context.Context, requests []url.Values) ([]recommendation, bool, error) {
+	lists := make([][]recommendation, len(requests))
+	errs := make([]error, len(requests))
+	if len(requests) == 1 {
+		lists[0], errs[0] = c.channelList(ctx, requests[0])
+	} else {
+		var wg sync.WaitGroup
+		for i, q := range requests {
+			wg.Go(func() { lists[i], errs[i] = c.channelList(ctx, q) })
+		}
+		wg.Wait()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	var lastErr error
+	maxLen := 0
+	for i, list := range lists {
+		if errs[i] != nil {
+			lastErr = errs[i]
+		}
+		maxLen = max(maxLen, len(list))
+	}
+	if maxLen == 0 && lastErr != nil {
+		return nil, false, lastErr
+	}
+	seen := map[string]bool{}
+	var merged []recommendation
+	for index := 0; index < maxLen; index++ {
+		for _, list := range lists {
+			if index >= len(list) {
 				continue
 			}
-			lists[index] = out.List
-		}
-		seen := map[string]bool{}
-		var merged []recommendation
-		maxLen := 0
-		for _, list := range lists {
-			if len(list) > maxLen {
-				maxLen = len(list)
+			item := list[index]
+			key := item.ID
+			if key == "" {
+				key = item.Title + "|" + item.Year
 			}
-		}
-		for index := 0; index < maxLen; index++ {
-			for _, list := range lists {
-				if index >= len(list) {
-					continue
-				}
-				item := list[index]
-				key := item.Title + "|" + item.Year
-				if seen[key] {
-					continue
-				}
+			if !seen[key] {
 				seen[key] = true
 				merged = append(merged, item)
 			}
 		}
-		if len(merged) == 0 && lastErr != nil {
-			return nil, false, lastErr
-		}
-		return merged, len(merged) >= 25, nil
+	}
+	return merged, maxLen >= 25, nil
+}
+
+func (a *app) channelFeed(scroll *ui.ScrollState, mode, genre, region, year, sort string) {
+	scrollFeed(a, scroll, func(ctx context.Context, client *apiClient, page int) ([]recommendation, bool, error) {
+		return client.channelPage(ctx, channelRequest(mode, genre, region, year, sort, (page-1)*25))
 	}, a.recommendationCard)
 }
 

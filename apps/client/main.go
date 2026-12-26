@@ -179,6 +179,9 @@ func (a *app) view() {
 		}
 	})
 	a.fullscreenBackShortcut(runtime.GOOS)
+	if runtime.GOOS == "android" && previewLANHTTP != "1" {
+		a.startReleaseUpdates()
+	}
 
 	ui.Column().Style(s.Of(s.Width(s.Fill), s.Height(s.Fill))).Children(func() {
 		ui.Show(a.signedIn, a.signedInRoutes, a.accountPage)
@@ -926,7 +929,6 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 			a.playVideoWithSettings(media, position, prefs, false, nil, chrome, save)
 			return
 		}
-		sourceTab := ui.NewSignal(len(detail.Episodes) <= 1)
 		pickerTab := ui.NewSignal(len(detail.Episodes) <= 1)
 		choice := androidWatchChoices{episodes: episodes, sources: sources, status: sourceStatus, searching: searching, findSources: findSources, selectEpisode: selectEpisode, chooseSource: chooseSource}
 		openChoices := func(showSources bool) {
@@ -947,6 +949,14 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 		chrome.quick = prefs.quickSeconds()
 		if chrome.short {
 			chrome.swipe = shortSwipe(index, len(detail.Episodes), selectEpisode)
+		} else {
+			chrome.cinema = &cinemaActions{
+				more:    ui.NewSignal(false),
+				sources: func() { openChoices(true) },
+			}
+			if len(detail.Episodes) > 1 {
+				chrome.cinema.episodes = func() { openChoices(false) }
+			}
 		}
 		chrome.commentStyle = ui.NewSignal(prefs.Comments.normalized())
 		chrome.subtitleDelay = ui.NewSignal(int64(0))
@@ -1007,7 +1017,7 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 		if chrome.short {
 			a.shortControls(detail, index, choice, openChoices, tools)
 		} else {
-			a.androidWatchDetails(detail, index, choice, sourceTab, tools)
+			a.cinemaTools(detail, index, prefs.seekSeconds(), chrome.cinema.more, tools)
 		}
 		a.androidWatchPicker(detail, index, picking, pickerTab, choice)
 		return

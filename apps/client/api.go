@@ -123,6 +123,7 @@ func isSessionFailure(err error) bool {
 }
 
 type apiClient struct {
+	channelPages     map[string]channelCacheEntry // protected by mu
 	homeFeeds        map[string]homeFeedCache
 	homeBanners      []homeBanner
 	bannerTime       time.Time

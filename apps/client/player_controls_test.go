@@ -130,7 +130,7 @@ func TestAndroidFullscreenPickerKeepsPlaybackRoute(t *testing.T) {
 		}
 	}
 	current, ok := tester.Find("正在播放 第 1 集")
-	if !ok || current.X < 440 {
+	if !ok || current.X < 780-380 {
 		t.Fatalf("current episode should be marked in the right panel: %v (%v)", current, ok)
 	}
 	click("第 2 集")

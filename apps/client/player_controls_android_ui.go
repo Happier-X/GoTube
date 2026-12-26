@@ -11,7 +11,13 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type cinemaActions struct {
+	episodes, sources func()
+	more              *ui.Signal[bool]
+}
+
 type androidPlayback struct {
+	cinema             *cinemaActions
 	render             *phoneRender
 	subtitleDelay      *ui.Signal[int64]
 	quick              int64
@@ -71,12 +77,19 @@ func (a *app) androidVideoFrame() ui.Element {
 	}))
 }
 
+func (a *app) playbackFrame(chrome androidPlayback) ui.Element {
+	if chrome.cinema != nil {
+		return ui.Column().Label("沉浸播放").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(s.Hex("#000000")))
+	}
+	return a.androidVideoFrame()
+}
+
 var videoOverlay = s.Of(s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0))
 
 func (a *app) androidVideoHeader(chrome androidPlayback) {
 	ui.Row().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0),
 		s.Align(s.Center), s.Padding(0, 8, 12, 4),
-		ui.GradientFill(ui.LinearGradient{From: s.RGBA(0, 0, 0, .92), To: s.RGBA(0, 0, 0, 0), Angle: 90})).Children(func() {
+		ui.GradientFill(ui.LinearGradient{From: s.RGBA(0, 0, 0, .92), To: s.RGBA(0, 0, 0, 0), Angle: 180})).Children(func() {
 		playbackIconButton("返回", upIcon, videoInk, func() { a.androidPlaybackBack(chrome.picking) })
 		size := ui.Current().Size()
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Dynamic(func() s.Attr {
@@ -93,6 +106,15 @@ func (a *app) androidVideoHeader(chrome androidPlayback) {
 			}
 			return s.Padding(0, pad, 0, 0)
 		})).Children(func() {
+			if chrome.cinema != nil {
+				ui.Row().Style(rowStyle, s.Gap(4)).Children(func() {
+					ui.Text(chrome.title).Style(s.MinWidth(0), s.TextColor(videoInk), s.FontSize(16), s.SingleLine(true), s.FontWeight(s.Bold))
+					if chrome.episode != "" {
+						ui.Text("· "+chrome.episode).Style(s.Shrink(0), s.MaxWidth(s.Percent(42)), s.SingleLine(true), s.FontSize(13), s.TextColor(s.RGBA(255, 255, 255, .75)))
+					}
+				})
+				return
+			}
 			ui.Text(chrome.title).Style(s.TextColor(videoInk), s.SingleLine(true), s.FontWeight(s.Bold))
 			if chrome.episode != "" {
 				ui.Text(chrome.episode).Style(s.TextColor(videoInk), s.FontSize(12), s.SingleLine(true))
@@ -102,7 +124,7 @@ func (a *app) androidVideoHeader(chrome androidPlayback) {
 }
 
 func (a *app) androidPlaybackProblem(chrome androidPlayback, problem string, openPicker, retry func()) {
-	a.androidVideoFrame().Children(func() {
+	a.playbackFrame(chrome).Children(func() {
 		a.androidVideoHeader(chrome)
 		a.androidVideoMessage(func() string { return problem }, failureSourceAction(chrome, openPicker), retry)
 	})
@@ -153,7 +175,7 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 	})
 	pinned := ui.NewMemo(func() bool {
 		return !playing.Get() || scrubbing.Get() || rateOpen.Get() || capture.busy.Get() || capture.status.Get() != "" ||
-			(chrome.picking != nil && chrome.picking.Get())
+			(chrome.picking != nil && chrome.picking.Get()) || (chrome.cinema != nil && chrome.cinema.more.Get())
 	})
 	showControls := func() {
 		visible.Set(true)
@@ -183,7 +205,7 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 			scrubbing.Set(false)
 		}
 	})
-	frame := a.androidVideoFrame()
+	frame := a.playbackFrame(chrome)
 	if chrome.short {
 		frame.Style(s.Grow(1), s.MinHeight(0), s.MaxHeight(s.Fill), s.Shrink(1))
 	}
@@ -222,13 +244,15 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 			}
 			return "显示播放控件"
 		})
-		a.pictureGestures(frame, surface, chrome, live, state, problem, progress, playing.Get, func() bool { return a.pipVisible() || locked.Get() || rateOpen.Get() || scrubbing.Get() }, func() {
+		a.pictureGestures(frame, surface, chrome, live, state, problem, progress, playing.Get, func() bool {
+			return a.pipVisible() || locked.Get() || rateOpen.Get() || scrubbing.Get() || (chrome.cinema != nil && chrome.cinema.more.Get())
+		}, func() {
 			if visible.Peek() {
 				visible.Set(false)
 			} else {
 				showControls()
 			}
-		}, func() { showControls(); togglePlay() }, seek)
+		}, func() { showControls(); togglePlay() }, seek, seekStep, jump)
 		ui.Show(locked, func() {
 			ui.Box().Style(s.Position(s.Absolute), s.Left(10), s.Top(s.Percent(40)), s.Radius(24), s.Background(s.RGBA(0, 0, 0, .55))).Children(func() {
 				playbackIconButton("解锁画面", playbackIcon("M5 10h14v11H5z M8 10V6a4 4 0 0 1 8 0v4 M12 14v3"), videoInk, func() { locked.Set(false); showControls() })
@@ -254,10 +278,30 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 				})
 			})
 			ui.Show(func() bool { return problem.Get() == "" }, func() {
+				bottomPadding := s.Padding(4, 12, 2)
+				if chrome.cinema != nil {
+					bottomPadding = s.Padding(6, 4, 4)
+				}
 				ui.Column().Style(s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0),
-					s.Padding(4, 12, 2), ui.GradientFill(ui.LinearGradient{
-						From: s.RGBA(0, 0, 0, 0), To: s.RGBA(0, 0, 0, .96), Angle: 90,
+					bottomPadding, ui.GradientFill(ui.LinearGradient{
+						From: s.RGBA(0, 0, 0, 0), To: s.RGBA(0, 0, 0, .96), Angle: 180,
 					})).Children(func() {
+					timeLabel := func() string {
+						duration := state.Get().Duration
+						switch {
+						case !state.Get().Ready:
+							return "正在打开媒体…"
+						case live:
+							return "直播"
+						case duration <= 0:
+							return clock(state.Get().Position.Milliseconds())
+						default:
+							return clock(int64(progress.Get()*float64(duration)/float64(time.Millisecond))) + " / " + clock(duration.Milliseconds())
+						}
+					}
+					if chrome.cinema != nil {
+						ui.Text(timeLabel).Style(s.FontSize(12), s.TextColor(videoInk), s.Padding(0, 6), s.SingleLine(true))
+					}
 					ui.Show(seekable.Get, func() {
 						ui.Row().Style(rowStyle, s.Gap(2)).Children(func() {
 							playbackIconButton(fmt.Sprintf("快退 %d 秒", seekStep), videoBackSeek, videoInk, func() { showControls(); jump(-seekStep) })
@@ -268,23 +312,15 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 							playbackIconButton(fmt.Sprintf("快进 %d 秒", seekStep), videoForwardSeek, videoInk, func() { showControls(); jump(seekStep) })
 						})
 					})
+					if chrome.cinema != nil {
+						a.cinemaControlBar(chrome, state, wantPlay, rate, rateOpen, showControls, togglePlay)
+						return
+					}
 					ui.Row().Style(s.Align(s.Center), s.Gap(2)).Children(func() {
 						ui.Show(func() bool { return !chrome.readOnly && chrome.follow == nil && state.Get().Ready }, func() {
 							playbackToggleButton(state, wantPlay, func() { showControls(); togglePlay() })
 						})
-						ui.Text(func() string {
-							duration := state.Get().Duration
-							switch {
-							case !state.Get().Ready:
-								return "正在打开媒体…"
-							case live:
-								return "直播"
-							case duration <= 0:
-								return clock(state.Get().Position.Milliseconds())
-							default:
-								return clock(int64(progress.Get()*float64(duration)/float64(time.Millisecond))) + " / " + clock(duration.Milliseconds())
-							}
-						}).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(videoInk), s.SingleLine(true))
+						ui.Text(timeLabel).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(videoInk), s.SingleLine(true))
 						if !live {
 							ui.Show(func() bool { return !chrome.readOnly && chrome.follow == nil && state.Get().Ready }, func() {
 								ui.ButtonBase().Style(s.MinWidth(48), s.Height(48)).
@@ -447,5 +483,42 @@ func (a *app) videoEnhancement(media *ui.Signal[string]) {
 			})
 		})
 		t.feedback()
+	})
+}
+
+func (a *app) cinemaControlBar(chrome androidPlayback, state *ui.Signal[platformVideoState], wantPlay *ui.Signal[bool], rate *ui.Signal[int], rateOpen *ui.Signal[bool], showControls, togglePlay func()) {
+	actions := chrome.cinema
+	ui.Row().Style(rowStyle, s.Gap(0)).Children(func() {
+		ui.Show(func() bool { return state.Get().Ready }, func() {
+			playbackToggleButton(state, wantPlay, func() { showControls(); togglePlay() })
+			ui.Show(func() bool { return chrome.nextEpisode != nil && (chrome.canAdvance == nil || chrome.canAdvance()) }, func() {
+				playbackIconButton("下一集", videoNext, videoInk, chrome.nextEpisode)
+			})
+		})
+		ui.Box().Style(s.Grow(1), s.MinWidth(0))
+		action := func(label string, caption func() string, click func()) {
+			ui.ButtonBase().KeepFocus().Label(label).Style(s.Height(48), s.Width(42), s.Align(s.Center), s.Justify(s.Center)).OnClick(func() { showControls(); click() }).Children(func() {
+				ui.Text(caption).Style(s.FontSize(13), s.SingleLine(true), s.TextColor(videoInk))
+			})
+		}
+		if actions.episodes != nil {
+			action("选集", func() string { return "选集" }, actions.episodes)
+		}
+		ui.Show(func() bool { return state.Get().Ready }, func() {
+			action("播放倍速", func() string {
+				speed := playbackRates[rate.Get()]
+				if speed == 1 {
+					return "倍速"
+				}
+				return fmt.Sprintf("%g×", speed)
+			}, func() { rateOpen.Set(true) })
+		})
+		action("线路", func() string { return "线路" }, actions.sources)
+		action("更多", func() string { return "•••" }, func() { actions.more.Set(true) })
+		ui.Show(a.fullscreen, func() {
+			playbackIconButton("退出全屏", videoCollapse, videoInk, func() { a.setVideoFullscreen(false) })
+		}, func() {
+			playbackIconButton("全屏", videoExpand, videoInk, func() { a.setVideoFullscreen(true) })
+		})
 	})
 }

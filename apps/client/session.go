@@ -24,6 +24,7 @@ const (
 )
 
 type settings struct {
+	DisableAutoUpdate    bool                       `json:"disable_auto_update,omitempty"`
 	AnimeMode            string                     `json:"anime4k_mode,omitempty"`
 	AnimeScale           float64                    `json:"anime4k_scale,omitempty"`
 	SaveLive             bool                       `json:"saveLivePlayRecords,omitempty"`

@@ -32,10 +32,11 @@ private fun handleMoonUpdate(activity: android.app.Activity, method: String, arg
     try {
         require(activity.packageName == RELEASE_PACKAGE) { "当前安装包不支持正式版更新" }
         val pm = activity.packageManager
-        val installed = pm.getPackageInfo(RELEASE_PACKAGE, 0).buildNumber()
+        val current = pm.getPackageInfo(RELEASE_PACKAGE, 0)
+        val installed = current.buildNumber()
         val directory = File(activity.cacheDir, "moontvplus-update")
         if (method == "releaseUpdateDevice") {
-            reply.success(JSONObject().put("build", installed).put("directory", directory.absolutePath))
+            reply.success(JSONObject().put("version", current.versionName).put("build", installed).put("directory", directory.absolutePath))
             return
         }
 

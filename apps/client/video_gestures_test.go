@@ -108,12 +108,89 @@ func TestPictureGestures(t *testing.T) {
 			}
 			tt.SetWindowActive(true)
 			for range 2 {
-				touch(down, 160, 90)
-				touch(up, 160, 90)
+				touch(down, float32(w)/2, 90)
+				touch(up, float32(w)/2, 90)
 			}
 			if ((scenario == "member" || c.readOnly) && taps != 0) || (scenario != "member" && !c.readOnly && taps != 1) {
 				t.Fatalf("toggle %d", taps)
 			}
 		})
+	}
+}
+
+func TestCinemaGestureZones(t *testing.T) {
+	for _, full := range []bool{false, true} {
+		w, h := float32(390), float32(844)
+		if full {
+			w, h = h, w
+		}
+		a := &app{fullscreen: ui.NewSignal(full)}
+		state := ui.NewSignal(platformVideoState{Ready: true, Playing: true, Duration: 2 * time.Hour})
+		progress := ui.NewSignal(.5)
+		more := ui.NewSignal(false)
+		boosted := false
+		var jumps []int64
+		taps, seeks := 0, 0
+		c := androidPlayback{title: "播放手势", cinema: &cinemaActions{more: more, sources: func() {}}, boost: func(on bool) { boosted = on }}
+		tt := ui.NewTester(func() {
+			a.androidVideoControls(nil, c, false, state, ui.NewSignal(""), progress, ui.NewSignal(true), ui.NewSignal(false), ui.NewSignal(0), nil, nil, func() { taps++ }, func(int) {}, func() { seeks++ }, 15, func(step int64) { jumps = append(jumps, step) })
+		}, w, h)
+		tt.Advance(5 * time.Second)
+		touch := func(phase ui.TouchPhase, fraction float32) {
+			tt.Touch(1, phase, ui.Point{X: w * fraction, Y: h / 2})
+			tt.Advance(10 * time.Millisecond)
+		}
+		double := func(x float32) {
+			for range 2 {
+				touch(ui.TouchBegan, x)
+				touch(ui.TouchEnded, x)
+			}
+		}
+		double(.2)
+		double(.8)
+		if len(jumps) != 2 || jumps[0] != -15 || jumps[1] != 15 || taps != 0 {
+			t.Fatalf("jumps %v taps %d", jumps, taps)
+		}
+		if _, ok := tt.Find("手势进度预览"); !ok {
+			t.Fatal(tt.Texts())
+		}
+		if !full {
+			capturePhone(t, tt, "gesture-forward")
+		}
+		double(.5)
+		if taps != 1 {
+			t.Fatal("center toggle", taps)
+		}
+		touch(ui.TouchBegan, .25)
+		touch(ui.TouchMoved, .75)
+		if seeks != 0 || progress.Peek() != .5 {
+			t.Fatal("jumped during preview")
+		}
+		touch(ui.TouchEnded, .75)
+		if seeks != 1 || progress.Peek() != .5125 {
+			t.Fatal("expected 90s", seeks, progress.Peek())
+		}
+		touch(ui.TouchBegan, .5)
+		tt.Advance(510 * time.Millisecond)
+		if !boosted {
+			t.Fatal("hold")
+		}
+		more.Set(true)
+		tt.Advance(time.Millisecond)
+		if boosted {
+			t.Fatal("drawer must cancel hold")
+		}
+		touch(ui.TouchEnded, .5)
+		double(.8)
+		if len(jumps) != 2 || taps != 1 {
+			t.Fatal("drawer leaked touches")
+		}
+		tt.Close()
+	}
+}
+
+func TestPictureSeekLimits(t *testing.T) {
+	if pictureSeekTarget(.01, -300, 320, time.Minute) != 0 || pictureSeekTarget(.99, 300, 320, time.Minute) != 1 || pictureSeekTarget(.5, 1, 0, time.Hour) != .5 {
+		t.Fatal("invalid scrub bounds")
 	}
 }

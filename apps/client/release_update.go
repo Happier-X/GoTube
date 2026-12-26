@@ -53,6 +53,7 @@ type releaseManifest struct {
 	SHA256       string
 	PrefixSHA256 string
 	fromWebsite  bool
+	notes        string
 }
 
 func (m releaseManifest) apkName() string {
@@ -234,7 +235,7 @@ func apiReleaseManifest(ctx context.Context, client *http.Client, release github
 	if match == nil || release.Draft == nil || *release.Draft || release.Prerelease == nil || *release.Prerelease {
 		return releaseManifest{}, nil
 	}
-	m := releaseManifest{Version: match[1], VersionCode: buildCode(release.Body)}
+	m := releaseManifest{Version: match[1], VersionCode: buildCode(release.Body), notes: releaseNotes(release.Body)}
 	if m.VersionCode > 0 && m.VersionCode <= best {
 		return releaseManifest{}, nil
 	}
@@ -257,6 +258,7 @@ func apiReleaseManifest(ctx context.Context, client *http.Client, release github
 			(m.VersionCode != 0 && sidecar.VersionCode != m.VersionCode) {
 			return releaseManifest{}, errUpdateManifest
 		}
+		sidecar.notes = m.notes
 		return sidecar, nil
 	}
 	if !m.valid() {
@@ -534,30 +536,70 @@ func fetchReleaseAPK(ctx context.Context, client *http.Client, m releaseManifest
 		return err
 	}
 	host := u.Hostname()
-	progress(host, 0)
-	res, err := updateGET(ctx, client, source.address, "")
+	offset, err := file.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	if offset < probeBytes || offset >= m.Size {
+		offset = 0
+	}
+	requestRange := ""
+	if offset > 0 {
+		requestRange = fmt.Sprintf("bytes=%d-", offset)
+	}
+	res, err := updateGET(ctx, client, source.address, requestRange)
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK || (res.ContentLength >= 0 && res.ContentLength != m.Size) {
+	switch res.StatusCode {
+	case http.StatusOK:
+		offset = 0
+	case http.StatusPartialContent:
+		if offset == 0 || res.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", offset, m.Size-1, m.Size) {
+			return errors.New("续传区间不匹配")
+		}
+	default:
+		return errors.New("安装包下载请求失败")
+	}
+	if res.ContentLength >= 0 && res.ContentLength != m.Size-offset {
 		return errors.New("安装包响应长度无效")
 	}
+	if err := file.Truncate(offset); err != nil {
+		return err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	digest := sha256.New()
+	out := io.MultiWriter(file, digest)
 	head := make([]byte, probeBytes)
-	if _, err := io.ReadFull(res.Body, head); err != nil {
+	var prefix io.Reader = res.Body
+	if offset > 0 {
+		prefix = file
+	}
+	if _, err := io.ReadFull(prefix, head); err != nil {
 		return err
 	}
 	sum := sha256.Sum256(head)
 	if source.digest != "" && hex.EncodeToString(sum[:]) != source.digest {
+		if offset > 0 {
+			_ = file.Truncate(0)
+		}
 		return errors.New("安装包与测速数据不一致")
 	}
-	digest := sha256.New()
-	out := io.MultiWriter(file, digest)
-	if _, err := out.Write(head); err != nil {
+	if offset > 0 {
+		digest.Write(head)
+		if _, err := io.CopyN(digest, file, offset-probeBytes); err != nil {
+			return err
+		}
+	} else if _, err := out.Write(head); err != nil {
 		return err
 	}
+	total := max(offset, int64(probeBytes))
+	progress(host, total)
 	var last time.Time
-	total := int64(probeBytes)
+
 	buffer := make([]byte, 64*1024)
 	body := io.LimitReader(res.Body, m.Size-total+1)
 	for {
@@ -582,7 +624,11 @@ func fetchReleaseAPK(ctx context.Context, client *http.Client, m releaseManifest
 			return readErr
 		}
 	}
-	if total != m.Size || hex.EncodeToString(digest.Sum(nil)) != m.SHA256 {
+	if total != m.Size {
+		return io.ErrUnexpectedEOF
+	}
+	if hex.EncodeToString(digest.Sum(nil)) != m.SHA256 {
+		_ = file.Truncate(0)
 		return errors.New("安装包长度或 SHA-256 校验失败")
 	}
 	progress(host, total)
