@@ -16,8 +16,7 @@ import { useWatchRoomContextSafe } from '@/components/WatchRoomProvider';
 import { useDownload } from '@/contexts/DownloadContext';
 import {
   deleteFavorite,
-  generateStorageKey,
-  getAllPlayRecords,
+  getPlayRecord,
   isFavorited,
   saveFavorite,
   savePlayRecord,
@@ -31,9 +30,11 @@ import {
   createAdFilteringHlsLoader,
   loadCustomAdFilterCode,
 } from '@/lib/hls-ad-filter.client';
-import { appendSpecialSourceParam } from '@/lib/special-source.client';
+import { getFreshEpisodeDetail } from '@/lib/episode-detail.client';
+import { getPlaybackSources } from '@/lib/playback-search.client';
+import { isSpecialSourceContext } from '@/lib/special-source.client';
 import type { SearchResult } from '@/lib/types';
-import { getVideoResolutionFromM3u8 } from '@/lib/utils';
+import { useSourceProbes } from '@/hooks/useSourceProbes';
 
 /* 短剧竖屏播放页样式：整体照原型 index.html 移植，选择器统一挂 #djplayer 前缀，
    避免污染全局。播放层单独套 .touchguard 吃 touch-action:none（抽屉要能滚）。 */
@@ -430,11 +431,6 @@ function resumeTimeFor(contentKey: string | null, episodeIndex: number): number 
   return tailResumeTime(rec.playTime, rec.totalTime);
 }
 
-type SrcInfo =
-  | { state: 'measuring' }
-  | { state: 'done'; quality: string; speed: string; ping: number; bitrate: string }
-  | { state: 'error'; label: string };
-
 // 需要走 hls.js 的地址：直链 m3u8，以及本项目的两个代理
 const HLS_RE = /\.m3u8(\?|$)|\/api\/proxy\/vod\/m3u8|\/api\/proxy-m3u8/i;
 
@@ -521,7 +517,7 @@ function EpisodeSlide({
             if (data?.fatal && !handleFatal()) onFatal();
           });
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
-            if (playRef.current) video.play().catch(() => {});
+            if (playRef.current) video.play().catch(() => undefined);
           });
           hls.loadSource(activeUrl);
           hls.attachMedia(video);
@@ -529,14 +525,14 @@ function EpisodeSlide({
         }
         if (video.canPlayType('application/vnd.apple.mpegurl')) {
           video.src = activeUrl;
-          if (playRef.current) video.play().catch(() => {});
+          if (playRef.current) video.play().catch(() => undefined);
           return;
         }
         onFatal();
         return;
       }
       video.src = activeUrl;
-      if (playRef.current) video.play().catch(() => {});
+      if (playRef.current) video.play().catch(() => undefined);
     })();
     return () => {
       cancelled = true;
@@ -561,7 +557,7 @@ function EpisodeSlide({
     } catch {
       /* noop */
     }
-    if (shouldPlay) video.play().catch(() => {});
+    if (shouldPlay) video.play().catch(() => undefined);
     else video.pause();
   }, [shouldPlay, speed]);
 
@@ -657,7 +653,12 @@ function DuanjuPlayClient() {
   const [videoAr, setVideoAr] = useState(0);
 
   const [sources, setSources] = useState<SearchResult[]>([]);
-  const [srcInfo, setSrcInfo] = useState<Record<string, SrcInfo>>({});
+  const [autoProbe] = useState(() => {
+    try { return localStorage.getItem('enableOptimization') !== 'false'; }
+    catch { return true; }
+  });
+  const { videoInfoMap, retestAllSources, isInitialTesting, isRetestingAll } =
+    useSourceProbes(drawer === 'src', autoProbe, episodeIndex, sources);
   const [recs, setRecs] = useState<SearchResult[]>([]);
 
   const [epPage, setEpPage] = useState(0);
@@ -691,7 +692,6 @@ function DuanjuPlayClient() {
   // 等数据到了才跳过去；锁住就不会来回跳。
   const seekTargetRef = useRef<{ t: number; until: number } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const measuredRef = useRef(false);
   const customAdFilterCodeRef = useRef('');
 
   // 后台配置的自定义去广告代码：取一次，供 hls loader 每次请求读取
@@ -749,21 +749,14 @@ function DuanjuPlayClient() {
     let cancelled = false;
     (async () => {
       try {
-        let url = appendSpecialSourceParam(
-          `/api/source-detail?source=${encodeURIComponent(sourceParam)}&id=${encodeURIComponent(idParam)}&title=${encodeURIComponent(titleParam)}`
-        );
-        if (fileNameParam) url += `&fileName=${encodeURIComponent(fileNameParam)}`;
-        const res = await fetch(url);
-        if (!res.ok) throw new Error('获取视频详情失败');
-        const data = (await res.json()) as SearchResult;
+        const initialRecord = !episodeParam ? getPlayRecord(sourceParam, idParam) : null;
+        const data = await getFreshEpisodeDetail(sourceParam, idParam, isSpecialSourceContext(), fileNameParam);
         if (cancelled) return;
         if (!data || !Array.isArray(data.episodes) || data.episodes.length === 0) {
           throw new Error('未获取到剧集信息');
         }
         setDetail(data);
         setSources([data]);
-        setSrcInfo({});
-        measuredRef.current = false;
         setDrawer('');
         setSeekHold(false);
         setTime(0);
@@ -789,8 +782,9 @@ function DuanjuPlayClient() {
           startTime = resumeTimeFor(contentTypeKey, startIndex);
         } else {
           try {
-            const records = await getAllPlayRecords();
-            const rec = records[generateStorageKey(data.source, data.id)];
+            const rec = await (initialRecord && data.source === sourceParam && data.id === idParam
+              ? initialRecord : getPlayRecord(data.source, data.id));
+            if (cancelled) return;
             if (rec && rec.index >= 1 && rec.index <= data.episodes.length) {
               startIndex = rec.index - 1;
               // 全局记录也可能停在结尾附近，同样按「看完」规则从头开始
@@ -806,12 +800,10 @@ function DuanjuPlayClient() {
         // 触发当前集 video 重新绑定，好把续播位置应用上去
         setVideoTick((t) => t + 1);
 
-        // 收藏态
-        try {
-          setFav(await isFavorited(data.source, data.id));
-        } catch {
-          /* 忽略 */
-        }
+        // 收藏状态不阻塞起播。
+        void isFavorited(data.source, data.id)
+          .then(value => { if (!cancelled) setFav(value); })
+          .catch(() => undefined);
       } catch (e) {
         if (!cancelled) setError((e as Error).message || '加载失败');
       } finally {
@@ -1088,7 +1080,7 @@ function DuanjuPlayClient() {
         } catch {
           /* noop */
         }
-        v.play().catch(() => {});
+        v.play().catch(() => undefined);
         return;
       }
       if (episodeIndexRef.current < total - 1) {
@@ -1161,7 +1153,7 @@ function DuanjuPlayClient() {
         } catch {
           /* noop */
         }
-        v.play().catch(() => {});
+        v.play().catch(() => undefined);
       } else {
         v.pause();
       }
@@ -1169,18 +1161,13 @@ function DuanjuPlayClient() {
   }, [episodeIndex, preplay, speed, videoTick]);
 
   /* ---------- 5. 其它源（换源）与推荐 ---------- */
-  const searchTitle = titleParam || detail?.title || '';
+  const searchTitle = searchParams.get('stitle') || titleParam || detail?.title || '';
   useEffect(() => {
     if (!detail || !searchTitle) return;
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch(
-          appendSpecialSourceParam(`/api/search?q=${encodeURIComponent(searchTitle)}`)
-        );
-        if (!res.ok) return;
-        const data = await res.json();
-        const list: SearchResult[] = Array.isArray(data?.results) ? data.results : [];
+        const list = await getPlaybackSources(searchTitle);
         if (cancelled) return;
         const related = list.filter(
           (r) =>
@@ -1220,59 +1207,6 @@ function DuanjuPlayClient() {
       cancelled = true;
     };
   }, [sourceParam, idParam]);
-
-  /* 逐个源跑测速（并发 3），像 play 页那样 */
-  const measureSources = useCallback(async (list: SearchResult[]) => {
-    const keyOf = (s: SearchResult) => `${s.source}-${s.id}`;
-    setSrcInfo((prev) => {
-      const next = { ...prev };
-      list.forEach((s) => {
-        if (!next[keyOf(s)]) next[keyOf(s)] = { state: 'measuring' };
-      });
-      return next;
-    });
-
-    const queue = list.slice();
-    const worker = async () => {
-      while (queue.length) {
-        const s = queue.shift();
-        if (!s) break;
-        const url = s.episodes?.[0];
-        if (!url || !/^https?:/i.test(url)) {
-          setSrcInfo((p) => ({ ...p, [keyOf(s)]: { state: 'error', label: '无法测速' } }));
-          continue;
-        }
-        try {
-          const info = await getVideoResolutionFromM3u8(url, 6000);
-          setSrcInfo((p) => ({
-            ...p,
-            [keyOf(s)]: {
-              state: 'done',
-              quality: info.quality,
-              speed: info.loadSpeed,
-              ping: info.pingTime,
-              bitrate: info.bitrate,
-            },
-          }));
-        } catch (e) {
-          const t = (e as { type?: string })?.type;
-          setSrcInfo((p) => ({
-            ...p,
-            [keyOf(s)]: { state: 'error', label: t === 'timeout' ? '超时' : '无法访问' },
-          }));
-        }
-      }
-    };
-    await Promise.all([worker(), worker(), worker()]);
-  }, []);
-
-  const openSrcDrawer = useCallback(() => {
-    setDrawer('src');
-    if (!measuredRef.current) {
-      measuredRef.current = true;
-      void measureSources(sources);
-    }
-  }, [sources, measureSources]);
 
   /* ---------- 收藏 / 清屏 / 倍速 / 去广告 ---------- */
   const toggleFav = useCallback(async () => {
@@ -1336,7 +1270,7 @@ function DuanjuPlayClient() {
       } else if (request) {
         const p = request.call(el);
         // 老 webkit 的 request* 返回 undefined，新的是 Promise
-        if (p && typeof p.catch === 'function') p.catch(() => {});
+        if (p && typeof p.catch === 'function') p.catch(() => undefined);
       }
       // 既没进过全屏、又没有 API（如 iOS 上的老 WebView）：什么都不做
     } catch {
@@ -1361,7 +1295,7 @@ function DuanjuPlayClient() {
       videoRefs.current[episodeIndexRef.current] ||
       (preplayRef.current != null ? videoRefs.current[preplayRef.current] : null);
     if (!v) return;
-    if (v.paused) v.play().catch(() => {});
+    if (v.paused) v.play().catch(() => undefined);
     else v.pause();
   }, []);
 
@@ -1810,7 +1744,7 @@ function DuanjuPlayClient() {
             </span>
             <span className='lab'>{fav ? '已收藏' : '收藏'}</span>
           </button>
-          <button className='railbtn' title='换源' aria-label='换源' onClick={openSrcDrawer}>
+          <button className='railbtn' title='换源' aria-label='换源' onClick={() => setDrawer('src')}>
             <span className='bubble'>
               <svg width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round'>
                 <path d='M3 12a9 9 0 0 1 15-6.7L21 8' />
@@ -1975,12 +1909,10 @@ function DuanjuPlayClient() {
           <span className='dsub'>{detail?.source_name || ''}</span>
           <button
             className='retest'
-            onClick={() => {
-              setSrcInfo({});
-              void measureSources(sources);
-            }}
+            disabled={isInitialTesting || isRetestingAll}
+            onClick={retestAllSources}
           >
-            全部重测
+            {isInitialTesting || isRetestingAll ? '测速中…' : '全部重测'}
           </button>
           <button className='dclose' aria-label='关闭' onClick={() => setDrawer('')}>
             <svg width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2.4' strokeLinecap='round'>
@@ -1991,7 +1923,7 @@ function DuanjuPlayClient() {
         <div className='dbody'>
           {sources.map((s) => {
             const key = `${s.source}-${s.id}`;
-            const info = srcInfo[key];
+            const info = videoInfoMap.get(key);
             const isCur = key === currentKey;
             return (
               <button
@@ -2012,22 +1944,24 @@ function DuanjuPlayClient() {
                 </span>
                 <span className='meta'>
                   <span className='srtop'>
-                    {info?.state === 'done' && (
+                    {info && !info.hasError && (
                       <span className={`qn ${qualityLabel(info.quality)}`}>{info.quality}</span>
                     )}
                     <span className='sn'>{s.source_name || s.source}</span>
                     <span className='cnt'>{s.episodes?.length || 0} 集</span>
                   </span>
-                  {!info || info.state === 'measuring' ? (
-                    <span className='stats measuring'>测速中…</span>
-                  ) : info.state === 'error' ? (
+                  {!info ? (
+                    <span className='stats measuring'>
+                      {!s.episodes?.[episodeIndex] ? '暂无本集地址' : autoProbe || isRetestingAll ? '测速中…' : '未测速'}
+                    </span>
+                  ) : info.hasError ? (
                     <span className='stats'>
-                      <span className='err'>{info.label}</span>
+                      <span className='err'>{info.errorType === 'timeout' ? '超时' : '无法访问'}</span>
                     </span>
                   ) : (
                     <span className='stats'>
-                      <span className='sp'>{info.speed}</span>
-                      <span className='pg'>{info.ping}ms</span>
+                      <span className='sp'>{info.loadSpeed}</span>
+                      <span className='pg'>{info.pingTime}ms</span>
                       <span className='br'>{info.bitrate}</span>
                     </span>
                   )}

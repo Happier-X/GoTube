@@ -1,37 +1,6 @@
 import { getFreshEpisodeDetail } from '@/lib/episode-detail.client';
-import { isEpisodeCacheFresh } from '@/lib/episode-freshness';
-import { SearchResult } from '@/lib/types';
-
-type SearchCachePayload = {
-  status: 'complete' | 'partial';
-  results: SearchResult[];
-  query: string;
-  updatedAt: number;
-};
-
-function getCachedSearchResults(query?: string | null) {
-  const keyword = query?.trim();
-  if (!keyword || typeof window === 'undefined') return null;
-  try {
-    const cached = sessionStorage.getItem(`search_cache_${keyword}`);
-    if (!cached) return null;
-    const parsed = JSON.parse(cached) as SearchCachePayload;
-    if (isEpisodeCacheFresh(parsed.updatedAt) && Array.isArray(parsed.results) && parsed.results.length > 0) return parsed.results;
-  } catch {
-    // ignore invalid cache
-  }
-  return null;
-}
-
-async function fetchSearchResults(query: string) {
-  const cached = getCachedSearchResults(query);
-  if (cached) return cached;
-
-  const res = await fetch(`/api/search?q=${encodeURIComponent(query)}&fresh=1`, { cache: 'no-store' });
-  if (!res.ok) throw new Error('搜索播放源失败');
-  const data = await res.json();
-  return (data.results || []) as SearchResult[];
-}
+import { getPlaybackSources } from '@/lib/playback-search.client';
+import type { SearchResult } from '@/lib/types';
 
 export async function fetchTVDetail(params: {
   source?: string | null;
@@ -40,31 +9,13 @@ export async function fetchTVDetail(params: {
   fileName?: string | null;
 }): Promise<{ detail: SearchResult; sources: SearchResult[] }> {
   const { source, id, title, fileName } = params;
-
   if (source && id) {
-    const qs = new URLSearchParams({ source, id, title: title || '', fresh: '1' });
-    if (fileName) qs.set('fileName', fileName);
-    const res = await fetch(`/api/source-detail?${qs.toString()}`, { cache: 'no-store' });
-    if (!res.ok) throw new Error('获取视频详情失败');
-    const detail = (await res.json()) as SearchResult;
-    let sources: SearchResult[] = [detail];
-    const searchTitle = title || detail.title;
-    if (searchTitle) {
-      try {
-        const list = await fetchSearchResults(searchTitle);
-        sources = [
-          detail,
-          ...list.filter((item) => !(item.source === detail.source && item.id === detail.id)),
-        ];
-      } catch {
-        // 换源搜索失败不影响当前播放
-      }
-    }
-    return { detail, sources };
+    const detail = await getFreshEpisodeDetail(source, id, false, fileName || '');
+    return { detail, sources: [detail] };
   }
 
   if (!title) throw new Error('缺少片名');
-  const sources = await fetchSearchResults(title);
+  const sources = await getPlaybackSources(title, false);
   if (sources.length === 0) throw new Error('未找到播放源');
   let detail = sources[0];
   try {
@@ -72,15 +23,23 @@ export async function fetchTVDetail(params: {
   } catch {
     // 详情源不可用时仍保留搜索返回的可播放结果。
   }
-  return { detail, sources };
+  return { detail, sources: [detail, ...sources.slice(1)] };
 }
 
-export async function resolveTVEpisodeUrl(rawUrl: string, source?: string, proxyMode?: boolean) {
+// 指定播放源时先显示当前剧集。仅页面需要候选列表，测速和切源不重复搜全站。
+export async function fetchTVAlternates(detail: SearchResult, title?: string | null) {
+  const results = await getPlaybackSources(title || detail.title, false);
+  return [detail, ...results.filter(item =>
+    item.source !== detail.source || item.id !== detail.id
+  )];
+}
+
+export async function resolveTVEpisodeUrl(rawUrl: string, source?: string, proxyMode?: boolean, signal?: AbortSignal) {
   let url = rawUrl;
   const lazyPrefixes = ['/api/source-script/play'];
   if (lazyPrefixes.some((prefix) => url.startsWith(prefix))) {
     const separator = url.includes('?') ? '&' : '?';
-    const res = await fetch(`${url}${separator}format=json`, { cache: 'no-store' });
+    const res = await fetch(`${url}${separator}format=json`, { cache: 'no-store', signal });
     const data = await res.json();
     if (data.url) url = data.url;
   }

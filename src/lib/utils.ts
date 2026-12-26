@@ -131,7 +131,7 @@ export function getDoubanImageFallbackUrl(originalUrl: string): string | null {
   return backupUrl;
 }
 
-function isBangumiImageUrl(url: string): boolean {
+export function isBangumiImageUrl(url: string): boolean {
   try {
     const hostname = new URL(url).hostname.toLowerCase();
     return (
@@ -706,15 +706,18 @@ export class SpeedTestError extends Error {
  */
 export async function getVideoResolutionFromM3u8(
   m3u8Url: string,
-  timeoutMs = 6000
+  timeoutMs = 6000,
+  signal?: AbortSignal
 ): Promise<{
   quality: string; // 如720p、1080p等
   loadSpeed: string; // 自动转换为KB/s或MB/s
   pingTime: number; // 网络延迟（毫秒）
   bitrate: string; // 视频码率（如 "2.5 Mbps"）
 }> {
+  if (signal?.aborted) throw new DOMException('测速已取消', 'AbortError');
   try {
     const { default: Hls } = await import('hls.js');
+    if (signal?.aborted) throw new DOMException('测速已取消', 'AbortError');
 
     // 直接使用m3u8 URL作为视频源，避免CORS问题
     return new Promise((resolve, reject) => {
@@ -722,21 +725,30 @@ export async function getVideoResolutionFromM3u8(
       video.muted = true;
       video.preload = 'metadata';
 
-      // 测量网络延迟（ping时间） - 使用m3u8 URL而不是ts文件
       const pingStart = performance.now();
       let pingTime = 0;
-
-      // 测量ping时间（使用m3u8 URL）
-      fetch(m3u8Url, { method: 'HEAD', mode: 'no-cors' })
-        .then(() => {
-          pingTime = performance.now() - pingStart;
-        })
-        .catch(() => {
-          pingTime = performance.now() - pingStart; // 记录到失败为止的时间
-        });
-
-      // 固定使用hls.js加载
-      const hls = new Hls();
+      const hls = new Hls({ maxBufferLength: 1, maxMaxBufferLength: 1 });
+      // 复用清单请求的首字节耗时，避免为每个候选额外请求一次 HEAD。
+      hls.on(Hls.Events.MANIFEST_LOADED, (_, data) => {
+        const timing = data.stats?.loading;
+        const elapsed = timing && timing.first - timing.start;
+        pingTime = elapsed && elapsed > 0 ? elapsed : performance.now() - pingStart;
+      });
+      let finished = false;
+      const cleanup = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timeout);
+        signal?.removeEventListener('abort', cancel);
+        video.onerror = null;
+        video.onloadedmetadata = null;
+        hls.destroy();
+        video.remove();
+      };
+      const cancel = () => {
+        cleanup();
+        reject(new DOMException('测速已取消', 'AbortError'));
+      };
 
       let actualLoadSpeed = '未知';
       let hasSpeedCalculated = false;
@@ -768,9 +780,7 @@ export async function getVideoResolutionFromM3u8(
               : `${Math.round(estimatedBitrate / 1000)} Kbps`
             : '未知';
 
-        hls.destroy();
-        video.remove();
-
+        cleanup();
         resolve({
           quality,
           loadSpeed: actualLoadSpeed,
@@ -784,8 +794,7 @@ export async function getVideoResolutionFromM3u8(
         if (hasMetadataLoaded || hasSpeedCalculated) {
           resolveCurrentState();
         } else {
-          hls.destroy();
-          video.remove();
+          cleanup();
           reject(
             new SpeedTestError('timeout', 'Timeout loading video metadata')
           );
@@ -793,9 +802,7 @@ export async function getVideoResolutionFromM3u8(
       }, timeoutMs);
 
       video.onerror = () => {
-        clearTimeout(timeout);
-        hls.destroy();
-        video.remove();
+        cleanup();
         reject(
           new SpeedTestError('unreachable', 'Failed to load video metadata')
         );
@@ -809,7 +816,6 @@ export async function getVideoResolutionFromM3u8(
           hasMetadataLoaded &&
           (hasSpeedCalculated || actualLoadSpeed !== '未知')
         ) {
-          clearTimeout(timeout);
           resolveCurrentState();
         }
       };
@@ -822,6 +828,7 @@ export async function getVideoResolutionFromM3u8(
       // 监听片段加载完成，只需首个分片即可计算速度
       hls.on(Hls.Events.FRAG_LOADED, (event: any, data: any) => {
         if (
+          data?.frag?.sn !== 'initSegment' &&
           fragmentStartTime > 0 &&
           data &&
           data.payload &&
@@ -867,20 +874,9 @@ export async function getVideoResolutionFromM3u8(
         }
       });
 
-      // 为分片请求添加时间戳参数破除浏览器缓存
-      hls.config.xhrSetup = function (xhr: XMLHttpRequest, url: string) {
-        const urlWithTimestamp = url.includes('?')
-          ? `${url}&_t=${Date.now()}`
-          : `${url}?_t=${Date.now()}`;
-        xhr.open('GET', urlWithTimestamp, true);
-      };
-
-      hls.loadSource(m3u8Url);
-      hls.attachMedia(video);
-
       // 监听hls.js错误
       hls.on(Hls.Events.ERROR, (event: any, data: any) => {
-        console.error('HLS错误:', data);
+        if (finished) return;
         if (data.fatal) {
           const statusCode = data.response?.code || data.response?.status;
           // 防止 415 代理兜底熔断导致正常的二进制源在优选逻辑中被剔除
@@ -892,21 +888,17 @@ export async function getVideoResolutionFromM3u8(
             console.log(
               '[测速] 测速通道嗅探到这是底层的媒体流文件，免测速通过'
             );
-            clearTimeout(timeout);
-            hls.destroy();
-            video.remove();
+            cleanup();
             resolve({
               quality: '原生画质',
               loadSpeed: '直连',
-              pingTime: 10,
+              pingTime: Math.round(performance.now() - pingStart),
               bitrate: '未知',
             });
             return;
           }
 
-          clearTimeout(timeout);
-          hls.destroy();
-          video.remove();
+          cleanup();
           // HLS 的 *TimeOut 类 details（manifestLoadTimeOut 等）归为超时，
           // 其余致命错误（网络不可达、404、解析失败）归为无法访问
           const details =
@@ -926,8 +918,19 @@ export async function getVideoResolutionFromM3u8(
         hasMetadataLoaded = true;
         checkAndResolve(); // 尝试返回结果
       };
+
+      // 保留原始 URL 和签名，允许随后播放复用浏览器已缓存的分片。
+      signal?.addEventListener('abort', cancel, { once: true });
+      try {
+        hls.loadSource(m3u8Url);
+        if (!finished) hls.attachMedia(video);
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
     });
   } catch (error) {
+    if (signal?.aborted) throw new DOMException('测速已取消', 'AbortError');
     throw new Error(
       `Error getting video resolution: ${
         error instanceof Error ? error.message : String(error)

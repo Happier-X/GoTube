@@ -5,32 +5,13 @@ import { useRouter } from 'next/navigation';
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 
 import { addSearchHistory, getSearchHistory } from '@/lib/db.client';
+import { getPlaybackSources } from '@/lib/playback-search.client';
 import { SearchResult } from '@/lib/types';
 import { processImageUrl } from '@/lib/utils';
 
 import TVLayout from '@/components/tv/TVLayout';
 
 const hot = ['庆余年', '流浪地球', '繁花', '甄嬛传', '鬼灭之刃', '歌手', '三体', '权力的游戏'];
-
-function getSearchCacheKey(query: string) {
-  return `search_cache_${query.trim()}`;
-}
-
-function setCachedSearchResults(query: string, nextResults: SearchResult[]) {
-  try {
-    sessionStorage.setItem(
-      getSearchCacheKey(query),
-      JSON.stringify({
-        status: 'complete',
-        results: nextResults,
-        query: query.trim(),
-        updatedAt: Date.now(),
-      })
-    );
-  } catch {
-    // ignore storage failures
-  }
-}
 
 type TVSearchDisplayItem = {
   key: string;
@@ -80,6 +61,7 @@ export default function TVSearchPage() {
   const [searched, setSearched] = useState('');
   const [error, setError] = useState('');
   const firstResultRef = useRef<HTMLButtonElement | null>(null);
+  const searchRequest = useRef(0);
   const router = useRouter();
 
   useEffect(() => {
@@ -89,26 +71,22 @@ export default function TVSearchPage() {
   const runSearch = (value: string) => {
     const q = value.trim();
     if (!q) return;
+    const request = ++searchRequest.current;
     setKeyword(q);
     setSearched(q);
     setLoading(true);
     setError('');
     setResults([]);
     addSearchHistory(q).catch(() => undefined);
-    fetch(`/api/search?q=${encodeURIComponent(q)}&fresh=1`, { cache: 'no-store' })
-      .then((response) => {
-        if (!response.ok) throw new Error('搜索失败');
-        return response.json();
-      })
-      .then((data) => {
-        const nextResults = Array.isArray(data.results) ? data.results : [];
-        setResults(nextResults);
-        setCachedSearchResults(q, nextResults);
-      })
+    getPlaybackSources(q, false, {
+      onProgress: list => { if (request === searchRequest.current) setResults(list); },
+    })
+      .then(list => { if (request === searchRequest.current) setResults(list); })
       .catch((err) => {
+        if (request !== searchRequest.current) return;
         setError(err instanceof Error ? err.message : '搜索失败');
       })
-      .finally(() => setLoading(false));
+      .finally(() => { if (request === searchRequest.current) setLoading(false); });
   };
 
   const submit = (event?: FormEvent) => {
@@ -152,13 +130,15 @@ export default function TVSearchPage() {
     });
   }, [results]);
 
+  const hasResults = displayResults.length > 0;
   useEffect(() => {
-    if (loading || error || displayResults.length === 0) return;
-    window.requestAnimationFrame(() => {
+    if (error || !hasResults) return;
+    const frame = window.requestAnimationFrame(() => {
       firstResultRef.current?.focus({ preventScroll: true });
       firstResultRef.current?.scrollIntoView({ block: 'center', inline: 'nearest' });
     });
-  }, [displayResults.length, error, loading]);
+    return () => window.cancelAnimationFrame(frame);
+  }, [hasResults, error, searched]);
 
   return (
     <TVLayout>
@@ -189,7 +169,7 @@ export default function TVSearchPage() {
           </div>
           {error ? (
             <div className='rounded-3xl border border-red-500/40 bg-red-950/40 p-8 text-2xl font-bold text-red-100'>{error}</div>
-          ) : loading ? null : displayResults.length === 0 ? (
+          ) : loading && !hasResults ? null : !hasResults ? (
             <div className='rounded-3xl border border-white/10 bg-white/[0.06] p-8 text-2xl font-bold text-slate-300'>未找到相关结果</div>
           ) : (
             <div className='grid grid-cols-2 gap-5 lg:grid-cols-4'>

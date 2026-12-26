@@ -127,27 +127,27 @@ export default async function RootLayout({
   let analyticsScriptUrl = '';
   let analyticsWebsiteId = '';
   let analyticsCustomScript = '';
-  let advancedRecommendationEnabled = false;
   let localSettingsSyncMode: 'off' | 'manual' | 'auto' = 'off';
   // 特殊源名单：供客户端按入口隔离收藏与播放记录。
   // 入口开关是本机 cookie，与存储模式无关，所以 localstorage 模式也要注入；
   // getConfig() 有模块级缓存，generateMetadata 里已经调过一次，这里不产生额外读取。
-  const specialSourceApis = (await getConfig()).SpecialSourceApis || [];
-  let userFeatureAccess =
-    storageType === 'localstorage'
-      ? await getUserFeatureAccess(process.env.USERNAME || 'localstorage-owner')
-      : await getUserFeatureAccess(null);
+  const config = await getConfig();
+  const specialSourceApis = config.SpecialSourceApis || [];
+  const local = storageType === 'localstorage';
+  const username = local
+    ? process.env.USERNAME || 'localstorage-owner'
+    : parseAuthInfo((await cookies()).get('auth')?.value)?.username;
+  const [userFeatureAccess, enabledScripts] = await Promise.all([
+    getUserFeatureAccess(username),
+    local ? [] : listEnabledSourceScripts(),
+  ]);
+  const advancedRecommendationEnabled = enabledScripts.length > 0;
   let customCategories = [] as {
     name: string;
     type: 'movie' | 'tv';
     query: string;
   }[];
   if (storageType !== 'localstorage') {
-    const cookieStore = await cookies();
-    const authInfo = parseAuthInfo(cookieStore.get('auth')?.value);
-    userFeatureAccess = await getUserFeatureAccess(authInfo?.username);
-
-    const config = await getConfig();
     siteName = config.SiteConfig.SiteName;
     announcement = config.SiteConfig.Announcement;
     announcementDisplayMode =
@@ -232,9 +232,6 @@ export default async function RootLayout({
     analyticsScriptUrl = config.SiteConfig?.AnalyticsScriptUrl || '';
     analyticsWebsiteId = config.SiteConfig?.AnalyticsWebsiteId || '';
     analyticsCustomScript = config.SiteConfig?.AnalyticsCustomScript || '';
-    // 高级推荐功能配置：存在已启用视频源脚本时显示
-    advancedRecommendationEnabled =
-      (await listEnabledSourceScripts()).length > 0;
     localSettingsSyncMode =
       config.SiteConfig?.LocalSettingsSyncMode === 'manual' ||
       config.SiteConfig?.LocalSettingsSyncMode === 'auto'

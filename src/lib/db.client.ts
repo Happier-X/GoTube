@@ -19,6 +19,7 @@ import { normalizeEpisodeFilterConfig } from './episode-filter';
 import {
   filterRecordsBySpecialSourceContext,
   isSpecialSourceContext,
+  isSpecialSourceKey,
 } from './special-source.client';
 import { isLoginPathname, resolveLoginPath } from './tv-mode';
 import { DanmakuFilterConfig, EpisodeFilterConfig, SkipConfig } from './types';
@@ -254,6 +255,7 @@ class HybridCacheManager {
    * 清理所有缓存
    */
   private clearAllCache(): void {
+    invalidateRecordReads();
     const keys = Object.keys(localStorage);
     keys.forEach((key) => {
       if (key.startsWith('moontv_cache_')) {
@@ -305,6 +307,7 @@ class HybridCacheManager {
    * 缓存播放记录
    */
   cachePlayRecords(data: Record<string, PlayRecord>): void {
+    invalidateRecordReads();
     const username = this.getCurrentUsername();
     if (!username) return;
 
@@ -430,6 +433,7 @@ class HybridCacheManager {
    * 清除指定用户的所有缓存
    */
   clearUserCache(username?: string): void {
+    invalidateRecordReads();
     const targetUsername = username || this.getCurrentUsername();
     if (!targetUsername) return;
 
@@ -646,8 +650,8 @@ export async function fetchWithAuth(
   return res;
 }
 
-async function fetchFromApi<T>(path: string): Promise<T> {
-  const res = await fetchWithAuth(path);
+async function fetchFromApi<T>(path: string, options?: RequestInit): Promise<T> {
+  const res = await fetchWithAuth(path, options);
   return (await res.json()) as T;
 }
 
@@ -730,6 +734,63 @@ async function getAllPlayRecordsRaw(): Promise<Record<string, PlayRecord>> {
  */
 export async function getAllPlayRecords(): Promise<Record<string, PlayRecord>> {
   return filterRecordsBySpecialSourceContext(await getAllPlayRecordsRaw());
+}
+
+// 详情页和播放页通常连续读取同一条记录。单条结果不能覆盖完整历史缓存。
+const pendingRecordReads = new Map<string, Promise<PlayRecord | null>>();
+let lastRecordRead: {
+  scope: string;
+  value: PlayRecord | null;
+  expires: number;
+} | null = null;
+
+function invalidateRecordReads() {
+  lastRecordRead = null;
+  pendingRecordReads.clear();
+}
+
+export async function getPlayRecord(source: string, id: string): Promise<PlayRecord | null> {
+  if (typeof window === 'undefined' || !source || !id || source === 'directplay') return null;
+  const special = isSpecialSourceContext();
+  if (isSpecialSourceKey(source) !== special) return null;
+  const key = generateStorageKey(source, id);
+  if (STORAGE_TYPE === 'localstorage') return getCachedPlayRecordsSnapshotRaw()[key] ?? null;
+
+  const username = getAuthInfoFromBrowserCookie()?.username;
+  const scope = JSON.stringify([username, special, key]);
+  const cached = cacheManager.getCachedPlayRecords()?.[key];
+  if (cached && Date.now() - cached.save_time < 15000) return cached;
+  if (lastRecordRead?.scope === scope && lastRecordRead.expires > Date.now()) {
+    return lastRecordRead.value;
+  }
+  const pending = pendingRecordReads.get(scope);
+  if (pending) return pending;
+
+  const sameContext = () => username === getAuthInfoFromBrowserCookie()?.username &&
+    special === isSpecialSourceContext() && special === isSpecialSourceKey(source);
+  // 本机已有可用进度时，限制等待跨设备同步的时间。
+  const controller = new AbortController();
+  const timeout = cached ? window.setTimeout(() => controller.abort(), 1200) : undefined;
+  const request = fetchFromApi<Record<string, PlayRecord>>(
+    `/api/playrecords?key=${encodeURIComponent(key)}`,
+    { signal: controller.signal }
+  ).then((records): PlayRecord | null => {
+    if (!sameContext()) return null;
+    if (pendingRecordReads.get(scope) !== request) {
+      // 等待期间发生了保存、删除或整表刷新，优先采用最新本地状态。
+      return getCachedPlayRecordsSnapshotRaw()[key] ?? null;
+    }
+    const remote = records[key] ?? null;
+    const value = remote && cached && cached.save_time > remote.save_time ? cached : remote;
+    lastRecordRead = { scope, value, expires: Date.now() + 15000 };
+    return value;
+  }).catch(() => sameContext() ? getCachedPlayRecordsSnapshotRaw()[key] ?? null : null)
+    .finally(() => {
+      window.clearTimeout(timeout);
+      if (pendingRecordReads.get(scope) === request) pendingRecordReads.delete(scope);
+    });
+  pendingRecordReads.set(scope, request);
+  return request;
 }
 
 /** 同 getAllPlayRecords，按当前入口过滤后返回缓存快照 */

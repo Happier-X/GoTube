@@ -2,7 +2,7 @@
 
 import { Settings } from 'lucide-react';
 import Link from 'next/link';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
 import { BackButton } from './BackButton';
@@ -20,7 +20,6 @@ interface PageLayoutProps {
 }
 
 const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLayout = false }: PageLayoutProps) => {
-  const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { entries } = useCinemaNavigation();
@@ -36,7 +35,7 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
   const isLivePath = pathname === '/live' || pathname === '/web-live';
   const isPlayOrLive = ['/play', '/live'].includes(activePath);
   const mainNavItems = [
-    { label: '首页', href: '/', active: pathname === '/' },
+    { label: '推荐', href: '/', active: pathname === '/' },
     { label: '电视剧', href: '/douban?type=tv', active: isDouban && activeType === 'tv' && activeCategory !== 'tv_documentary' },
     { label: '电影', href: '/douban?type=movie', active: isDouban && activeType === 'movie' },
     { label: '综艺', href: '/douban?type=show', active: isDouban && activeType === 'show' },
@@ -44,11 +43,6 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
     { label: '纪录片', href: '/douban?type=tv&category=tv_documentary', active: isDouban && activeType === 'tv' && activeCategory === 'tv_documentary' },
     { label: '短剧', href: '/short-drama', active: pathname === '/short-drama' || pathname.startsWith('/short-drama/') || pathname === '/duanju' || pathname.startsWith('/duanju/') },
   ];
-
-  useEffect(() => {
-    router.prefetch('/search');
-    router.prefetch('/play');
-  }, [router]);
 
   useEffect(() => {
     if (!homeLayout) {

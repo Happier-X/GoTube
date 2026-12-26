@@ -23,8 +23,8 @@ import { generateStorageKey, getCachedPlayRecordsSnapshot } from '@/lib/db.clien
 import { isEpisodeHiddenByFilter } from '@/lib/episode-filter';
 import { loadAllLocalEpisodeProgressRecords } from '@/lib/episode-progress';
 import { EpisodeFilterConfig,SearchResult } from '@/lib/types';
-import { getVideoResolutionFromM3u8, SpeedTestError } from '@/lib/utils';
-import type { SpeedTestErrorType } from '@/lib/utils';
+import { useSourceProbes } from '@/hooks/useSourceProbes';
+import type { VideoInfo } from '@/hooks/useSourceProbes';
 
 import DanmakuPanel from '@/components/DanmakuPanel';
 import EpisodeFilterSettings from '@/components/EpisodeFilterSettings';
@@ -242,16 +242,6 @@ const EpisodeListItem: React.FC<EpisodeListItemProps> = ({
   );
 };
 
-// 定义视频信息类型
-interface VideoInfo {
-  quality: string;
-  loadSpeed: string;
-  pingTime: number;
-  bitrate: string; // 视频码率
-  hasError?: boolean; // 添加错误状态标识
-  errorType?: SpeedTestErrorType; // 失败类型：超时 / 无法访问
-}
-
 interface EpisodeSelectorProps {
   /** 总集数 */
   totalEpisodes: number;
@@ -427,23 +417,6 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
 
   const pageCount = episodeGroupsAsc.length;
 
-  // 存储每个源的视频信息
-  const [videoInfoMap, setVideoInfoMap] = useState<Map<string, VideoInfo>>(
-    new Map()
-  );
-  const [attemptedSources, setAttemptedSources] = useState<Set<string>>(
-    new Set()
-  );
-  // 存储正在重新测试的源
-  const [retestingSources, setRetestingSources] = useState<Set<string>>(
-    new Set()
-  );
-  // 标记初始测速是否已完成
-  const [initialTestingCompleted, setInitialTestingCompleted] = useState(false);
-  // 标记是否正在进行全部重测
-  const [isRetestingAll, setIsRetestingAll] = useState(false);
-  // 标记是否正在进行初始测速
-  const [isInitialTesting, setIsInitialTesting] = useState(false);
   const [watchedEpisodes, setWatchedEpisodes] = useState<Set<number>>(new Set());
   // 选集按钮长按/右键：原集名 popup（样式参考标题上方 aka 提示）
   const [episodeNamePopup, setEpisodeNamePopup] =
@@ -510,19 +483,6 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
   useEffect(() => {
     return () => clearEpisodeNamePopupTimer();
   }, [clearEpisodeNamePopupTimer]);
-
-  // 使用 ref 来避免闭包问题
-  const attemptedSourcesRef = useRef<Set<string>>(new Set());
-  const videoInfoMapRef = useRef<Map<string, VideoInfo>>(new Map());
-
-  // 同步状态到 ref
-  useEffect(() => {
-    attemptedSourcesRef.current = attemptedSources;
-  }, [attemptedSources]);
-
-  useEffect(() => {
-    videoInfoMapRef.current = videoInfoMap;
-  }, [videoInfoMap]);
 
   useEffect(() => {
     if (
@@ -620,16 +580,13 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
     return true;
   });
 
-  // 读取测速超时设置，默认4秒
-  const [speedTestTimeout] = useState<number>(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem('speedTestTimeout');
-      if (saved !== null) {
-        return Number(saved);
-      }
-    }
-    return 4000;
-  });
+  const {
+    videoInfoMap, retestingSources, isRetestingAll, isInitialTesting,
+    initialTestingCompleted, retestAllSources, retestSource,
+  } = useSourceProbes(
+    activeTab === 'sources' && requestedTab !== null,
+    optimizationEnabled, value - 1, availableSources, precomputedVideoInfo
+  );
 
   // 集数过滤逻辑
   const isEpisodeFiltered = useCallback(
@@ -664,175 +621,6 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
       setCurrentPage(nextPage);
     }
   }, [episodeGroupsAsc, totalEpisodes, value]);
-
-  // 获取视频信息的函数 - 移除 attemptedSources 依赖避免不必要的重新创建
-  const getVideoInfo = useCallback(async (source: SearchResult) => {
-    const sourceKey = `${source.source}-${source.id}`;
-
-    // 使用 ref 获取最新的状态，避免闭包问题
-    if (attemptedSourcesRef.current.has(sourceKey)) {
-      return;
-    }
-
-    // 获取第一集的URL
-    if (!source.episodes || source.episodes.length === 0) {
-      return;
-    }
-    const episodeUrl =
-      source.episodes.length > 1 ? source.episodes[1] : source.episodes[0];
-
-    // 标记为已尝试
-    setAttemptedSources((prev) => new Set(prev).add(sourceKey));
-
-    try {
-      const info = await getVideoResolutionFromM3u8(episodeUrl, speedTestTimeout);
-      setVideoInfoMap((prev) => new Map(prev).set(sourceKey, info));
-    } catch (error) {
-      // 失败时保存错误状态，并区分超时与无法访问
-      const errorType: SpeedTestErrorType =
-        error instanceof SpeedTestError ? error.type : 'unreachable';
-      setVideoInfoMap((prev) =>
-        new Map(prev).set(sourceKey, {
-          quality: '错误',
-          loadSpeed: '未知',
-          pingTime: 0,
-          bitrate: '未知',
-          hasError: true,
-          errorType,
-        })
-      );
-    }
-  }, [speedTestTimeout]);
-
-  // 重测所有源的函数
-  const retestAllSources = useCallback(async () => {
-    if (!availableSources || availableSources.length === 0) return;
-
-    setIsRetestingAll(true);
-
-    // 清空之前的测速结果
-    setVideoInfoMap(new Map());
-    setAttemptedSources(new Set());
-    attemptedSourcesRef.current = new Set();
-    videoInfoMapRef.current = new Map();
-
-    const sourcesToTest = availableSources;
-
-    // 分批测速，每批最多5个
-    const batchSize = 5;
-    for (let i = 0; i < sourcesToTest.length; i += batchSize) {
-      const batch = sourcesToTest.slice(i, i + batchSize);
-      await Promise.all(batch.map(source => getVideoInfo(source)));
-    }
-
-    setIsRetestingAll(false);
-  }, [availableSources, getVideoInfo]);
-
-  // 当有预计算结果时，先合并到videoInfoMap中
-  useEffect(() => {
-    if (precomputedVideoInfo && precomputedVideoInfo.size > 0) {
-      // 原子性地更新两个状态，避免时序问题
-      setVideoInfoMap((prev) => {
-        const newMap = new Map(prev);
-        precomputedVideoInfo.forEach((value, key) => {
-          newMap.set(key, value);
-        });
-        return newMap;
-      });
-
-      setAttemptedSources((prev) => {
-        const newSet = new Set(prev);
-        precomputedVideoInfo.forEach((info, key) => {
-          if (!info.hasError) {
-            newSet.add(key);
-          }
-        });
-        return newSet;
-      });
-
-      // 同步更新 ref，确保 getVideoInfo 能立即看到更新
-      precomputedVideoInfo.forEach((info, key) => {
-        if (!info.hasError) {
-          attemptedSourcesRef.current.add(key);
-        }
-      });
-    }
-  }, [precomputedVideoInfo]);
-
-  // 当切换到换源tab并且有源数据时，异步获取视频信息 - 移除 attemptedSources 依赖避免循环触发
-  useEffect(() => {
-    const fetchVideoInfosInBatches = async () => {
-      if (
-        !optimizationEnabled || // 若关闭测速则直接退出
-        activeTab !== 'sources' ||
-        availableSources.length === 0
-      )
-        return;
-
-      // 筛选出尚未测速的播放源
-      const pendingSources = availableSources.filter((source) => {
-        const sourceKey = `${source.source}-${source.id}`;
-        return !attemptedSourcesRef.current.has(sourceKey);
-      });
-
-      if (pendingSources.length === 0) return;
-
-      // 标记开始初始测速
-      setIsInitialTesting(true);
-
-      const batchSize = Math.ceil(pendingSources.length / 2);
-
-      for (let start = 0; start < pendingSources.length; start += batchSize) {
-        const batch = pendingSources.slice(start, start + batchSize);
-        await Promise.all(batch.map(getVideoInfo));
-      }
-
-      // 初始测速完成后，标记为已完成
-      setIsInitialTesting(false);
-      if (!initialTestingCompleted) {
-        setInitialTestingCompleted(true);
-      }
-    };
-
-    fetchVideoInfosInBatches();
-    // 依赖项保持与之前一致
-  }, [activeTab, availableSources, getVideoInfo, optimizationEnabled, initialTestingCompleted, currentSource]);
-
-  // 监听后台加载完成，触发自动测速
-  const prevBackgroundLoadingRef = useRef<boolean>(false);
-  useEffect(() => {
-    // 当后台加载从 true 变为 false 时（即加载完成）
-    if (prevBackgroundLoadingRef.current && !backgroundSourcesLoading) {
-      // 如果当前选项卡在换源位置，触发测速
-      if (activeTab === 'sources' && optimizationEnabled) {
-        // 筛选出尚未测速的播放源
-        const pendingSources = availableSources.filter((source) => {
-          const sourceKey = `${source.source}-${source.id}`;
-          return !attemptedSourcesRef.current.has(sourceKey);
-        });
-
-        if (pendingSources.length > 0) {
-          const batchSize = Math.ceil(pendingSources.length / 2);
-
-          const fetchInBatches = async () => {
-            for (let start = 0; start < pendingSources.length; start += batchSize) {
-              const batch = pendingSources.slice(start, start + batchSize);
-              await Promise.all(batch.map(getVideoInfo));
-            }
-
-            if (!initialTestingCompleted) {
-              setInitialTestingCompleted(true);
-            }
-          };
-
-          fetchInBatches();
-        }
-      }
-    }
-
-    // 更新前一次的加载状态
-    prevBackgroundLoadingRef.current = backgroundSourcesLoading;
-  }, [backgroundSourcesLoading, activeTab, availableSources, getVideoInfo, optimizationEnabled, initialTestingCompleted, currentSource]);
 
   // 根据 descending 状态决定分组标签的排序和内容
   const categories = useMemo(() => {
@@ -969,40 +757,6 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
     // 统一转换为 KB/s
     return unit === 'MB/s' ? value * 1024 : value;
   }, []);
-
-  // 重新测试单个源
-  const handleRetestSource = useCallback(
-    async (source: SearchResult, e: React.MouseEvent) => {
-      e.stopPropagation(); // 阻止事件冒泡，避免触发换源
-      const sourceKey = `${source.source}-${source.id}`;
-
-      // 标记为正在测试
-      setRetestingSources((prev) => new Set(prev).add(sourceKey));
-
-      // 从已尝试列表中移除，允许重新测试
-      setAttemptedSources((prev) => {
-        const newSet = new Set(prev);
-        newSet.delete(sourceKey);
-        return newSet;
-      });
-
-      // 同步更新 ref
-      attemptedSourcesRef.current.delete(sourceKey);
-
-      // 执行测试
-      try {
-        await getVideoInfo(source);
-      } finally {
-        // 无论成功或失败，都移除测试标记
-        setRetestingSources((prev) => {
-          const newSet = new Set(prev);
-          newSet.delete(sourceKey);
-          return newSet;
-        });
-      }
-    },
-    [getVideoInfo]
-  );
 
   const currentEpisodeGroup = episodeGroupsAsc[currentPage] ?? {
     label: '',
@@ -1566,7 +1320,10 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                               if (videoInfo) {
                                 return (
                                   <button
-                                    onClick={(e) => handleRetestSource(source, e)}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      retestSource(source);
+                                    }}
                                     disabled={isTesting}
                                     className={`text-xs font-medium transition-colors ${
                                       isTesting

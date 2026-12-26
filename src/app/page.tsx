@@ -5,6 +5,7 @@
 import { Suspense, useEffect, useState } from 'react';
 
 import { getDoubanCategories } from '@/lib/douban.client';
+import { loadHomeFeed } from '@/lib/home-feed';
 import { getGenreNames, getTMDBImageUrl, TMDBItem } from '@/lib/tmdb.client';
 import type { ShortDramaItem } from '@/lib/short-drama/types';
 import { DoubanItem } from '@/lib/types';
@@ -72,32 +73,34 @@ function HomeClient() {
   const [showHttpWarning, setShowHttpWarning] = useState(true);
 
   useEffect(() => {
-    const controller = new AbortController();
-    fetch('/api/tmdb/trending', { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) return;
-        const result = await response.json();
-        if (result.code !== 200 || !Array.isArray(result.list) || controller.signal.aborted) return;
-        const items: (TMDBItem & { genres?: string[] })[] = result.list;
-        setFeatures(items.filter((item) => item.title && item.backdrop_path && item.backdrop_path !== item.poster_path).map((feature) => ({
+    let active = true;
+    void loadHomeFeed<CinemaFeature>('homepage_features_v2', async () => {
+      const response = await fetch('/api/tmdb/trending');
+      if (!response.ok) return [];
+      const result = await response.json();
+      if (result.code !== 200 || !Array.isArray(result.list)) return [];
+      const items: (TMDBItem & { genres?: string[]; tags?: string[] })[] = result.list;
+      return items.filter((item) => item.title && item.backdrop_path && (result.source === 'TX' || item.backdrop_path !== item.poster_path)).map((feature) => ({
           title: feature.title,
-          tmdbId: feature.id,
+          doubanId: result.source === 'Douban' ? Number(feature.id) : undefined,
+          tmdbId: result.source === 'TMDB' ? feature.id : undefined,
           type: feature.media_type,
           backdrop: getTMDBImageUrl(feature.backdrop_path ?? null, 'w1280'),
           poster: getTMDBImageUrl(feature.poster_path),
-          genres: feature.genres?.slice(0, 3) || getGenreNames(feature.genre_ids, 3),
+          genres: (feature.genres || feature.tags)?.slice(0, 3) || getGenreNames(feature.genre_ids || [], 3),
           year: feature.release_date?.match(/^[0-9]{4}/)?.[0],
           rate:
             feature.vote_average > 0
               ? feature.vote_average.toFixed(1)
               : undefined,
           description: feature.overview,
-        })));
-      })
-      .catch(() => {
-        // The stage can still use the regular home recommendations.
-      });
-    return () => controller.abort();
+        }));
+    }, (items) => {
+      if (active) setFeatures(items);
+    }).catch(() => {
+      // Regular home recommendations remain available without a banner feed.
+    });
+    return () => { active = false; };
   }, []);
 
   // 检查公告弹窗状态
@@ -125,177 +128,42 @@ function HomeClient() {
   }, [announcement, announcementDisplayMode]);
 
   useEffect(() => {
-    const CACHE_DURATION = 60 * 60 * 1000; // 1小时
-
-    const getCache = (key: string) => {
-      try {
-        const cached = localStorage.getItem(key);
-        if (!cached) return null;
-        const { data, timestamp } = JSON.parse(cached);
-        return { data, expired: Date.now() - timestamp > CACHE_DURATION };
-      } catch {
-        return null;
-      }
+    let active = true;
+    const show = <T,>(update: (items: T[]) => void) => (items: T[]) => {
+      if (!active) return;
+      update(items);
+      setLoading(false);
     };
 
-    const setCache = (key: string, data: any) => {
-      try {
-        localStorage.setItem(
-          key,
-          JSON.stringify({ data, timestamp: Date.now() })
-        );
-      } catch {
-        // Ignore localStorage errors
-      }
-    };
+    const category = (
+      key: string,
+      kind: 'tv' | 'movie',
+      category: string,
+      type: string,
+      update: (items: DoubanItem[]) => void
+    ) => loadHomeFeed(key, async () => {
+      const result = await getDoubanCategories({ kind, category, type, pageLimit: 12 });
+      return result.code === 200 ? result.list : [];
+    }, show(update));
 
-    const moviesCache = getCache('homepage_movies');
-    const tvShowsCache = getCache('homepage_tvshows');
-    const varietyCache = getCache('homepage_variety');
-    const animeCache = getCache('homepage_anime');
-    const documentaryCache = getCache('homepage_documentary');
-    const duanjuCache = getCache('homepage_short_drama_v2');
-
-    if (moviesCache?.data) setHotMovies(moviesCache.data);
-    if (tvShowsCache?.data) setHotTvShows(tvShowsCache.data);
-    if (varietyCache?.data) setHotVarietyShows(varietyCache.data);
-    if (animeCache?.data) setHotAnime(animeCache.data);
-    if (documentaryCache?.data) setHotDocumentary(documentaryCache.data);
-    if (duanjuCache?.data) setHotDuanju(duanjuCache.data);
-
-    const hasCache =
-      moviesCache ||
-      tvShowsCache ||
-      varietyCache ||
-      animeCache ||
-      documentaryCache ||
-      duanjuCache;
-    if (hasCache) setLoading(false);
-
-    const needsRefresh =
-      !moviesCache ||
-      moviesCache.expired ||
-      !tvShowsCache ||
-      tvShowsCache.expired ||
-      !varietyCache ||
-      varietyCache.expired ||
-      !animeCache ||
-      animeCache.expired ||
-      !documentaryCache ||
-      documentaryCache.expired ||
-      !duanjuCache ||
-      duanjuCache.expired;
-
-    if (needsRefresh) {
-      (async () => {
-        try {
-          const [
-            moviesData,
-            tvShowsData,
-            varietyShowsData,
-            animeData,
-            documentaryData,
-            shortDramaResult,
-          ] = await Promise.all([
-            getDoubanCategories({
-              kind: 'movie',
-              category: '热门',
-              type: '全部',
-              pageLimit: 12,
-            }).catch((error) => {
-              console.error('获取热门电影数据失败:', error);
-              return null;
-            }),
-            getDoubanCategories({
-              kind: 'tv',
-              category: 'tv',
-              type: 'tv',
-              pageLimit: 12,
-            }).catch((error) => {
-              console.error('获取热门剧集数据失败:', error);
-              return null;
-            }),
-            getDoubanCategories({
-              kind: 'tv',
-              category: 'show',
-              type: 'show',
-              pageLimit: 12,
-            }).catch((error) => {
-              console.error('获取热门综艺数据失败:', error);
-              return null;
-            }),
-            getDoubanCategories({
-              kind: 'tv',
-              category: 'tv',
-              type: 'tv_animation',
-              pageLimit: 12,
-            }).catch((error) => {
-              console.error('获取热播动漫数据失败:', error);
-              return null;
-            }),
-            getDoubanCategories({
-              kind: 'tv',
-              category: 'tv',
-              type: 'tv_documentary',
-              pageLimit: 12,
-            }).catch((error) => {
-              console.error('获取热播纪录片数据失败:', error);
-              return null;
-            }),
-            fetch('/api/short-drama?action=feed&provider=dongpian&sort=hot')
-              .then((response) => (response.ok ? response.json() : null))
-              .catch((error) => {
-                console.error('获取热播短剧数据失败:', error);
-                return null;
-            }),
-          ]);
-
-          if (moviesData?.code === 200) {
-            setHotMovies(moviesData.list);
-            if (moviesData.list && moviesData.list.length > 0) {
-              setCache('homepage_movies', moviesData.list);
-            }
-          }
-          if (tvShowsData?.code === 200) {
-            setHotTvShows(tvShowsData.list);
-            if (tvShowsData.list && tvShowsData.list.length > 0) {
-              setCache('homepage_tvshows', tvShowsData.list);
-            }
-          }
-          if (varietyShowsData?.code === 200) {
-            setHotVarietyShows(varietyShowsData.list);
-            if (varietyShowsData.list && varietyShowsData.list.length > 0) {
-              setCache('homepage_variety', varietyShowsData.list);
-            }
-          }
-          if (animeData?.code === 200) {
-            setHotAnime(animeData.list);
-            if (animeData.list && animeData.list.length > 0) {
-              setCache('homepage_anime', animeData.list);
-            }
-          }
-          if (documentaryData?.code === 200) {
-            setHotDocumentary(documentaryData.list);
-            if (documentaryData.list && documentaryData.list.length > 0) {
-              setCache('homepage_documentary', documentaryData.list);
-            }
-          }
-          if (
-            shortDramaResult?.code === 200 &&
-            Array.isArray(shortDramaResult.data?.items) &&
-            shortDramaResult.data.items.length > 0
-          ) {
-            const list = shortDramaResult.data.items.slice(0, 12) as ShortDramaItem[];
-            setHotDuanju(list);
-            setCache('homepage_short_drama_v2', list);
-          }
-        } catch (error) {
-          console.error('获取推荐数据失败:', error);
-        } finally {
-          setLoading(false);
-        }
-      })();
-    }
+    const feeds = [
+      category('homepage_tvshows', 'tv', 'tv', 'tv', setHotTvShows),
+      category('homepage_movies', 'movie', '热门', '全部', setHotMovies),
+      category('homepage_variety', 'tv', 'show', 'show', setHotVarietyShows),
+      category('homepage_anime', 'tv', 'tv', 'tv_animation', setHotAnime),
+      category('homepage_documentary', 'tv', 'tv', 'tv_documentary', setHotDocumentary),
+      loadHomeFeed<ShortDramaItem>('homepage_short_drama_v2', async () => {
+        const response = await fetch('/api/short-drama?action=feed&provider=dongpian&sort=hot');
+        if (!response.ok) return [];
+        const result = await response.json();
+        return result.code === 200 && Array.isArray(result.data?.items)
+          ? result.data.items.slice(0, 12) : [];
+      }, show(setHotDuanju)),
+    ];
+    void Promise.allSettled(feeds).then(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
   }, []);
 
   const handleCloseAnnouncement = (announcement: string) => {
@@ -310,7 +178,7 @@ function HomeClient() {
         (!item.year || !feature.year || item.year === feature.year)
       );
       if (match?.backdrop) {
-        setSelection({ ...match, doubanId: Number(item.id), poster: item.poster });
+        setSelection({ ...match, tmdbId: undefined, doubanId: Number(item.id), poster: item.poster });
       }
     };
     return {

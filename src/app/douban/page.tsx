@@ -17,6 +17,20 @@ type ChannelMode = 'tv' | 'movie' | 'show' | 'anime' | 'doc';
 type SortValue = 'U' | 'R' | 'S';
 
 const PAGE_SIZE = 25;
+const firstPages = new Map<string, { list: DoubanItem[]; hasMore: boolean; timestamp: number }>();
+const pendingLists = new Map<string, Promise<DoubanItem[] | null>>();
+
+function loadList(params: Parameters<typeof getDoubanRecommends>[0]) {
+  const key = JSON.stringify(params);
+  const pending = pendingLists.get(key);
+  if (pending) return pending;
+  const request = getDoubanRecommends(params)
+    .then(result => result.code === 200 && Array.isArray(result.list) ? result.list : null)
+    .catch(() => null)
+    .finally(() => pendingLists.delete(key));
+  pendingLists.set(key, request);
+  return request;
+}
 
 const words = (value: string) => value.split(/\s+/).filter(Boolean);
 
@@ -166,6 +180,10 @@ function DoubanPageClient() {
       ? genreParam
       : '全部';
 
+  return <Channel key={JSON.stringify([mode, initialGenre])} mode={mode} initialGenre={initialGenre} />;
+}
+
+function Channel({ mode, initialGenre }: { mode: ChannelMode; initialGenre: string }) {
   const [genre, setGenre] = useState(initialGenre);
   const [region, setRegion] = useState('全部');
   const [year, setYear] = useState('全部');
@@ -177,12 +195,8 @@ function DoubanPageClient() {
   const [page, setPage] = useState(0);
   const requestIdRef = useRef(0);
 
-  useEffect(() => {
-    setGenre(initialGenre);
-    setRegion('全部');
-    setYear('全部');
-    setSort('U');
-  }, [mode, initialGenre, categoryParam, genreParam]);
+  const [refresh, setRefresh] = useState(0);
+  const [failedPage, setFailedPage] = useState<number | null>(null);
 
   const pageTitle =
     mode === 'movie'
@@ -235,16 +249,18 @@ function DoubanPageClient() {
   );
 
   const fetchPageData = useCallback(
-    async (pageIndex: number) => {
+    async (pageIndex: number, onPartial?: (list: DoubanItem[]) => void) => {
       const requests = buildRequests(pageIndex);
-      const results = await Promise.all(
-        requests.map((params) =>
-          getDoubanRecommends(params).catch(() => null)
-        )
-      );
-      const lists = results.map((result) =>
-        result && result.code === 200 && Array.isArray(result.list) ? result.list : []
-      );
+      let shown = false;
+      const results = await Promise.all(requests.map(async params => {
+        const list = await loadList(params);
+        if (!shown && requests.length > 1 && list?.length) {
+          shown = true;
+          onPartial?.(list);
+        }
+        return list;
+      }));
+      const lists = results.map(result => result ?? []);
       const seen = new Set<string>();
       const merged: DoubanItem[] = [];
       const maxLength = Math.max(0, ...lists.map((list) => list.length));
@@ -257,11 +273,8 @@ function DoubanPageClient() {
           }
         });
       }
-      const more = results.some(
-        (result, index) =>
-          Boolean(result && result.code === 200) && lists[index].length >= PAGE_SIZE
-      );
-      return { list: merged, hasMore: more };
+      const more = lists.some(list => list.length >= PAGE_SIZE);
+      return { list: merged, hasMore: more, complete: results.every(list => list !== null) };
     },
     [buildRequests]
   );
@@ -270,25 +283,40 @@ function DoubanPageClient() {
 
   useEffect(() => {
     const requestId = ++requestIdRef.current;
-    setLoading(true);
-    setItems([]);
+    const cached = firstPages.get(filterKey);
+    setFailedPage(null);
+    setLoading(!cached);
+    setLoadingMore(false);
+    setItems(cached?.list ?? []);
     setHasMore(false);
     setPage(0);
+    if (cached && Date.now() - cached.timestamp < 300000) {
+      setHasMore(cached.hasMore);
+      return () => { requestIdRef.current++; };
+    }
 
-    fetchPageData(0)
-      .then(({ list, hasMore: more }) => {
-        if (requestId !== requestIdRef.current) return;
-        setItems(list);
-        setHasMore(more);
-        setLoading(false);
-      })
-      .catch(() => {
-        if (requestId !== requestIdRef.current) return;
-        setItems([]);
-        setHasMore(false);
-        setLoading(false);
-      });
-  }, [filterKey]);
+    void fetchPageData(0, partial => {
+      if (requestId !== requestIdRef.current || cached) return;
+      setItems(partial);
+      setLoading(false);
+    }).then(({ list, hasMore: more, complete }) => {
+      if (requestId !== requestIdRef.current) return;
+      if (!complete) setFailedPage(0);
+      if (!complete && cached) {
+        setHasMore(cached.hasMore);
+        return;
+      }
+      if (complete && list.length) {
+        firstPages.delete(filterKey);
+        if (firstPages.size >= 20) firstPages.delete(firstPages.keys().next().value!);
+        firstPages.set(filterKey, { list, hasMore: more, timestamp: Date.now() });
+      }
+      setItems(list);
+      setHasMore(more);
+      setLoading(false);
+    });
+    return () => { requestIdRef.current++; };
+  }, [filterKey, fetchPageData, refresh]);
 
   const loadMore = async () => {
     if (loading || loadingMore || !hasMore) return;
@@ -296,8 +324,9 @@ function DoubanPageClient() {
     const nextPage = page + 1;
     setLoadingMore(true);
     try {
-      const { list, hasMore: more } = await fetchPageData(nextPage);
+      const { list, hasMore: more, complete } = await fetchPageData(nextPage);
       if (requestId !== requestIdRef.current) return;
+      setFailedPage(complete ? null : nextPage);
       setItems((previous) => {
         const seen = new Set(previous.map((item) => item.id));
         const incoming = list.filter((item) => {
@@ -307,10 +336,11 @@ function DoubanPageClient() {
         });
         return [...previous, ...incoming];
       });
+      if (!complete) return;
       setPage(nextPage);
       setHasMore(more);
     } catch {
-      setHasMore(false);
+      if (requestId === requestIdRef.current) setFailedPage(nextPage);
     } finally {
       if (requestId === requestIdRef.current) setLoadingMore(false);
     }
@@ -383,13 +413,13 @@ function DoubanPageClient() {
             ))}
           </div>
         ) : (
-          <p className='cinema-channel-empty'>暂无相关内容</p>
+          <p className='cinema-channel-empty'>{failedPage === 0 ? '加载失败，请重试' : '暂无相关内容'}</p>
         )}
 
-        {!loading && items.length > 0 && hasMore && (
+        {!loading && (hasMore || failedPage !== null) && (
           <div className='cinema-channel-more'>
-            <button type='button' onClick={() => void loadMore()} disabled={loadingMore}>
-              {loadingMore ? '加载中…' : '加载更多'}
+            <button type='button' onClick={() => failedPage === 0 ? setRefresh(value => value + 1) : void loadMore()} disabled={loadingMore}>
+              {loadingMore ? '加载中…' : failedPage !== null ? '重新加载' : '加载更多'}
             </button>
           </div>
         )}

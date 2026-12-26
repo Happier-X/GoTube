@@ -31,8 +31,12 @@ import {
 } from '@/lib/db.client';
 import { isEpisodeCacheFresh } from '@/lib/episode-freshness';
 import {
+  clearSearchCache as clearCachedResults,
+  readSearchCache,
+  writeSearchCache as setCachedResults,
+} from '@/lib/playback-search.client';
+import {
   appendSpecialSourceParam,
-  isSpecialSourceContext,
   SPECIAL_SOURCE_PATH,
 } from '@/lib/special-source.client';
 import { SearchResult } from '@/lib/types';
@@ -57,13 +61,6 @@ function mergeSearchResults(previous: SearchResult[], incoming: SearchResult[]) 
   incoming.forEach((item) => merged.set(`${item.source}+${item.id}`, item));
   return Array.from(merged.values());
 }
-
-type SearchCachePayload = {
-  status: 'complete' | 'partial';
-  results: SearchResult[];
-  query: string;
-  updatedAt: number;
-};
 
 export function SearchPageClient({ searchBase = '/search' }: { searchBase?: string }) {
   // 特殊源入口（/under）只提供影视搜索
@@ -124,54 +121,6 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
   const advancedButtonRefs = useRef<HTMLButtonElement[]>([]);
   const advancedDropdownRefs = useRef<HTMLDivElement[]>([]);
 
-  // 生成缓存键
-  const getCacheKey = (query: string) => {
-    const suffixParts = [
-      isSpecialSourceContext() ? 'special' : '',
-    ].filter(Boolean);
-    const suffix = suffixParts.length > 0 ? `_${suffixParts.join('_')}` : '';
-    return `search_cache_${query.trim()}${suffix}`;
-  };
-
-  // 从 sessionStorage 获取完整缓存的搜索结果（partial 只给播放页快速启动使用）
-  const getCachedResults = (query: string): SearchCachePayload | null => {
-    if (typeof window === 'undefined') return null;
-    try {
-      const cacheKey = getCacheKey(query);
-      const cached = sessionStorage.getItem(cacheKey);
-      if (!cached) return null;
-
-      const parsed = JSON.parse(cached) as SearchCachePayload;
-      if (parsed?.status === 'complete' && Array.isArray(parsed.results)) {
-        return parsed;
-      }
-    } catch (error) {
-      console.error('Failed to get cached results:', error);
-    }
-    return null;
-  };
-
-  // 保存搜索结果到 sessionStorage
-  const setCachedResults = (
-    query: string,
-    results: SearchResult[],
-    status: SearchCachePayload['status'] = 'complete'
-  ) => {
-    if (typeof window === 'undefined') return;
-    try {
-      const cacheKey = getCacheKey(query);
-      const payload: SearchCachePayload = {
-        status,
-        results,
-        query: query.trim(),
-        updatedAt: Date.now(),
-      };
-      sessionStorage.setItem(cacheKey, JSON.stringify(payload));
-    } catch (error) {
-      console.error('Failed to cache results:', error);
-    }
-  };
-
   const savePartialCacheForPlayback = () => {
     const query = currentQueryRef.current.trim();
     if (!query || !eventSourceRef.current || !isLoading) return;
@@ -179,17 +128,6 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
     const snapshot = searchResults.concat(pendingResultsRef.current);
     if (snapshot.length > 20) {
       setCachedResults(query, snapshot, 'partial');
-    }
-  };
-
-  // 清除指定查询的缓存
-  const clearCachedResults = (query: string) => {
-    if (typeof window === 'undefined') return;
-    try {
-      const cacheKey = getCacheKey(query);
-      sessionStorage.removeItem(cacheKey);
-    } catch (error) {
-      console.error('Failed to clear cached results:', error);
     }
   };
 
@@ -1223,7 +1161,8 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
       const trimmed = query.trim();
 
       // 先呈现缓存；超过一分钟时继续请求并按 source+id 合并新数据。
-      const cachedPayload = getCachedResults(trimmed);
+      const snapshot = readSearchCache(trimmed);
+      const cachedPayload = snapshot?.status === 'complete' ? snapshot : null;
       const cachedResults = cachedPayload?.results || [];
       if (!forceRefresh) {
         if (cachedResults.length > 0) {

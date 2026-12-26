@@ -48,10 +48,9 @@ import {
 import type { DanmakuAnime, DanmakuComment, DanmakuSelection, DanmakuSettings } from '@/lib/danmaku/types';
 import {
   deleteSkipConfig,
-  generateStorageKey,
-  getAllPlayRecords,
   getDanmakuFilterConfig,
   getEpisodeFilterConfig,
+  getPlayRecord,
   getSkipConfig,
   migratePlayRecord,
   savePlayRecord,
@@ -63,11 +62,12 @@ import {
 } from '@/lib/duanju.client';
 import { getFreshEpisodeDetail } from '@/lib/episode-detail.client';
 import { isEpisodeHiddenByFilter, normalizeEpisodeFilterConfig } from '@/lib/episode-filter';
-import { isEpisodeCacheFresh } from '@/lib/episode-freshness';
+import { preloadLevel, readyToPreload, startEpisodePreload } from '@/lib/episode-preload';
 import {
   buildEpisodeProgressContentKey,
   loadLocalEpisodeProgress,
   pruneLocalEpisodeProgressStorage,
+  resolveEpisodeStart,
   saveLocalEpisodeProgress,
 } from '@/lib/episode-progress';
 import type { EpisodeTitleCorrection } from '@/lib/episode-title-correction';
@@ -80,6 +80,7 @@ import {
   loadCustomAdFilterCode,
 } from '@/lib/hls-ad-filter.client';
 import { getIndexedDBVideoPlaybackUrl } from '@/lib/indexeddb-video-cache';
+import { firstPlayableSources, getPlaybackSources, readSearchCache } from '@/lib/playback-search.client';
 import {
   calculateSeekTime,
   DEFAULT_QUICK_FORWARD_SECONDS,
@@ -94,6 +95,8 @@ import {
   recommendationCacheKeys,
   setRecommendationCache,
 } from '@/lib/recommendations/cache';
+import { observeSourcePlayback, sourcePreference } from '@/lib/source-performance.client';
+import { episodeProbeUrl, probeTimeoutMs, runSourceProbes } from '@/lib/source-probe';
 import { sortSourcesByRecommendation } from '@/lib/source-ranking';
 import { appendSpecialSourceParam, isSpecialSourceContext } from '@/lib/special-source.client';
 import {
@@ -149,13 +152,6 @@ interface PlayFallbackRecommendation {
   episodes?: number;
   sourceNames: string[];
   doubanId?: number;
-}
-
-interface SearchCachePayload {
-  status: 'complete' | 'partial';
-  results: SearchResult[];
-  query: string;
-  updatedAt: number;
 }
 
 type CustomSubtitleEngine = 'native' | 'jassub' | 'bitsub';
@@ -877,20 +873,17 @@ function PlayPageClient() {
     videoYear,
   ]);
 
-  // 当集数改变时，重置下集预缓存标记
+  const preloadRef = useRef<ReturnType<typeof startEpisodePreload> | null>(null);
+  const preloadAttempts = useRef(0);
+  const danmakuPreloadIndex = useRef<number | null>(null);
   useEffect(() => {
-    nextEpisodePreCacheTriggeredRef.current = false;
-    nextEpisodeDanmakuPreloadTriggeredRef.current = false;
-    // 清理之前的预缓存 HLS 实例
-    if (nextEpisodePreCacheHlsRef.current) {
-      try {
-        nextEpisodePreCacheHlsRef.current.destroy();
-      } catch (e) {
-        console.error('清理预缓存 HLS 实例失败:', e);
-      }
-      nextEpisodePreCacheHlsRef.current = null;
-    }
-  }, [currentEpisodeIndex]);
+    preloadAttempts.current = 0;
+    danmakuPreloadIndex.current = null;
+    return () => {
+      preloadRef.current?.cancel();
+      preloadRef.current = null;
+    };
+  }, [currentSource, currentId, currentEpisodeIndex]);
 
   // 监听剧集切换，自动加载对应的弹幕
   const lastLoadedEpisodeIndexForDanmakuRef = useRef<number | null>(null);
@@ -1576,6 +1569,10 @@ function PlayPageClient() {
   const [videoUrl, setVideoUrl] = useState('');
   const [videoRequestRevision, setVideoRequestRevision] = useState(0);
   const [playbackSourceBadge, setPlaybackSourceBadge] = useState<PlaybackSourceBadge>(null);
+  const playbackBadgeRef = useRef<PlaybackSourceBadge>(null);
+  useEffect(() => {
+    playbackBadgeRef.current = playbackSourceBadge;
+  }, [playbackSourceBadge]);
 
   // 鸿蒙浏览器使用原生 HLS 时，video.currentSrc 会保留真实 m3u8，便于浏览器投屏。
   const [isHarmonyOS] = useState(
@@ -1853,6 +1850,7 @@ function PlayPageClient() {
   });
 
   // 保存优选时的测速结果，避免EpisodeSelector重复测速
+  const probedEpisodeRef = useRef<number | null>(null);
   const [precomputedVideoInfo, setPrecomputedVideoInfo] = useState<
     Map<string, { quality: string; loadSpeed: string; pingTime: number; bitrate: string }>
   >(new Map());
@@ -1910,6 +1908,10 @@ function PlayPageClient() {
   );
   const autoFallbackSuccessNameRef = useRef<string | null>(null);
   const hasStartedPlaybackRef = useRef(false);
+  const sourceObserver = useRef<{
+    key: string;
+    tracker: NonNullable<ReturnType<typeof observeSourcePlayback>>;
+  } | null>(null);
   const availableSourcesRef = useRef<SearchResult[]>([]);
   const backgroundSourcesLoadingRef = useRef(false);
   const handleSourceChangeRef = useRef<
@@ -2010,6 +2012,7 @@ function PlayPageClient() {
   const getAutoFallbackCandidates = () => {
     const currentKey = `${currentSourceRef.current}-${currentIdRef.current}`;
     const seen = new Set<string>();
+    const preference = sourcePreference();
     return sortSourcesByRecommendation(
       availableSourcesRef.current.filter(
         (source) =>
@@ -2030,7 +2033,7 @@ function PlayPageClient() {
     }).sort((a, b) => {
       const aScore = autoFallbackScoresRef.current.get(autoFallbackSourceKey(a)) ?? (a.weight ?? 0);
       const bScore = autoFallbackScoresRef.current.get(autoFallbackSourceKey(b)) ?? (b.weight ?? 0);
-      return bScore - aScore;
+      return preference(b) - preference(a) || bScore - aScore;
     });
   };
 
@@ -2099,6 +2102,8 @@ function PlayPageClient() {
     // 记录当前源的失败原因：换源列表与「查看失败详情」都基于这份记录。
     const failingSource = currentSourceRef.current;
     const failingId = currentIdRef.current;
+    const attempt = sourceObserver.current;
+    if (attempt && attempt.key === lastVideoRequestKeyRef.current) attempt.tracker.fail();
     autoFallbackTriedRef.current.set(`${failingSource}-${failingId}`, {
       name: detailRef.current?.source_name || failingSource,
       reason,
@@ -2332,11 +2337,6 @@ function PlayPageClient() {
   const saveIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const lastSaveTimeRef = useRef<number>(0);
   const lastSavedPlayTimeRef = useRef<number | null>(null);
-
-  // 下集预缓存相关
-  const nextEpisodePreCacheTriggeredRef = useRef<boolean>(false);
-  const nextEpisodePreCacheHlsRef = useRef<any>(null);
-  const nextEpisodeDanmakuPreloadTriggeredRef = useRef<boolean>(false);
 
   const artPlayerRef = useRef<any>(null);
   const artRef = useRef<HTMLDivElement | null>(null);
@@ -2972,21 +2972,25 @@ function PlayPageClient() {
 
   // 播放源优选函数
   const preferBestSource = async (
-    sources: SearchResult[]
+    sources: SearchResult[],
+    signal: AbortSignal
   ): Promise<SearchResult> => {
-    if (sources.length === 1) return sources[0];
+    const episodeIndex = currentEpisodeIndexRef.current;
+    const timeoutMs = probeTimeoutMs();
+    const preference = sourcePreference();
+    const sortedByWeight = sortSourcesByRecommendation(sources)
+      .filter(source => source.episodes?.[episodeIndex])
+      .sort((a, b) => preference(b) - preference(a));
+    if (sortedByWeight.length <= 1) return sortedByWeight[0] ?? sources[0];
+    const trusted = sortedByWeight[0];
+    if (preferStrategy === 'fast' && preferMode !== 'resolution' && preference(trusted) > 0 &&
+      (!videoYearRef.current || trusted.year === videoYearRef.current)) return trusted;
 
     type SourceTestResult = {
       source: SearchResult;
       testResult: { quality: string; loadSpeed: string; pingTime: number; bitrate: string };
     };
     type MaybeSourceTestResult = SourceTestResult | null;
-
-    const sortedByWeight = [...sources].sort((a, b) => {
-      const weightA = a.weight ?? 0;
-      const weightB = b.weight ?? 0;
-      return weightB - weightA;
-    });
 
     const finalizeSelection = (
       completedResults: MaybeSourceTestResult[]
@@ -3005,6 +3009,7 @@ function PlayPageClient() {
         const sourceKey = `${result.source.source}-${result.source.id}`;
         newVideoInfoMap.set(sourceKey, result.testResult);
       });
+      probedEpisodeRef.current = episodeIndex;
       setPrecomputedVideoInfo(newVideoInfoMap);
 
       const successfulResults = completedResults.filter(
@@ -3079,129 +3084,21 @@ function PlayPageClient() {
       return resultsWithScore[0].source;
     };
 
-    const testSingleSource = async (
-      source: SearchResult
-    ): Promise<MaybeSourceTestResult> => {
-      try {
-        if (!source.episodes || source.episodes.length === 0) {
-          console.warn(`播放源 ${source.source_name} 没有可用的播放地址`);
-          return null;
+    const results = await runSourceProbes<SourceTestResult>(
+      sortedByWeight, preferStrategy, timeoutMs, signal,
+      async (source, probeSignal) => {
+        let episodeUrl = episodeProbeUrl(source, episodeIndex);
+        if (!episodeUrl) return null;
+        if (source.source === 'directplay' && !source.proxyMode &&
+          isDirectplayDomainProxied(episodeUrl)) {
+          const tokenParam = proxyToken ? `&token=${encodeURIComponent(proxyToken)}` : '';
+          episodeUrl = `/api/proxy-m3u8?url=${encodeURIComponent(episodeUrl)}&source=directplay${tokenParam}`;
         }
-
-        let episodeUrl =
-          source.episodes.length > 1
-            ? source.episodes[1]
-            : source.episodes[0];
-
-        const isM3u8 = episodeUrl.toLowerCase().includes('.m3u') || !episodeUrl.toLowerCase().match(/\.(mp4|flv|webm|mkv|avi|mov)(\?.*)?$/);
-        if (source.source === 'directplay' && isM3u8) {
-          if (isDirectplayDomainProxied(episodeUrl)) {
-            const tokenParam = proxyToken ? `&token=${encodeURIComponent(proxyToken)}` : '';
-            episodeUrl = `/api/proxy-m3u8?url=${encodeURIComponent(episodeUrl)}&source=directplay${tokenParam}`;
-          }
-        } else if (source.proxyMode && isM3u8) {
-          episodeUrl = `/api/proxy/vod/m3u8?url=${encodeURIComponent(episodeUrl)}&source=${encodeURIComponent(source.source)}`;
-        }
-
-        const testResult = await getVideoResolutionFromM3u8(episodeUrl);
-
-        return {
-          source,
-          testResult,
-        };
-      } catch (error) {
-        return null;
+        const testResult = await getVideoResolutionFromM3u8(episodeUrl, timeoutMs, probeSignal);
+        return { source, testResult };
       }
-    };
-
-    const maxConcurrency = Math.ceil(sources.length / 2);
-
-    const runAllWithSameConcurrency = async (): Promise<MaybeSourceTestResult[]> => {
-      const results: MaybeSourceTestResult[] = new Array(sources.length);
-      let nextIndex = 0;
-
-      const worker = async () => {
-        while (nextIndex < sources.length) {
-          const currentIndex = nextIndex++;
-          results[currentIndex] = await testSingleSource(sources[currentIndex]);
-        }
-      };
-
-      await Promise.all(
-        Array.from({ length: Math.min(maxConcurrency, sources.length) }, () =>
-          worker()
-        )
-      );
-
-      return results;
-    };
-
-    if (preferStrategy === 'full' || sortedByWeight.length < 5) {
-      const allResults = await runAllWithSameConcurrency();
-      return finalizeSelection(allResults);
-    }
-
-    const topPriorityKeys = new Set(
-      sortedByWeight
-        .slice(0, 5)
-        .map((source) => `${source.source}-${source.id}`)
     );
-
-    const quickResults = await new Promise<MaybeSourceTestResult[]>((resolve) => {
-      const results: Array<MaybeSourceTestResult | undefined> = new Array(sources.length);
-      let nextIndex = 0;
-      let activeCount = 0;
-      let completedCount = 0;
-      let topCompletedCount = 0;
-      let topSuccessCount = 0;
-      let settled = false;
-
-      const maybeResolve = () => {
-        if (settled) return;
-
-        if (topCompletedCount === 5 && topSuccessCount > 0) {
-          settled = true;
-          resolve(
-            results.filter((result) => result !== undefined) as MaybeSourceTestResult[]
-          );
-          return;
-        }
-
-        if (completedCount === sources.length) {
-          settled = true;
-          resolve(results as MaybeSourceTestResult[]);
-          return;
-        }
-
-        while (!settled && activeCount < maxConcurrency && nextIndex < sources.length) {
-          const currentIndex = nextIndex++;
-          const currentSource = sources[currentIndex];
-          const sourceKey = `${currentSource.source}-${currentSource.id}`;
-          activeCount += 1;
-
-          testSingleSource(currentSource)
-            .then((result) => {
-              results[currentIndex] = result;
-              completedCount += 1;
-
-              if (topPriorityKeys.has(sourceKey)) {
-                topCompletedCount += 1;
-                if (result) {
-                  topSuccessCount += 1;
-                }
-              }
-            })
-            .finally(() => {
-              activeCount -= 1;
-              maybeResolve();
-            });
-        }
-      };
-
-      maybeResolve();
-    });
-
-    return finalizeSelection(quickResults);
+    return signal.aborted ? sortedByWeight[0] : finalizeSelection(results);
   };
 
   // 计算播放源综合评分
@@ -4394,6 +4291,8 @@ function PlayPageClient() {
 
   // 进入页面时直接获取全部源信息
   useEffect(() => {
+    let disposed = false;
+    const probeController = new AbortController();
     const fetchSourceDetail = async (
       source: string,
       id: string,
@@ -4401,7 +4300,6 @@ function PlayPageClient() {
     ): Promise<SearchResult[]> => {
       try {
         const detailData = await getFreshEpisodeDetail(source, id, isSpecialSourceContext());
-        setAvailableSources([detailData]);
         return [detailData];
       } catch (err) {
         console.error('获取视频详情失败:', err);
@@ -4547,53 +4445,13 @@ function PlayPageClient() {
         .slice(0, 12);
     };
 
-    const readSearchCache = (query: string): SearchCachePayload | null => {
-      if (typeof window === 'undefined' || !query.trim()) {
-        return null;
-      }
-
-      try {
-        const cacheKey = `search_cache_${query.trim()}${isSpecialSourceContext() ? '_special' : ''}`;
-        const cached = sessionStorage.getItem(cacheKey);
-        if (!cached) return null;
-
-        const parsed = JSON.parse(cached) as SearchCachePayload;
-        if (
-          (parsed?.status === 'complete' || parsed?.status === 'partial') &&
-          Array.isArray(parsed.results)
-        ) {
-          return parsed;
-        }
-      } catch (error) {
-        console.error('[Play] 读取缓存失败:', error);
-      }
-      return null;
-    };
-
-    const writeCompleteSearchCache = (query: string, results: SearchResult[]) => {
-      if (typeof window === 'undefined' || !query.trim()) return;
-
-      try {
-        const cacheKey = `search_cache_${query.trim()}${isSpecialSourceContext() ? '_special' : ''}`;
-        const payload: SearchCachePayload = {
-          status: 'complete',
-          results,
-          query: query.trim(),
-          updatedAt: Date.now(),
-        };
-        sessionStorage.setItem(cacheKey, JSON.stringify(payload));
-      } catch (error) {
-        console.error('[Play] 写入缓存失败:', error);
-      }
-    };
-
     const filterSourcesForCurrentVideo = (items: SearchResult[]): SearchResult[] => {
       return items.filter(
         (result: SearchResult) =>
           normalizeTitle(result.title).toLowerCase() ===
           normalizeTitle(videoTitleRef.current).toLowerCase() &&
           (videoYearRef.current
-            ? result.year.toLowerCase() === videoYearRef.current.toLowerCase() ||
+            ? result.year?.toLowerCase() === videoYearRef.current.toLowerCase() ||
               !result.year ||
               result.year.trim() === '' ||
               result.year === 'unknown' ||
@@ -4605,66 +4463,62 @@ function PlayPageClient() {
       );
     };
 
-    const fetchSourcesData = async (query: string): Promise<SearchResult[]> => {
+    const fetchSourcesData = async (
+      query: string, cachedPayload = readSearchCache(query),
+      onMatches?: (results: SearchResult[]) => void
+    ): Promise<SearchResult[]> => {
       // 根据搜索词获取全部源信息
       setHasCompletedSearchRequest(false);
       setFallbackRecommendations([]);
 
       let fallbackCachedResults: SearchResult[] = [];
+      const showSources = (items: SearchResult[]) => {
+        if (disposed) return;
+        const active = detailRef.current;
+        setAvailableSources(active
+          ? [active, ...items.filter(item => item.source !== active.source || item.id !== active.id)]
+          : items);
+      };
 
       try {
-        const cachedPayload = readSearchCache(query);
         if (cachedPayload) {
           console.log(`[Play] 使用 sessionStorage ${cachedPayload.status === 'partial' ? '临时' : '完整'}缓存的搜索结果`);
           setFallbackRecommendations(buildFallbackRecommendations(cachedPayload.results, query));
 
           const cachedResults = filterSourcesForCurrentVideo(cachedPayload.results);
           fallbackCachedResults = cachedResults;
-          setAvailableSources(cachedResults);
-
-          if (cachedPayload.status === 'complete' && isEpisodeCacheFresh(cachedPayload.updatedAt)) {
-            setHasCompletedSearchRequest(true);
-            return cachedResults;
-          }
+          showSources(cachedResults);
         }
 
-        // 没有缓存或只有 partial 缓存时，重新请求完整搜索结果
-        const response = await fetch(
-          appendSpecialSourceParam(`/api/search?q=${encodeURIComponent(query.trim())}&fresh=1`),
-          { cache: 'no-store' }
-        );
-        if (!response.ok) {
-          throw new Error('搜索失败');
-        }
-        const data = await response.json();
-        const allResults = (data.results || []) as SearchResult[];
-
-        writeCompleteSearchCache(query, allResults);
+        const allResults = await getPlaybackSources(query, isSpecialSourceContext(), {
+          snapshot: cachedPayload,
+          onProgress: items => {
+            if (disposed) return;
+            const matches = filterSourcesForCurrentVideo(items);
+            if (!matches.length) return;
+            showSources(matches);
+            onMatches?.(matches);
+          },
+        });
+        if (disposed) return [];
         setHasCompletedSearchRequest(true);
+        if (allResults === cachedPayload?.results) return fallbackCachedResults;
         setFallbackRecommendations(buildFallbackRecommendations(allResults, query));
 
         const results = filterSourcesForCurrentVideo(allResults);
-        setAvailableSources(results);
+        showSources(results);
         return results;
       } catch (err) {
+        if (disposed) return [];
         setSourceSearchError(err instanceof Error ? err.message : '搜索失败');
         if (fallbackCachedResults.length > 0) {
           return fallbackCachedResults;
         }
-        setAvailableSources([]);
+        showSources([]);
         return [];
       } finally {
-        setSourceSearchLoading(false);
+        if (!disposed) setSourceSearchLoading(false);
       }
-    };
-
-    const getCachedSourcesData = (query: string): SearchResult[] => {
-      const cachedPayload = readSearchCache(query);
-      if (!cachedPayload) {
-        return [];
-      }
-
-      return filterSourcesForCurrentVideo(cachedPayload.results);
     };
 
     const initAll = async () => {
@@ -4727,9 +4581,7 @@ function PlayPageClient() {
 
         setLoadingStage('ready');
         setLoadingMessage('✨ 准备就绪，即将开始播放...');
-        setTimeout(() => {
-          setLoading(false);
-        }, 500);
+        setLoading(false);
         return;
       }
 
@@ -4750,18 +4602,22 @@ function PlayPageClient() {
       let detailData: SearchResult | null = null;
       let sourcesInfo: SearchResult[] = [];
       let initialSourceUnavailable = false;
+      const initialRecord = currentSource && currentId && !needPreferRef.current
+        ? getPlayRecord(currentSource, currentId)
+        : null;
 
       if (currentSource && currentId) {
-        const cachedSources = getCachedSourcesData(searchTitle || videoTitle);
+        const query = searchTitle || videoTitle;
+        // 校验期间详情页发起的搜索可能刚好完成，因此在校验后读取快照。
+        const currentSourceDetail = await fetchSourceDetail(currentSource, currentId, query);
+        const cachedPayload = readSearchCache(query);
+        const cachedSources = cachedPayload ? filterSourcesForCurrentVideo(cachedPayload.results) : [];
         const cachedTarget = cachedSources.find(
           (source) => source.source === currentSource && source.id === currentId
         );
 
         // 搜索快照不能代表当前剧集列表；进入播放时总是校验所选源详情。
         // 请求失败仍用旧搜索结果起播，读取播放记录的集数/进度逻辑保持原样。
-        const currentSourceDetail = await fetchSourceDetail(
-          currentSource, currentId, searchTitle || videoTitle
-        );
         detailData = currentSourceDetail[0] ||
           (cachedTarget?.episodes?.length ? cachedTarget : null);
         if (detailData) {
@@ -4771,13 +4627,15 @@ function PlayPageClient() {
           setAvailableSources(sourcesInfo);
         }
 
-        // 当前源连详情也无法返回时，先找同片且包含当前集的可用候选。
+        // 自动切源和后台补齐列表复用同一次搜索，避免空结果时重复查全站。
+        const otherSources = fetchSourcesData(query, cachedPayload);
         if (!detailData && canAutoFallback()) {
-          const results = await fetchSourcesData(searchTitle || videoTitle);
+          const results = await otherSources;
+          const preference = sourcePreference();
           const candidates = sortSourcesByRecommendation(results).filter((item) =>
             !(item.source === currentSource && item.id === currentId) &&
             item.episodes?.length > currentEpisodeIndexRef.current
-          );
+          ).sort((a, b) => preference(b) - preference(a));
           if (candidates.length > 0 && canAutoFallback()) {
             initialSourceUnavailable = true;
             detailData = candidates[0];
@@ -4803,7 +4661,7 @@ function PlayPageClient() {
         }
         // 异步获取其他源信息，不阻塞播放
         setBackgroundSourcesLoading(true);
-        fetchSourcesData(searchTitle || videoTitle).then((sources) => {
+        otherSources.then((sources) => {
           // 合并当前源和搜索到的其他源。
           // 注意：命中缓存时 sourcesInfo 已经是完整源列表，直接拼接会和搜索结果重复，
           // 必须按 source+id 去重（当前源的详情保留在前，信息更全）。
@@ -4823,8 +4681,15 @@ function PlayPageClient() {
           setBackgroundSourcesLoading(false);
         });
       } else {
-        // 没有source和id，正常搜索流程
-        sourcesInfo = await fetchSourcesData(searchTitle || videoTitle);
+        // 无指定源时，精确匹配到当前集即可进入优选，后续片源继续补入换源列表。
+        setBackgroundSourcesLoading(true);
+        const load = (progress?: (items: SearchResult[]) => void) =>
+          fetchSourcesData(searchTitle || videoTitle, undefined, progress)
+            .finally(() => { if (!disposed) setBackgroundSourcesLoading(false); });
+        sourcesInfo = optimizationEnabled && preferStrategy === 'full'
+          ? await load()
+          : await firstPlayableSources(load, videoYear, currentEpisodeIndexRef.current, optimizationEnabled);
+        if (disposed) return;
       }
 
       if (!detailData && sourcesInfo.length === 0) {
@@ -4884,7 +4749,8 @@ function PlayPageClient() {
         );
 
         if (sourcesToTest.length > 0) {
-          detailData = await preferBestSource(sourcesToTest);
+          detailData = await preferBestSource(sourcesToTest, probeController.signal);
+          if (disposed) return;
         } else if (excludedSources.length > 0) {
           // 如果只有懒加载详情的源，直接使用第一个
           detailData = excludedSources[0];
@@ -4896,8 +4762,18 @@ function PlayPageClient() {
       console.log(detailData.source, detailData.id);
 
       // 无明确源/优选入口同样校验最终所选源；一分钟内同源请求会合并复用。
+      const selectedRecord = initialSourceUnavailable ? null :
+        initialRecord && detailData.source === currentSource && detailData.id === currentId
+          ? initialRecord : getPlayRecord(detailData.source, detailData.id);
       const selectedDetails = await fetchSourceDetail(detailData.source, detailData.id, detailData.title || videoTitleRef.current);
-      if (selectedDetails.length > 0) detailData = selectedDetails[0];
+      if (selectedDetails.length > 0) {
+        const selected = selectedDetails[0];
+        detailData = selected;
+        setAvailableSources(previous => [
+          selected,
+          ...previous.filter(item => item.source !== selected.source || item.id !== selected.id),
+        ]);
+      }
 
       setNeedPrefer(false);
       // 直接使用 detailData.source（已经是完整格式）
@@ -4937,56 +4813,29 @@ function PlayPageClient() {
           year: initialEpisodeProgressYear,
           searchType,
         });
-        const allRecords = await getAllPlayRecords();
-        const key = generateStorageKey(detailData.source, detailData.id);
-        const record = allRecords[key];
-
-        // 确定初始集数索引
-        let initialIndex = 0;
-
-        if (initialSourceUnavailable) {
-          // 初始源不可用时被自动切到其他源：沿用 URL 请求的集数与本集进度，
-          // 不能读新源的播放记录（新源通常没有记录，会把集数打回第一集）。
-          const requestedIndex = currentEpisodeIndexRef.current;
-          if (
-            requestedIndex >= 0 &&
-            requestedIndex < detailData.episodes.length
-          ) {
-            initialIndex = requestedIndex;
-            resumeTimeRef.current = loadLocalEpisodeProgress(
-              detailEpisodeProgressContentKey,
-              initialIndex
-            );
-            console.log('[Play] 自动切源保留请求集数:', initialIndex);
-          }
-        } else if (record) {
-          initialIndex = record.index - 1;
-          resumeTimeRef.current = record.play_time;
-          console.log('[Play] 使用播放记录集数:', initialIndex);
-        } else {
-          resumeTimeRef.current = loadLocalEpisodeProgress(
-            detailEpisodeProgressContentKey,
-            initialIndex
-          );
-          console.log('[Play] 没有播放记录，从第0集开始');
-        }
-
-        // 更新当前选集索引
-        if (initialIndex < detailData.episodes.length && initialIndex >= 0) {
-          setCurrentEpisodeIndex(initialIndex);
-          currentEpisodeIndexRef.current = initialIndex;
-        }
+        const record = await selectedRecord;
+        // 从详情页选集或跟随房主时，旧记录只能恢复同一集的进度。
+        const requested = initialSourceUnavailable
+          ? currentEpisodeIndexRef.current
+          : Number(appliedUrlEpisodeRef.current) - 1;
+        const start = resolveEpisodeStart(
+          detailEpisodeProgressContentKey, detailData.episodes.length, requested, record
+        );
+        resumeTimeRef.current = start.time;
+        setCurrentEpisodeIndex(start.index);
+        currentEpisodeIndexRef.current = start.index;
       } catch (err) {
         console.error('读取播放记录失败:', err);
       }
 
-      // 短暂延迟让用户看到完成状态
-      setTimeout(() => {
-        setLoading(false);
-      }, 1000);
+      setLoading(false);
     };
 
     initAll();
+    return () => {
+      disposed = true;
+      probeController.abort();
+    };
   }, []);
 
   // 从后台恢复时只更新选集元数据，保留当前集地址和播放器时间。
@@ -5129,10 +4978,7 @@ function PlayPageClient() {
     }
 
     try {
-      const allRecords = await getAllPlayRecords();
-      const currentRecord = allRecords[
-        generateStorageKey(currentSourceRef.current, currentIdRef.current)
-      ];
+      const currentRecord = await getPlayRecord(currentSourceRef.current, currentIdRef.current);
 
       if (
         currentRecord &&
@@ -5478,32 +5324,26 @@ function PlayPageClient() {
     }
   };
 
-  // 检查集数是否被过滤
-  const isEpisodeFilteredByTitle = (title: string): boolean => {
-    return isEpisodeHiddenByFilter(title, episodeFilterConfigRef.current);
+  // 选集、自动连播和预加载使用同一套过滤规则。
+  const nextVisibleEpisode = () => {
+    const d = detailRef.current;
+    if (!d?.episodes) return -1;
+    for (let index = currentEpisodeIndexRef.current + 1; index < d.episodes.length; index++) {
+      const title = d.episodes_titles?.[index];
+      if (!title || !isEpisodeHiddenByFilter(title, episodeFilterConfigRef.current)) return index;
+    }
+    return -1;
   };
 
   const handleNextEpisode = async () => {
     const d = detailRef.current;
-    const idx = currentEpisodeIndexRef.current;
-
-    if (!d || !d.episodes || idx >= d.episodes.length - 1) {
+    if (!d?.episodes || currentEpisodeIndexRef.current >= d.episodes.length - 1) return;
+    const nextIdx = nextVisibleEpisode();
+    if (nextIdx !== -1) {
+      prepareEpisodeSwitch();
+      primeEpisodeResumeState(nextIdx);
+      setCurrentEpisodeIndex(nextIdx);
       return;
-    }
-
-    // 查找下一个未被过滤的集数
-    let nextIdx = idx + 1;
-    while (nextIdx < d.episodes.length) {
-      const episodeTitle = d.episodes_titles?.[nextIdx];
-      const isFiltered = episodeTitle && isEpisodeFilteredByTitle(episodeTitle);
-
-      if (!isFiltered) {
-        prepareEpisodeSwitch();
-        primeEpisodeResumeState(nextIdx);
-        setCurrentEpisodeIndex(nextIdx);
-        return;
-      }
-      nextIdx++;
     }
 
     // 所有后续集数都被屏蔽
@@ -5795,7 +5635,7 @@ function PlayPageClient() {
   };
 
   // 预加载下一集弹幕（完全复制 loadDanmakuForCurrentEpisode 的逻辑）
-  const preloadNextEpisodeDanmaku = async () => {
+  const preloadNextEpisodeDanmaku = async (nextEpisodeIndex: number) => {
     try {
       if (isDirectPlay) return;
       if (isDanmakuAutoLoadDisabled()) return;
@@ -5804,9 +5644,6 @@ function PlayPageClient() {
       if (!title) {
         return;
       }
-
-      const currentIdx = currentEpisodeIndexRef.current;
-      const nextEpisodeIndex = currentIdx + 1;
 
       // 1. 检查是否有下一集
       const episodes = detailRef.current?.episodes;
@@ -6420,7 +6257,23 @@ function PlayPageClient() {
       setError('视频地址无效');
       return;
     }
-    console.log(videoUrl);
+    let disposed = false;
+    const trackPlayback = (video: HTMLVideoElement) => {
+      if (disposed || !optimizationEnabled || playbackSourceBadge || proxyAttemptedRef.current ||
+        /^(blob:|data:|\/api\/offline-download)/i.test(videoUrl)) return;
+      const tracker = observeSourcePlayback(video, detail);
+      if (tracker) {
+        sourceObserver.current = {
+          key: `${detail.source}|${detail.id}|${currentEpisodeIndex}`,
+          tracker,
+        };
+      }
+    };
+    const disposePlayback = () => {
+      disposed = true;
+      sourceObserver.current?.tracker.stop();
+      sourceObserver.current = null;
+    };
 
     // 检测是否为WebKit浏览器
     const isWebkit =
@@ -6505,6 +6358,7 @@ function PlayPageClient() {
         delete previousVideo.hls;
       }
       artPlayerRef.current.switch = videoUrl;
+      trackPlayback(artPlayerRef.current.video);
       artPlayerRef.current.title = `${videoTitle} - ${playerEpisodeLabel}`;
       artPlayerRef.current.poster = videoCover;
       if (artPlayerRef.current?.video) {
@@ -6517,7 +6371,7 @@ function PlayPageClient() {
           exposedVideoUrl
         );
       }
-      return;
+      return disposePlayback;
     }
 
     // WebKit浏览器或首次创建：销毁之前的播放器实例并创建新的
@@ -6527,16 +6381,17 @@ function PlayPageClient() {
         // 先清理旧播放器实例
         if (artPlayerRef.current) {
           await cleanupPlayer();
+          // 仅重建旧播放器时需要等待 iOS 清理 DOM。
+          if (isIOS) await new Promise(resolve => setTimeout(resolve, 100));
         }
-
-        // iOS需要等待DOM完全清理
-        await new Promise(resolve => setTimeout(resolve, 100));
+        if (disposed) return;
 
         // 双重检查：如果旧播放器仍然存在，再次清理
         if (artPlayerRef.current) {
           console.warn('旧播放器仍存在，再次清理');
           await cleanupPlayer();
           await new Promise(resolve => setTimeout(resolve, 100));
+          if (disposed) return;
         }
 
         // 再次确保容器为空
@@ -6559,6 +6414,7 @@ function PlayPageClient() {
           import('@/lib/artplayer-plugin-auto-thumbnail'),
         ]);
 
+        if (disposed) return;
         const Artplayer = ArtplayerModule.default;
         const Hls = HlsModule.default;
         const artplayerPluginDanmuku = DanmukuPlugin.default as any;
@@ -7938,6 +7794,7 @@ function PlayPageClient() {
           ],
         });
 
+        trackPlayback(artPlayerRef.current.video);
         const controlsRight = artPlayerRef.current.template.$controlsRight;
         setControlHost(controlsRight);
         setDisplayRate(artPlayerRef.current.playbackRate || 1);
@@ -8967,12 +8824,13 @@ function PlayPageClient() {
               }
 
               // 获取播放记录
-              const allRecords = await getAllPlayRecords();
-              const key = generateStorageKey(
-                currentSourceRef.current,
-                currentIdRef.current
-              );
-              const record = allRecords[key];
+              const source = currentSourceRef.current;
+              const id = currentIdRef.current;
+              const player = artPlayerRef.current;
+              const record = await getPlayRecord(source, id);
+              if (!player || player !== artPlayerRef.current || player.currentTime >= 10 ||
+                source !== currentSourceRef.current || id !== currentIdRef.current ||
+                !playRecordJumpInitialCheckRef.current || playRecordJumpDismissedRef.current) return;
 
               if (record) {
                 const recordIndex = record.index - 1;
@@ -9254,32 +9112,7 @@ function PlayPageClient() {
             return;
           }
 
-          const d = detailRef.current;
-          const idx = currentEpisodeIndexRef.current;
-
-          if (!d || !d.episodes || idx >= d.episodes.length - 1) {
-            return;
-          }
-
-          // 查找下一个未被过滤的集数
-          let nextIdx = idx + 1;
-          while (nextIdx < d.episodes.length) {
-            const episodeTitle = d.episodes_titles?.[nextIdx];
-            const isFiltered = episodeTitle && isEpisodeFilteredByTitle(episodeTitle);
-
-            if (!isFiltered) {
-              setTimeout(() => {
-                setCurrentEpisodeIndex(nextIdx);
-              }, 1000);
-              return;
-            }
-            nextIdx++;
-          }
-
-          // 所有后续集数都被屏蔽
-          if (artPlayerRef.current) {
-            artPlayerRef.current.notice.show = '后续集数均已屏蔽，已自动停止';
-          }
+          void handleNextEpisode();
         });
 
         artPlayerRef.current.on('video:timeupdate', () => {
@@ -9293,102 +9126,31 @@ function PlayPageClient() {
             lastSaveTimeRef.current = now;
           }
 
-          // 下集预缓冲逻辑
-          const nextEpisodePreCacheEnabled = typeof window !== 'undefined'
-            ? localStorage.getItem('nextEpisodePreCache') === 'true'
-            : false;
-
-          if (nextEpisodePreCacheEnabled) {
-            const currentTime = artPlayerRef.current?.currentTime || 0;
-            const duration = artPlayerRef.current?.duration || 0;
-            const progress = duration > 0 ? currentTime / duration : 0;
-
-            // 检查是否已经到达90%播放进度
-            if (duration > 0 && progress >= 0.9 && !nextEpisodePreCacheTriggeredRef.current) {
-              // 标记已触发，防止重复执行
-              nextEpisodePreCacheTriggeredRef.current = true;
-
-              // 获取下一集信息
-              const currentIdx = currentEpisodeIndexRef.current;
-              const episodes = detailRef.current?.episodes;
-
-              if (!episodes || currentIdx >= episodes.length - 1) {
-                return;
-              }
-
-              const nextEpisodeIndex = currentIdx + 1;
-              const nextEpisodeUrl = episodes[nextEpisodeIndex];
-
-              if (!nextEpisodeUrl) {
-                return;
-              }
-
-              // 使用 fetch 预加载资源，利用浏览器缓存
-              const preloadNextEpisode = async () => {
-                try {
-                  // 判断是否是m3u8流
-                  if (nextEpisodeUrl.includes('.m3u8') || nextEpisodeUrl.includes('m3u8')) {
-                    // 1. 先fetch m3u8文件
-                    const m3u8Response = await fetch(nextEpisodeUrl);
-                    const m3u8Text = await m3u8Response.text();
-
-                    // 2. 解析m3u8，提取ts分片URL
-                    const lines = m3u8Text.split('\n');
-                    const tsUrls: string[] = [];
-                    const baseUrl = nextEpisodeUrl.substring(0, nextEpisodeUrl.lastIndexOf('/') + 1);
-
-                    for (const line of lines) {
-                      const trimmedLine = line.trim();
-                      // 跳过注释和空行
-                      if (!trimmedLine || trimmedLine.startsWith('#')) {
-                        continue;
-                      }
-                      // 构建完整的ts URL
-                      const tsUrl = trimmedLine.startsWith('http')
-                        ? trimmedLine
-                        : baseUrl + trimmedLine;
-                      tsUrls.push(tsUrl);
-                    }
-
-                    // 3. 预加载前20个ts分片
-                    const maxFragmentsToPreload = Math.min(20, tsUrls.length);
-
-                    for (let i = 0; i < maxFragmentsToPreload; i++) {
-                      try {
-                        await fetch(tsUrls[i]);
-                      } catch (err) {
-                        // 静默处理分片加载失败
-                      }
-                    }
-                  }
-                } catch (error) {
-                  // 静默处理预缓冲失败
-                }
-              };
-
-              // 异步执行预缓冲
-              preloadNextEpisode();
-            }
+          const video = artPlayerRef.current?.video as HTMLVideoElement | undefined;
+          const skip = skipConfigRef.current;
+          const d = detailRef.current;
+          if (!video || !d?.episodes || currentEpisodeIndexRef.current >= d.episodes.length - 1 ||
+            !readyToPreload(video, skip.enable ? skip.outro_time : 0) || preloadLevel() === 'off') {
+            preloadRef.current?.cancel();
+            return;
           }
-
-          // 下集弹幕预加载逻辑
-          const nextEpisodeDanmakuPreloadEnabled = typeof window !== 'undefined'
-            ? localStorage.getItem('nextEpisodeDanmakuPreload') === 'true'
-            : false;
-
-          if (nextEpisodeDanmakuPreloadEnabled) {
-            const currentTime = artPlayerRef.current?.currentTime || 0;
-            const duration = artPlayerRef.current?.duration || 0;
-            const progress = duration > 0 ? currentTime / duration : 0;
-
-            // 检查是否已经到达90%播放进度
-            if (duration > 0 && progress >= 0.9 && !nextEpisodeDanmakuPreloadTriggeredRef.current) {
-              // 标记已触发，防止重复执行
-              nextEpisodeDanmakuPreloadTriggeredRef.current = true;
-
-              // 异步执行弹幕预加载
-              preloadNextEpisodeDanmaku();
-            }
+          const next = nextVisibleEpisode();
+          if (next < 0) return;
+          if (!d.proxyMode && !proxyAttemptedRef.current && !playbackBadgeRef.current &&
+            localStorage.getItem('nextEpisodePreCache') === 'true' &&
+            !preloadRef.current && preloadAttempts.current < 2 && d.episodes[next]) {
+            const task = startEpisodePreload(video, d.episodes[next]);
+            preloadRef.current = task;
+            preloadAttempts.current++;
+            void task.done.then(() => {
+              // 请求被暂停或缓冲不足打断时，最多再试一次。
+              if (preloadRef.current === task && task.signal.aborted) preloadRef.current = null;
+            });
+          }
+          if (danmakuPreloadIndex.current !== next &&
+            localStorage.getItem('nextEpisodeDanmakuPreload') === 'true') {
+            danmakuPreloadIndex.current = next;
+            void preloadNextEpisodeDanmaku(next);
           }
         });
 
@@ -9414,6 +9176,7 @@ function PlayPageClient() {
 
     // 调用异步初始化函数
     initPlayer();
+    return disposePlayback;
   }, [
     videoUrl,
     videoRequestRevision,
@@ -10022,7 +9785,7 @@ function PlayPageClient() {
             sourceSearchLoading={sourceSearchLoading}
             sourceSearchError={sourceSearchError}
             backgroundSourcesLoading={backgroundSourcesLoading}
-            precomputedVideoInfo={precomputedVideoInfo}
+            precomputedVideoInfo={probedEpisodeRef.current === currentEpisodeIndex ? precomputedVideoInfo : undefined}
             requestedTab={playerPanel === 'more' ? null : playerPanel}
             sourceDiagnostics={sourceDiagnostics}
             useLightTextOnBackdrop

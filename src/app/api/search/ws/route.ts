@@ -96,13 +96,13 @@ export async function GET(request: NextRequest) {
 
       // 记录已完成的源数量
       let completedSources = 0;
-      const allResults: any[] = [];
+      let totalResults = 0;
 
       const maybeComplete = () => {
         if (completedSources !== totalSourceCount || streamClosed) return;
         const completeEvent = `data: ${JSON.stringify({
           type: 'complete',
-          totalResults: allResults.length,
+          totalResults,
           completedSources,
           timestamp: Date.now()
         })}\n\n`;
@@ -165,9 +165,7 @@ export async function GET(request: NextRequest) {
             }
           }
 
-          if (filteredResults.length > 0) {
-            allResults.push(...filteredResults);
-          }
+          totalResults += filteredResults.length;
 
         } catch (error) {
           console.warn(`搜索失败 ${site.name}:`, error);
@@ -191,28 +189,7 @@ export async function GET(request: NextRequest) {
           }
         }
 
-        // 检查是否所有源都已完成
-        if (completedSources === totalSourceCount) {
-          if (!streamClosed) {
-            // 发送最终完成事件
-            const completeEvent = `data: ${JSON.stringify({
-              type: 'complete',
-              totalResults: allResults.length,
-              completedSources,
-              timestamp: Date.now()
-            })}\n\n`;
-
-            if (safeEnqueue(encoder.encode(completeEvent))) {
-              // 只有在成功发送完成事件后才关闭流
-              streamClosed = true;
-              try {
-                controller.close();
-              } catch (error) {
-                console.warn('Failed to close controller:', error);
-              }
-            }
-          }
-        }
+        maybeComplete();
       });
 
       const scriptPromises = enabledScripts.map(async (script) => {
@@ -242,9 +219,7 @@ export async function GET(request: NextRequest) {
             }
           }
 
-          if (filteredResults.length > 0) {
-            allResults.push(...filteredResults);
-          }
+          totalResults += filteredResults.length;
         } catch (error) {
           console.warn(`搜索脚本失败 ${script.name}:`, error);
 
@@ -266,25 +241,7 @@ export async function GET(request: NextRequest) {
           }
         }
 
-        if (completedSources === totalSourceCount) {
-          if (!streamClosed) {
-            const completeEvent = `data: ${JSON.stringify({
-              type: 'complete',
-              totalResults: allResults.length,
-              completedSources,
-              timestamp: Date.now()
-            })}\n\n`;
-
-            if (safeEnqueue(encoder.encode(completeEvent))) {
-              streamClosed = true;
-              try {
-                controller.close();
-              } catch (error) {
-                console.warn('Failed to close controller:', error);
-              }
-            }
-          }
-        }
+        maybeComplete();
       });
 
       // 等待所有搜索完成
@@ -302,7 +259,8 @@ export async function GET(request: NextRequest) {
   return new Response(stream, {
     headers: {
       'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
+      'Cache-Control': 'private, no-store, no-transform',
+      'X-Accel-Buffering': 'no',
       'Connection': 'keep-alive',
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET',

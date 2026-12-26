@@ -46,8 +46,7 @@ import {
 import { isAnimeCategoryText } from '@/lib/anime-category';
 import {
   deleteFavorite,
-  generateStorageKey,
-  getAllPlayRecords,
+  getPlayRecord,
   getSkipConfig,
   isFavorited,
   saveFavorite,
@@ -58,6 +57,7 @@ import { SearchResult } from '@/lib/types';
 
 import TVNativeVideo from '@/components/tv/player/TVNativeVideo';
 import {
+  fetchTVAlternates,
   fetchTVDetail,
   formatTVTime,
   resolveTVEpisodeUrl,
@@ -523,6 +523,11 @@ function TVPlayClient() {
         if (!alive) return;
         setDetail(data.detail);
         setSources(data.sources);
+        if (source && id) {
+          void fetchTVAlternates(data.detail, title)
+            .then(list => { if (alive) setSources(list); })
+            .catch(() => undefined);
+        }
         const maxIndex = Math.max(0, (data.detail.episodes?.length || 1) - 1);
         const explicitIndex = searchParams.has('index');
         const safeIndex = Math.max(
@@ -533,11 +538,9 @@ function TVPlayClient() {
           )
         );
         if (!explicitIndex && data.detail.source && data.detail.id) {
-          getAllPlayRecords()
-            .then((records) => {
+          getPlayRecord(data.detail.source, data.detail.id)
+            .then((record) => {
               if (!alive) return;
-              const record =
-                records[generateStorageKey(data.detail.source, data.detail.id)];
               if (record?.index) {
                 const rememberedIndex = Math.max(
                   0,
@@ -995,8 +998,7 @@ function TVPlayClient() {
       let targetIndex = Math.max(0, Math.min(episodeIndex, maxIndex));
       let targetStartTime = 0;
       try {
-        const records = await getAllPlayRecords();
-        const record = records[generateStorageKey(next.source, next.id)];
+        const record = await getPlayRecord(next.source, next.id);
         if (record?.index) {
           targetIndex = Math.max(0, Math.min(maxIndex, record.index - 1));
           targetStartTime = record.play_time > 1 ? record.play_time : 0;

@@ -11,6 +11,7 @@ import {
   Trash2,
   Youtube,
 } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import React, {
@@ -40,19 +41,21 @@ import {
   ensureBangumiImagePrimaryProbed,
   getBangumiImageFallbackUrl,
   getDoubanImageFallbackUrl,
+  isBangumiImageUrl,
   processImageUrl,
   tryApplyBangumiImageFallback,
   tryApplyDoubanImageFallback,
 } from '@/lib/utils';
 import { useLongPress } from '@/hooks/useLongPress';
 
-import AIChatPanel from '@/components/AIChatPanel';
-import DetailPanel from '@/components/DetailPanel';
 import { ImagePlaceholder } from '@/components/ImagePlaceholder';
-import ImageViewer from '@/components/ImageViewer';
-import MobileActionSheet from '@/components/MobileActionSheet';
-import TrailerPickerDialog from '@/components/TrailerPickerDialog';
 import type { TMDBVideoItem } from '@/lib/tmdb.client';
+
+const AIChatPanel = dynamic(() => import('@/components/AIChatPanel'));
+const DetailPanel = dynamic(() => import('@/components/DetailPanel'));
+const ImageViewer = dynamic(() => import('@/components/ImageViewer'));
+const MobileActionSheet = dynamic(() => import('@/components/MobileActionSheet'));
+const TrailerPickerDialog = dynamic(() => import('@/components/TrailerPickerDialog'));
 
 export interface VideoCardProps {
   id?: string;
@@ -155,7 +158,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
     );
     const [favorited, setFavorited] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
-    const [showMobileActions, setShowMobileActions] = useState(false);
+    const [showMobileActions, setShowMobileActions] = useState<boolean>();
     const [searchFavorited, setSearchFavorited] = useState<boolean | null>(
       null
     ); // 搜索结果的收藏状态
@@ -232,7 +235,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
 
     // 主源图片域主页探测：失败写 sticky 后切备源海报（替代原 5s 强制降级）
     useEffect(() => {
-      if (!actualPoster) return;
+      if (!actualPoster || !isBangumiImageUrl(actualPoster)) return;
 
       let cancelled = false;
       void (async () => {
@@ -2074,47 +2077,51 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
         </div>
 
         {/* 操作菜单 - 支持右键和长按触发 */}
-        <MobileActionSheet
-          isOpen={showMobileActions}
-          onClose={() => setShowMobileActions(false)}
-          title={actualTitle}
-          poster={displayPoster}
-          actions={mobileActions}
-          sources={
-            isAggregate && dynamicSourceNames
-              ? Array.from(new Set(dynamicSourceNames))
-              : undefined
-          }
-          isAggregate={isAggregate}
-          sourceName={cmsData ? undefined : source_name}
-          directLinkUrl={directLinkUrl || undefined}
-          currentEpisode={currentEpisode}
-          totalEpisodes={actualEpisodes}
-          origin={origin}
-          description={upcomingReleaseText}
-          onPosterClick={() => {
-            setShowImageViewer(true);
-          }}
-        />
+        {showMobileActions !== undefined && (
+          <MobileActionSheet
+            isOpen={showMobileActions}
+            onClose={() => setShowMobileActions(false)}
+            title={actualTitle}
+            poster={displayPoster}
+            actions={mobileActions}
+            sources={
+              isAggregate && dynamicSourceNames
+                ? Array.from(new Set(dynamicSourceNames))
+                : undefined
+            }
+            isAggregate={isAggregate}
+            sourceName={cmsData ? undefined : source_name}
+            directLinkUrl={directLinkUrl || undefined}
+            currentEpisode={currentEpisode}
+            totalEpisodes={actualEpisodes}
+            origin={origin}
+            description={upcomingReleaseText}
+            onPosterClick={() => {
+              setShowImageViewer(true);
+            }}
+          />
+        )}
 
 
-        <TrailerPickerDialog
-          isOpen={showTrailerPicker}
-          title={actualTitle}
-          loading={trailerLoading}
-          error={trailerError}
-          videos={trailerVideos}
-          onClose={() => setShowTrailerPicker(false)}
-          onRetry={openTrailerPicker}
-          onSelect={(video) => {
-            window.open(
-              `https://www.youtube.com/watch?v=${video.key}`,
-              '_blank',
-              'noopener,noreferrer'
-            );
-            setShowTrailerPicker(false);
-          }}
-        />
+        {showTrailerPicker && (
+          <TrailerPickerDialog
+            isOpen={showTrailerPicker}
+            title={actualTitle}
+            loading={trailerLoading}
+            error={trailerError}
+            videos={trailerVideos}
+            onClose={() => setShowTrailerPicker(false)}
+            onRetry={openTrailerPicker}
+            onSelect={(video) => {
+              window.open(
+                `https://www.youtube.com/watch?v=${video.key}`,
+                '_blank',
+                'noopener,noreferrer'
+              );
+              setShowTrailerPicker(false);
+            }}
+          />
+        )}
 
         {/* AI问片面板 - 只在打开或正在流式响应时渲染 */}
         {aiEnabled && (showAIChat || isAIStreaming) && (

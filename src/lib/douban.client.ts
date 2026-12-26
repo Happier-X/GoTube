@@ -124,6 +124,7 @@ const DOUBAN_PROXY_TYPES = new Set<DoubanProxyType>([
 const AUTO_DOUBAN_CACHE_KEY = 'doubanAutoSourceCacheV1';
 const AUTO_DOUBAN_CACHE_TTL = 10 * 60 * 1000;
 const AUTO_DOUBAN_PROBE_TIMEOUT = 4000;
+const LIST_TIMEOUT = 5000;
 let autoDoubanResolution: AutoDoubanResolution | null = null;
 
 function normalizeDoubanProxyType(
@@ -558,7 +559,8 @@ export async function fetchDoubanCategories(
   try {
     const response = await fetchWithTimeout(
       target,
-      useTencentCDN || useAliCDN ? '' : proxyUrl
+      useTencentCDN || useAliCDN ? '' : proxyUrl,
+      LIST_TIMEOUT
     );
 
     if (!response.ok) {
@@ -597,8 +599,9 @@ export async function getDoubanCategories(
     return await requestDoubanAutomatically(
       async ({ useDirectApi, requestProxyUrl, useTencentCDN, useAliCDN }) => {
         if (useDirectApi) {
-          const response = await fetch(
-            `/api/douban/categories?kind=${kind}&category=${category}&type=${type}&limit=${pageLimit}&start=${pageStart}`
+          const response = await fetchWithTimeout(
+            `/api/douban/categories?kind=${kind}&category=${category}&type=${type}&limit=${pageLimit}&start=${pageStart}`,
+            '', LIST_TIMEOUT
           );
           if (!response.ok) {
             throw new Error(`HTTP error! Status: ${response.status}`);
@@ -752,8 +755,9 @@ export async function getDoubanRecommends(
     return await requestDoubanAutomatically(
       async ({ useDirectApi, requestProxyUrl, useTencentCDN, useAliCDN }) => {
         if (useDirectApi) {
-          const response = await fetch(
-            `/api/douban/recommends?kind=${kind}&limit=${pageLimit}&start=${pageStart}&category=${category}&format=${format}&region=${region}&year=${year}&platform=${platform}&sort=${sort}&label=${label}`
+          const response = await fetchWithTimeout(
+            `/api/douban/recommends?kind=${kind}&limit=${pageLimit}&start=${pageStart}&category=${category}&format=${format}&region=${region}&year=${year}&platform=${platform}&sort=${sort}&label=${label}`,
+            '', LIST_TIMEOUT
           );
           if (!response.ok) {
             throw new Error(`HTTP error! Status: ${response.status}`);
@@ -854,7 +858,8 @@ async function fetchDoubanRecommends(
   try {
     const response = await fetchWithTimeout(
       target,
-      useTencentCDN || useAliCDN ? '' : proxyUrl
+      useTencentCDN || useAliCDN ? '' : proxyUrl,
+      LIST_TIMEOUT
     );
 
     if (!response.ok) {

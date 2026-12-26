@@ -42,7 +42,7 @@ export function useCinemaNavigation() {
   const liveActive = ['/live', '/web-live'].includes(pathname);
   const searchActive = ['/search', '/source-search', SPECIAL_SOURCE_PATH, '/sp'].includes(pathname);
   const entries = [
-    { label: '首页', icon: Home, href: '/', active: pathname === '/' },
+    { label: '推荐', icon: Home, href: '/', active: pathname === '/' },
     { label: '片库', icon: Grid2X2, href: catalog[0].href, active: catalogActive },
     { label: '搜索', icon: Search, href: specialSearch ? SPECIAL_SOURCE_PATH : '/search', active: searchActive },
     { label: '片单', icon: BookMarked, href: specialPlaylist ? '/playlist?special=1' : '/playlist', active: pathname === '/playlist' },

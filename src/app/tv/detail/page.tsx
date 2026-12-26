@@ -16,6 +16,7 @@ import { SearchResult } from '@/lib/types';
 
 import TVLayout from '@/components/tv/TVLayout';
 import {
+  fetchTVAlternates,
   fetchTVDetail,
   resolveTVEpisodeUrl,
 } from '@/components/tv/player/utils';
@@ -97,6 +98,7 @@ function TVDetailClient() {
   const [error, setError] = useState('');
   const [testingSources, setTestingSources] = useState(false);
   const testedSourcesSignatureRef = useRef('');
+  const probeController = useRef<AbortController | null>(null);
   const sourceTestsRef = useRef<Record<string, SourceTestInfo>>({});
   const speedSamplesRef = useRef<number[]>([]);
   const pingSamplesRef = useRef<number[]>([]);
@@ -111,6 +113,8 @@ function TVDetailClient() {
 
   useEffect(() => {
     let alive = true;
+    testedSourcesSignatureRef.current = '';
+    setTestingSources(false);
     setLoading(true);
     setError('');
     fetchTVDetail({ source, id, title, fileName })
@@ -118,6 +122,11 @@ function TVDetailClient() {
         if (!alive) return;
         setDetail(data.detail);
         setSources(data.sources);
+        if (source && id) {
+          void fetchTVAlternates(data.detail, title)
+            .then(list => { if (alive) setSources(list); })
+            .catch(() => undefined);
+        }
       })
       .catch((err) => {
         if (!alive) return;
@@ -126,6 +135,7 @@ function TVDetailClient() {
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
+      probeController.current?.abort();
     };
   }, [source, id, title, fileName]);
 
@@ -147,6 +157,8 @@ function TVDetailClient() {
 
   const play = (target = detail, episode?: number) => {
     if (!target) return;
+    probeController.current?.abort();
+    setTestingSources(false);
     const qs = new URLSearchParams({
       source: target.source,
       id: target.id,
@@ -204,24 +216,24 @@ function TVDetailClient() {
 
   const testSource = useCallback(
     async (
-      item: SearchResult
+      item: SearchResult,
+      signal: AbortSignal
     ): Promise<{
       item: SearchResult;
       result: Omit<SourceTestInfo, 'score' | 'status'> | null;
     }> => {
       try {
         const playable = await fetchPlayableSource(item);
-        const rawUrl =
-          playable.episodes?.[
-            Math.min(1, Math.max(0, playable.episodes.length - 1))
-          ];
+        if (signal.aborted) return { item, result: null };
+        const rawUrl = playable.episodes?.[0];
         if (!rawUrl) throw new Error('无播放地址');
         const testUrl = await resolveTVEpisodeUrl(
           rawUrl,
           playable.source,
-          playable.proxyMode
+          playable.proxyMode,
+          signal
         );
-        const result = await getVideoResolutionFromM3u8(testUrl, 5000);
+        const result = await getVideoResolutionFromM3u8(testUrl, 5000, signal);
         return { item: playable, result };
       } catch {
         return { item, result: null };
@@ -252,7 +264,11 @@ function TVDetailClient() {
 
   const testAllSources = useCallback(
     async (candidateSources = sources) => {
-      if (candidateSources.length === 0 || testingSources) return null;
+      if (candidateSources.length === 0) return null;
+      probeController.current?.abort();
+      const controller = new AbortController();
+      probeController.current = controller;
+      const { signal } = controller;
       setTestingSources(true);
       speedSamplesRef.current = [];
       pingSamplesRef.current = [];
@@ -277,16 +293,14 @@ function TVDetailClient() {
       let completedCount = 0;
       let bestSource: SearchResult | null = null;
       let nextIndex = 0;
-      const maxConcurrency = Math.max(
-        1,
-        Math.min(Math.ceil(candidateSources.length / 2), 8)
-      );
+      const maxConcurrency = 3;
 
       const worker = async () => {
-        while (nextIndex < candidateSources.length) {
+        while (!signal.aborted && nextIndex < candidateSources.length) {
           const currentIndex = nextIndex++;
           const originalItem = candidateSources[currentIndex];
-          const { item, result } = await testSource(originalItem);
+          const { item, result } = await testSource(originalItem, signal);
+          if (signal.aborted) return;
 
           if (result) {
             const speed = parseSpeedKBps(result.loadSpeed);
@@ -352,14 +366,13 @@ function TVDetailClient() {
           bestSource
         );
       } finally {
-        setTestingSources(false);
+        if (!signal.aborted) setTestingSources(false);
       }
     },
     [
       calculateSourceScore,
       sources,
       testSource,
-      testingSources,
       updateSourceTest,
     ]
   );

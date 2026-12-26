@@ -6,7 +6,7 @@ import { Suspense, useEffect, useMemo, useState } from 'react';
 
 import {
   deleteFavorite,
-  getAllPlayRecords,
+  getPlayRecord,
   isFavorited,
   saveFavorite,
 } from '@/lib/db.client';
@@ -86,10 +86,9 @@ function ShortDramaDetailClient() {
       setResumeEpisodeNumber(null);
       return;
     }
-    getAllPlayRecords()
-      .then((records) => {
+    getPlayRecord('short-drama', favoriteId)
+      .then((record) => {
         if (cancelled) return;
-        const record = records[`short-drama+${favoriteId}`];
         setResumeEpisodeNumber(record?.index || null);
       })
       .catch(() => undefined);

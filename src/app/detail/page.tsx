@@ -9,11 +9,14 @@ import { Suspense, useEffect, useMemo, useState } from 'react';
 
 import {
   deleteFavorite,
-  getAllPlayRecords,
+  getPlayRecord,
   isFavorited,
   saveFavorite,
 } from '@/lib/db.client';
-import { appendSpecialSourceParam } from '@/lib/special-source.client';
+import { getFreshEpisodeDetail } from '@/lib/episode-detail.client';
+import { getPlaybackSources } from '@/lib/playback-search.client';
+import { sourcePreference } from '@/lib/source-performance.client';
+import { appendSpecialSourceParam, isSpecialSourceContext } from '@/lib/special-source.client';
 import { getTMDBImageUrl } from '@/lib/tmdb.client';
 import type { DoubanItem, SearchResult } from '@/lib/types';
 
@@ -66,14 +69,25 @@ const pickBestSearchResult = (
     );
   }
   if (!candidates.length) candidates = results;
-  return [...candidates].sort((a, b) => {
+  const ranked = [...candidates].sort((a, b) => {
     const yearA = year && a.year === year ? 1 : 0;
     const yearB = year && b.year === year ? 1 : 0;
     if (yearA !== yearB) return yearB - yearA;
     const weightDiff = (b.weight || 0) - (a.weight || 0);
     if (weightDiff !== 0) return weightDiff;
     return (b.episodes?.length || 0) - (a.episodes?.length || 0);
-  })[0];
+  });
+  const first = ranked[0];
+  if (!year || first.year !== year || normalizeText(first.title) !== target) return first;
+  // 仅在同名同年且覆盖原候选所有可播集数时参考历史表现。
+  const preference = sourcePreference();
+  return ranked.reduce((best, item) => {
+    if (item.year !== year || !item.episodes?.length || preference(item) <= preference(best)) {
+      return best;
+    }
+    const missing = first.episodes?.some((url, index) => url && !item.episodes[index]);
+    return missing ? best : item;
+  }, first);
 };
 
 const mapDoubanDetail = (data: any, fallback: DetailMeta): DetailMeta => {
@@ -226,6 +240,7 @@ function DetailPageClient() {
     id: string;
     title?: string;
     year?: string;
+    searchQuery?: string;
   } | null>(null);
   const [related, setRelated] = useState<DoubanItem[]>([]);
   const [favorited, setFavorited] = useState(false);
@@ -237,6 +252,9 @@ function DetailPageClient() {
   useEffect(() => {
     let cancelled = false;
     const hasDirectSource = Boolean(querySource && queryVodId);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const special = isSpecialSourceContext();
 
     setMeta(initialMeta);
     setMetaError('');
@@ -249,113 +267,108 @@ function DetailPageClient() {
     setResumeIndex(null);
     setExpanded(false);
 
+    const displayEpisodes = (source: SearchResult, searchQuery?: string) => {
+      if (cancelled) return;
+      setPlaySource({
+        source: source.source, id: source.id, title: source.title,
+        year: source.year, searchQuery,
+      });
+      setEpisodes(Array.isArray(source.episodes) ? source.episodes : []);
+      setEpisodeTitles(Array.isArray(source.episodes_titles) ? source.episodes_titles : []);
+      setEpisodesSource(source.source_name || querySourceName);
+      setEpisodesLoading(false);
+    };
+
     const load = async () => {
       let resolved = initialMeta;
+      // 片名已知时先发起搜索，详情和搜索并行。共享请求由播放页接续使用。
+      const term = querySearchTitle || queryTitle;
+      let metadataReady = !queryDoubanId && !queryTmdbId;
+      let earlyResults: SearchResult[] = [];
+      let preview: SearchResult | undefined;
+      const showFirstMatch = (results: SearchResult[], searchQuery: string) => {
+        if (cancelled || preview) return;
+        if (!metadataReady) {
+          earlyResults = results;
+          return;
+        }
+        const title = normalizeText(resolved.title);
+        const year = resolved.year || queryYear;
+        if (!title || !year) return;
+        preview = results.find(item =>
+          normalizeText(item.title) === title && item.year === year && item.episodes?.some(Boolean)
+        );
+        if (preview) displayEpisodes(preview, searchQuery);
+      };
+      const search = (title: string) => getPlaybackSources(title, special, {
+        onProgress: results => showFirstMatch(results, title),
+      }).catch(() => []);
+      const pendingSearch = !hasDirectSource && term ? search(term) : null;
+      const direct = hasDirectSource
+        ? getFreshEpisodeDetail(querySource, queryVodId, special)
+          .then(data => {
+            displayEpisodes(data);
+            return data;
+          }).catch(() => {
+            if (!cancelled) {
+              setPlaySource({ source: querySource, id: queryVodId, title: queryTitle, year: queryYear });
+              setEpisodesSource(querySourceName);
+              setEpisodesLoading(false);
+            }
+            return null;
+          })
+        : null;
 
       try {
         if (queryDoubanId) {
           const response = await fetch(
-            `/api/douban/detail?id=${encodeURIComponent(queryDoubanId)}`
+            `/api/douban/detail?id=${encodeURIComponent(queryDoubanId)}`, { signal }
           );
           if (!response.ok) throw new Error('获取豆瓣详情失败');
           resolved = mapDoubanDetail(await response.json(), initialMeta);
         } else if (queryTmdbId) {
           const tmdbType = queryType === 'tv' ? 'tv' : 'movie';
           const response = await fetch(
-            `/api/tmdb/detail?id=${encodeURIComponent(queryTmdbId)}&type=${tmdbType}`
+            `/api/tmdb/detail?id=${encodeURIComponent(queryTmdbId)}&type=${tmdbType}`, { signal }
           );
           if (!response.ok) throw new Error('获取 TMDB 详情失败');
           resolved = mapTmdbDetail(await response.json(), initialMeta, tmdbType);
-        } else if (hasDirectSource) {
-          const detailUrl = appendSpecialSourceParam(
-            `/api/source-detail?source=${encodeURIComponent(querySource)}&id=${encodeURIComponent(queryVodId)}${
-              queryTitle ? `&title=${encodeURIComponent(queryTitle)}` : ''
-            }`
-          );
-          const response = await fetch(detailUrl);
-          if (!response.ok) throw new Error('获取片源详情失败');
-          const data = await response.json();
+        } else if (direct) {
+          const data = await direct;
+          if (!data) throw new Error('获取片源详情失败');
           resolved = mapSourceDetail(data, initialMeta);
-          if (!cancelled) {
-            setEpisodes(Array.isArray(data.episodes) ? data.episodes : []);
-            setEpisodeTitles(
-              Array.isArray(data.episodes_titles) ? data.episodes_titles : []
-            );
-            setEpisodesSource(data.source_name || querySourceName || '');
-            setPlaySource({
-              source: querySource,
-              id: queryVodId,
-              title: data.title || resolved.title,
-              year: data.year || resolved.year || queryYear,
-            });
-            setEpisodesLoading(false);
-          }
         }
       } catch (error) {
-        if (!cancelled) {
-          setMetaError(error instanceof Error ? error.message : '获取详情失败');
-          if (hasDirectSource) {
-            setPlaySource({
-              source: querySource,
-              id: queryVodId,
-              title: queryTitle,
-              year: queryYear,
-            });
-            setEpisodesSource(querySourceName);
-            setEpisodesLoading(false);
-          }
-        }
+        if (!cancelled) setMetaError(error instanceof Error ? error.message : '获取详情失败');
       }
 
       if (cancelled) return;
       setMeta(resolved);
+      metadataReady = true;
 
       if (!hasDirectSource) {
-        const searchQuery = (querySearchTitle || resolved.title || queryTitle).trim();
-        if (!searchQuery) {
-          setEpisodesLoading(false);
-          return;
+        if (earlyResults.length) showFirstMatch(earlyResults, term);
+        const title = resolved.title || queryTitle;
+        let searchQuery = term || title;
+        let results = await (pendingSearch ?? search(searchQuery));
+        if (cancelled) return;
+        // 上游返回的正式片名不同时，已有结果能准确匹配就不再搜索。
+        if (!querySearchTitle && title && normalizeText(title) !== normalizeText(searchQuery) &&
+          !results.some(item => normalizeText(item.title) === normalizeText(title))) {
+          searchQuery = title;
+          results = await search(title);
+          if (cancelled) return;
         }
-        try {
-          const response = await fetch(
-            appendSpecialSourceParam(`/api/search?q=${encodeURIComponent(searchQuery)}`)
-          );
-          if (response.ok) {
-            const data = await response.json();
-            const results: SearchResult[] = Array.isArray(data.results)
-              ? data.results
-              : [];
-            if (cancelled) return;
-            const picked = pickBestSearchResult(
-              results,
-              resolved.title || searchQuery,
-              resolved.year || queryYear
-            );
-            if (picked) {
-              setPlaySource({
-                source: picked.source,
-                id: picked.id,
-                title: picked.title,
-                year: picked.year,
-              });
-              setEpisodes(Array.isArray(picked.episodes) ? picked.episodes : []);
-              setEpisodeTitles(
-                Array.isArray(picked.episodes_titles) ? picked.episodes_titles : []
-              );
-              setEpisodesSource(picked.source_name || '');
-            }
-          }
-        } catch (error) {
-          console.error('匹配播放源失败:', error);
-        }
-        if (!cancelled) setEpisodesLoading(false);
+        const picked = pickBestSearchResult(results, title || searchQuery, resolved.year || queryYear);
+        if (picked && picked !== preview) displayEpisodes(picked, searchQuery);
+        else if (!preview) setEpisodesLoading(false);
       }
 
       if (queryDoubanId) {
         const relatedKind = resolved.type === 'movie' ? 'movie' : 'tv';
         try {
           const response = await fetch(
-            `/api/douban/recommends?kind=${relatedKind}&limit=12`
+            `/api/douban/recommends?kind=${relatedKind}&limit=12`, { signal }
           );
           if (response.ok) {
             const data = await response.json();
@@ -376,6 +389,7 @@ function DetailPageClient() {
     void load();
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [
     queryDoubanId,
@@ -416,10 +430,9 @@ function DetailPageClient() {
       setResumeIndex(null);
       return;
     }
-    getAllPlayRecords()
-      .then((records) => {
+    getPlayRecord(playSource.source, playSource.id)
+      .then((record) => {
         if (cancelled) return;
-        const record = records[`${playSource.source}+${playSource.id}`];
         setResumeIndex(record?.index || null);
       })
       .catch(() => undefined);
@@ -483,9 +496,11 @@ function DetailPageClient() {
       if (queryPrefer) params.set('prefer', 'true');
     }
     if (episodeIndex !== undefined) {
-      params.set('episode', String(episodeIndex + 1));
+      // 竖屏短剧播放器接收数组下标，普通播放器接收从 1 开始的集数。
+      params.set('episode', String(queryIsDuanju ? episodeIndex : episodeIndex + 1));
     }
-    if (querySearchTitle) params.set('stitle', querySearchTitle);
+    const searchQuery = playSource?.searchQuery || querySearchTitle;
+    if (searchQuery) params.set('stitle', searchQuery);
     const path = queryIsDuanju ? '/duanju/play' : '/play';
     return appendSpecialSourceParam(`${path}?${params.toString()}`);
   };

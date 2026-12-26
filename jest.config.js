@@ -17,7 +17,7 @@ const customJestConfig = {
   testEnvironment: 'jest-environment-jsdom',
 
   // Jest 仅运行网页及服务端测试。
-  testPathIgnorePatterns: ['/node_modules/', '/apps/'],
+  testPathIgnorePatterns: ['/node_modules/', '/apps/', '<rootDir>/tmp/'],
 
   /**
    * Absolute imports and Module Path Aliases

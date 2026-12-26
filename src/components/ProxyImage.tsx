@@ -5,6 +5,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   clearBangumiImageFallbackCacheIfFailed,
   ensureBangumiImagePrimaryProbed,
+  isBangumiImageUrl,
   processImageUrl,
   tryApplyBangumiImageFallback,
   tryApplyDoubanImageFallback,
@@ -41,7 +42,7 @@ const ProxyImage: React.FC<ProxyImageProps> = ({
 
   // 主源图片域主页探测：失败则 sticky 走备源（替代原 5s complete 误判）
   useEffect(() => {
-    if (displaySrc) return;
+    if (displaySrc || !isBangumiImageUrl(originalSrc)) return;
 
     let cancelled = false;
     void (async () => {

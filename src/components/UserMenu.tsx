@@ -28,6 +28,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -44,18 +45,19 @@ import { CURRENT_VERSION } from '@/lib/version';
 import { UpdateStatus } from '@/lib/version_check';
 
 import { DeviceManagementPanel } from './DeviceManagementPanel';
-import { DownloadManagementPanel } from './DownloadManagementPanel';
 import { EmailSettingsPanel } from './EmailSettingsPanel';
-import { FavoritesPanel } from './FavoritesPanel';
-import { NotificationPanel } from './NotificationPanel';
-import { OfflineDownloadPanel } from './OfflineDownloadPanel';
 import { PersonalCenterPanel } from './PersonalCenterPanel';
-import PlayRecordsPanel from './PlayRecordsPanel';
 import Toast, { ToastProps } from './Toast';
-import TVRemotePanel from './tv/TVRemotePanel';
 import { useVersionCheck } from './VersionCheckProvider';
 import { VersionPanel } from './VersionPanel';
 import { useWatchRoomContextSafe } from './WatchRoomProvider';
+
+const FavoritesPanel = dynamic(() => import('./FavoritesPanel').then(module => module.FavoritesPanel));
+const NotificationPanel = dynamic(() => import('./NotificationPanel').then(module => module.NotificationPanel));
+const PlayRecordsPanel = dynamic(() => import('./PlayRecordsPanel'));
+const DownloadManagementPanel = dynamic(() => import('./DownloadManagementPanel').then(module => module.DownloadManagementPanel));
+const OfflineDownloadPanel = dynamic(() => import('./OfflineDownloadPanel').then(module => module.OfflineDownloadPanel));
+const TVRemotePanel = dynamic(() => import('./tv/TVRemotePanel'));
 
 interface AuthInfo {
   username?: string;
@@ -3407,7 +3409,7 @@ export const UserMenu: React.FC<{
                         下集预缓冲
                       </h4>
                       <p className='text-xs text-gray-500 dark:text-gray-400 mt-1'>
-                        播放进度达到90%时，自动预缓冲下一集内容
+                        临近片尾且缓冲充足时预取下集，检测到移动网络或省流模式时跳过
                       </p>
                     </div>
                     <label className='flex items-center cursor-pointer'>
@@ -3564,7 +3566,7 @@ export const UserMenu: React.FC<{
                         下集弹幕预加载
                       </h4>
                       <p className='text-xs text-gray-500 dark:text-gray-400 mt-1'>
-                        播放进度达到90%时，自动预加载下一集弹幕
+                        临近片尾且缓冲充足时，预加载下一集的弹幕
                       </p>
                     </div>
                     <label className='flex items-center cursor-pointer'>
@@ -4628,10 +4630,12 @@ export const UserMenu: React.FC<{
       />
 
       {/* 离线下载面板 */}
-      <OfflineDownloadPanel
-        isOpen={isOfflineDownloadPanelOpen}
-        onClose={() => setIsOfflineDownloadPanelOpen(false)}
-      />
+      {isOfflineDownloadPanelOpen && (
+        <OfflineDownloadPanel
+          isOpen={isOfflineDownloadPanelOpen}
+          onClose={() => setIsOfflineDownloadPanelOpen(false)}
+        />
+      )}
 
       {/* 使用 Portal 将通知面板渲染到 document.body */}
       {isNotificationPanelOpen &&
@@ -4724,11 +4728,13 @@ export const UserMenu: React.FC<{
         getDeviceIcon={getDeviceIcon}
       />
 
-      <TVRemotePanel
-        isOpen={isTVRemoteOpen}
-        mounted={mounted}
-        onClose={() => setIsTVRemoteOpen(false)}
-      />
+      {isTVRemoteOpen && (
+        <TVRemotePanel
+          isOpen={isTVRemoteOpen}
+          mounted={mounted}
+          onClose={() => setIsTVRemoteOpen(false)}
+        />
+      )}
 
       {/* 使用 Portal 将生态应用面板渲染到 document.body */}
       {isEcoAppsOpen && mounted && createPortal(ecoAppsPanel, document.body)}

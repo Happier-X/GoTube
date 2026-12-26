@@ -282,6 +282,25 @@ export function loadLocalEpisodeProgress(
     : null;
 }
 
+export function resolveEpisodeStart(
+  contentKey: string | null,
+  episodeCount: number,
+  requestedIndex: number | null,
+  record: { index: number; play_time: number; save_time: number } | null
+) {
+  const valid = (index: number) =>
+    Number.isInteger(index) && index >= 0 && index < episodeCount;
+  const savedIndex = record ? record.index - 1 : -1;
+  const index = requestedIndex !== null && valid(requestedIndex)
+    ? requestedIndex
+    : valid(savedIndex) ? savedIndex : 0;
+  const local = loadLocalEpisodeProgressRecord(contentKey, index);
+  const useRecord = record && index === savedIndex &&
+    (!local || record.save_time >= local.updatedAt);
+  const time = useRecord ? record.play_time : local?.playTime;
+  return { index, time: time && Number.isFinite(time) && time > 1 ? time : null };
+}
+
 export function pruneLocalEpisodeProgressStorage(
   maxShows = EPISODE_PROGRESS_MAX_SHOWS
 ) {
