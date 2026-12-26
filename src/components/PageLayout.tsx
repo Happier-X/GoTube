@@ -1,12 +1,13 @@
 'use client';
 
-import { Search, Settings } from 'lucide-react';
+import { Settings } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { FormEvent, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { BackButton } from './BackButton';
 import { useCinemaNavigation } from './CinemaNavigation';
+import HeaderSearch from './HeaderSearch';
 import { UpdateNotification } from './UpdateNotification';
 import { UserMenu } from './UserMenu';
 import { VersionCheckProvider } from './VersionCheckProvider';
@@ -26,7 +27,6 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const openSettings = () => setSettingsOpen(true);
-  const [searchQuery, setSearchQuery] = useState('');
   const [backgroundImage, setBackgroundImage] = useState('');
   const shouldShowSharedBackground = !hideNavigation && activePath !== '/play';
   const liveEntry = entries.find((entry) => entry.label === '直播');
@@ -44,12 +44,6 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
     { label: '纪录片', href: '/douban?type=tv&category=tv_documentary', active: isDouban && activeType === 'tv' && activeCategory === 'tv_documentary' },
     { label: '短剧', href: '/short-drama', active: pathname === '/short-drama' || pathname.startsWith('/short-drama/') || pathname === '/duanju' || pathname.startsWith('/duanju/') },
   ];
-
-  const handleHomeSearch = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const query = searchQuery.trim();
-    router.push(query ? `/search?q=${encodeURIComponent(query)}` : '/search');
-  };
 
   useEffect(() => {
     router.prefetch('/search');
@@ -126,18 +120,10 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
               <Link href={liveEntry?.href || '/live'} aria-current={isLivePath ? 'page' : undefined}>直播</Link>
             </nav>
             <div className='cinema-home-actions'>
-              <form className='cinema-home-search' role='search' onSubmit={handleHomeSearch}>
-                <Search size={16} aria-hidden='true' />
-                <input
-                  type='text'
-                  value={searchQuery}
-                  onChange={(event) => setSearchQuery(event.target.value)}
-                  placeholder='搜索影片'
-                  aria-label='搜索影片'
-                  enterKeyHint='search'
-                  autoComplete='off'
-                />
-              </form>
+              <HeaderSearch
+                key={pathname + searchParams.toString()}
+                currentQuery={pathname === '/search' ? searchParams.get('q') || '' : ''}
+              />
               <div className='cinema-home-account'>
                 <UserMenu isSettingsOpen={settingsOpen} setIsSettingsOpen={setSettingsOpen} />
                 <UpdateNotification />

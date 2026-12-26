@@ -2,7 +2,7 @@
 
 'use client';
 
-import { ArrowLeft, FileText, Heart, Keyboard, Link2, Loader2, Play, RefreshCw, Search, Sparkles, Star, Users, X } from 'lucide-react';
+import { ArrowLeft, FileText, Keyboard, Link2, Loader2, Play, RefreshCw, Search, Sparkles, Star, Users, X } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Suspense,
@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 
 import { isAnimeCategoryText } from '@/lib/anime-category';
 import { createAnime4KRenderer } from '@/lib/anime4k';
@@ -46,21 +47,16 @@ import {
 } from '@/lib/danmaku/selection-memory';
 import type { DanmakuAnime, DanmakuComment, DanmakuSelection, DanmakuSettings } from '@/lib/danmaku/types';
 import {
-  deleteFavorite,
   deleteSkipConfig,
   generateStorageKey,
   getAllPlayRecords,
   getDanmakuFilterConfig,
   getEpisodeFilterConfig,
   getSkipConfig,
-  isFavorited,
   migratePlayRecord,
-  saveFavorite,
   savePlayRecord,
   saveSkipConfig,
-  subscribeToDataUpdates,
 } from '@/lib/db.client';
-import { getDoubanDetail } from '@/lib/douban.client';
 import {
   isDuanjuTypeName,
   isDuanjuVerticalDisabled,
@@ -105,7 +101,7 @@ import {
   CUSTOM_SUBTITLE_ACCEPT,
 } from '@/lib/subtitle-converter';
 import { DanmakuFilterConfig, EpisodeFilterConfig, SearchResult } from '@/lib/types';
-import { base58Decode, getVideoResolutionFromM3u8, processImageUrl } from '@/lib/utils';
+import { base58Decode, getVideoResolutionFromM3u8 } from '@/lib/utils';
 import { useEnableAIComments } from '@/hooks/useEnableAIComments';
 import { useEnableComments } from '@/hooks/useEnableComments';
 import {
@@ -114,10 +110,8 @@ import {
   usePlaySync,
 } from '@/hooks/usePlaySync';
 
-import AIChatPanel from '@/components/AIChatPanel';
 import AIComments from '@/components/AIComments';
 import DanmakuFilterSettings from '@/components/DanmakuFilterSettings';
-import DetailPanel from '@/components/DetailPanel';
 import DoubanComments from '@/components/DoubanComments';
 import DownloadEpisodeSelector from '@/components/DownloadEpisodeSelector';
 import EpisodeSelector from '@/components/EpisodeSelector';
@@ -126,7 +120,6 @@ import LoadingStyle, {
   LoadingErrorStyle,
 } from '@/components/LoadingStyle';
 import PageLayout from '@/components/PageLayout';
-import ProxyImage from '@/components/ProxyImage';
 import { useSite } from '@/components/SiteProvider';
 import SmartRecommendations from '@/components/SmartRecommendations';
 import Toast, { ToastProps } from '@/components/Toast';
@@ -354,8 +347,6 @@ function PlayPageClient() {
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<SearchResult | null>(null);
 
-  // TMDB背景图
-  const [tmdbBackdrop, setTmdbBackdrop] = useState<string | null>(null);
   // TMDB 分集名称（按 episode_number-1 索引），复用背景请求解析出的 tmdbId 获取
   const [tmdbEpisodeNames, setTmdbEpisodeNames] = useState<string[]>([]);
   // 背景请求解析出的 tmdbId 字符串（形如 "tv:123"），供拉取分集名复用
@@ -373,18 +364,6 @@ function PlayPageClient() {
   const [titleCorrection, setTitleCorrection] = useState<EpisodeTitleCorrection>(
     {}
   );
-
-  // 收藏状态
-  const [favorited, setFavorited] = useState(false);
-
-
-  // AI问片状态
-  const [showAIChat, setShowAIChat] = useState(false);
-  const [aiEnabled, setAiEnabled] = useState(false);
-  const [aiDefaultMessageWithVideo, setAiDefaultMessageWithVideo] = useState('');
-
-  // 详情面板状态
-  const [showDetailPanel, setShowDetailPanel] = useState(false);
 
   // 快捷键说明弹窗状态
   const [showShortcutDialog, setShowShortcutDialog] = useState(false);
@@ -405,56 +384,6 @@ function PlayPageClient() {
       document.removeEventListener('keydown', handleShortcutDialogKeyDown);
     };
   }, [showShortcutDialog]);
-
-  // 大屏设备检测（判断选集面板是否在右侧）
-  const [isLargeScreen, setIsLargeScreen] = useState(false);
-
-  // 检测是否为大屏设备
-  useEffect(() => {
-    const checkScreenSize = () => {
-      setIsLargeScreen(window.innerWidth >= 768); // md断点
-    };
-
-    checkScreenSize();
-    window.addEventListener('resize', checkScreenSize);
-    return () => window.removeEventListener('resize', checkScreenSize);
-  }, []);
-
-  // 抽屉管理：打开指定抽屉时关闭其他抽屉
-  const openDrawer = (drawerName: 'aiChat' | 'detail') => {
-    if (!isLargeScreen) {
-      // 小屏设备不需要互斥
-      switch (drawerName) {
-        case 'aiChat':
-          setShowAIChat(true);
-          break;
-        case 'detail':
-          setShowDetailPanel(true);
-          break;
-      }
-      return;
-    }
-
-    // 大屏设备：关闭其他抽屉
-    setShowAIChat(drawerName === 'aiChat');
-    setShowDetailPanel(drawerName === 'detail');
-  };
-
-  // 检查AI功能是否启用
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const enabled =
-        (window as any).RUNTIME_CONFIG?.AI_ENABLED &&
-        (window as any).RUNTIME_CONFIG?.AI_ENABLE_PLAYPAGE_ENTRY;
-      setAiEnabled(enabled);
-
-      // 加载AI默认消息配置
-      const defaultMsg = (window as any).RUNTIME_CONFIG?.AI_DEFAULT_MESSAGE_WITH_VIDEO;
-      if (defaultMsg) {
-        setAiDefaultMessageWithVideo(defaultMsg);
-      }
-    }
-  }, []);
 
   // 网页全屏状态 - 控制导航栏的显示隐藏
   const [isWebFullscreen, setIsWebFullscreen] = useState(false);
@@ -800,19 +729,6 @@ function PlayPageClient() {
       document.title = siteName;
     }
   }, [videoTitle, siteName]);
-  // 豆瓣评分数据
-  const [doubanRating, setDoubanRating] = useState<{
-    value: number;
-    count: number;
-    star_count: number;
-  } | null>(null);
-  // 豆瓣额外信息
-  const [doubanCardSubtitle, setDoubanCardSubtitle] = useState<string>('');
-  const [doubanAka, setDoubanAka] = useState<string[]>([]);
-  const [doubanYear, setDoubanYear] = useState<string>(''); // 从 pubdate 提取的年份
-
-  // 纠错后的描述信息（用于显示，不触发 detail 更新）
-  const [correctedDesc, setCorrectedDesc] = useState<string>('');
   // 当前源和ID - source 直接存储完整格式
   const [currentSource, setCurrentSource] = useState(searchParams.get('source') || '');
   const [currentId, setCurrentId] = useState(searchParams.get('id') || '');
@@ -1414,75 +1330,10 @@ function PlayPageClient() {
     loadDanmakuForEpisode(currentEpisodeIndex);
   }, [currentEpisodeIndex, videoTitle, loading, isDirectPlay]);
 
-  // 获取豆瓣评分数据
+  // 获取 TMDB 分集映射
   useEffect(() => {
-    const fetchDoubanRating = async () => {
+    const resolveTmdbSeries = async () => {
       if (isDirectPlay) {
-        setDoubanRating(null);
-        setDoubanCardSubtitle('');
-        setDoubanAka([]);
-        setDoubanYear('');
-        return;
-      }
-
-      if (!videoDoubanId || videoDoubanId === 0) {
-        setDoubanRating(null);
-        setDoubanCardSubtitle('');
-        setDoubanAka([]);
-        setDoubanYear('');
-        return;
-      }
-
-      try {
-        const doubanData = await getDoubanDetail(videoDoubanId.toString());
-
-        // 设置评分
-        if (doubanData.rating) {
-          setDoubanRating({
-            value: doubanData.rating.value,
-            count: doubanData.rating.count,
-            star_count: doubanData.rating.star_count,
-          });
-        } else {
-          setDoubanRating(null);
-        }
-
-        // 设置 card_subtitle
-        if (doubanData.card_subtitle) {
-          setDoubanCardSubtitle(doubanData.card_subtitle);
-        }
-
-        // 设置 aka（别名）
-        if (doubanData.aka && doubanData.aka.length > 0) {
-          setDoubanAka(doubanData.aka);
-        }
-
-        // 处理 pubdate 获取年份
-        if (doubanData.pubdate && doubanData.pubdate.length > 0) {
-          const pubdateStr = doubanData.pubdate[0];
-          // 删除括号中的内容，包括括号
-          const yearMatch = pubdateStr.replace(/\([^)]*\)/g, '').trim();
-          if (yearMatch) {
-            setDoubanYear(yearMatch);
-          }
-        }
-      } catch (error) {
-        console.error('获取豆瓣评分失败:', error);
-        setDoubanRating(null);
-        setDoubanCardSubtitle('');
-        setDoubanAka([]);
-        setDoubanYear('');
-      }
-    };
-
-    fetchDoubanRating();
-  }, [videoDoubanId, isDirectPlay]);
-
-  // 获取TMDB背景图
-  useEffect(() => {
-    const fetchTMDBBackdrop = async () => {
-      if (isDirectPlay) {
-        setTmdbBackdrop(null);
         setTmdbEpisodeNames([]);
         setResolvedTmdbIdStr(null);
         return;
@@ -1492,13 +1343,11 @@ function PlayPageClient() {
       if (typeof window !== 'undefined') {
         const disabled = localStorage.getItem('tmdb_backdrop_disabled');
         if (disabled === 'true') {
-          setTmdbBackdrop(null);
           return;
         }
       }
 
       if (!videoTitle) {
-        setTmdbBackdrop(null);
         setTmdbEpisodeNames([]);
         setResolvedTmdbIdStr(null);
         return;
@@ -1512,48 +1361,19 @@ function PlayPageClient() {
           console.log('使用缓存的TMDB ID映射');
           // 记录 tmdbId，交由懒加载按需拉取分集名称（弹幕优先，降级 TMDB）
           setResolvedTmdbIdStr(cachedId);
-
-          const detailsCacheKey = recommendationCacheKeys.tmdbDetails(cachedId);
-          const detailsCache = getRecommendationCache<any>(detailsCacheKey);
-
-          if (detailsCache) {
-            if (detailsCache.backdrop) {
-              setTmdbBackdrop(processImageUrl(detailsCache.backdrop));
-            } else {
-              setTmdbBackdrop(null);
-            }
-
-            if (!videoDoubanId || videoDoubanId === 0) {
-              populateDoubanFieldsFromTMDB(detailsCache);
-            }
-            return;
-          }
+          return;
         }
 
         // 构建请求URL
-        const url = cachedId
-          ? `/api/tmdb-details?cachedId=${encodeURIComponent(cachedId)}`
-          : `/api/tmdb-details?title=${encodeURIComponent(videoTitle)}`;
+        const url = `/api/tmdb-details?title=${encodeURIComponent(videoTitle)}`;
 
         const response = await fetch(url);
 
         if (!response.ok) {
-          setTmdbBackdrop(null);
           return;
         }
 
         const result = await response.json();
-
-        if (result.backdrop) {
-          setTmdbBackdrop(processImageUrl(result.backdrop));
-        } else {
-          setTmdbBackdrop(null);
-        }
-
-        // 如果没有豆瓣ID，使用TMDb数据补充
-        if (!videoDoubanId || videoDoubanId === 0) {
-          populateDoubanFieldsFromTMDB(result);
-        }
 
         // 保存title到tmdbId的映射到localStorage（1个月）
         if (result.tmdbId) {
@@ -1569,43 +1389,12 @@ function PlayPageClient() {
           }
         }
       } catch (error) {
-        console.error('获取TMDB背景图失败:', error);
-        setTmdbBackdrop(null);
+        console.error('获取 TMDB 分集映射失败:', error);
       }
     };
 
-      // 辅助函数：使用TMDb数据填充豆瓣字段
-    const populateDoubanFieldsFromTMDB = (tmdbData: any) => {
-      // 设置评分
-      if (tmdbData.rating) {
-        const ratingValue = parseFloat(tmdbData.rating);
-        setDoubanRating({
-          value: ratingValue,
-          count: 0, // TMDb不提供评分人数
-          star_count: Math.round(ratingValue / 2), // 转换为5星制
-        });
-      }
-
-      // 设置年份
-      if (tmdbData.releaseDate) {
-        const year = tmdbData.releaseDate.split('-')[0];
-        setDoubanYear(year);
-      }
-
-      // 设置card_subtitle（优先使用genres标签，否则使用年份和类型）
-      if (tmdbData.genres && Array.isArray(tmdbData.genres) && tmdbData.genres.length > 0) {
-        const genreNames = tmdbData.genres.map((g: any) => g.name).join(' / ');
-        setDoubanCardSubtitle(genreNames);
-      } else if (tmdbData.mediaType && tmdbData.releaseDate) {
-        // 兜底：如果没有genres，使用年份和类型
-        const year = tmdbData.releaseDate.split('-')[0];
-        const typeText = tmdbData.mediaType === 'movie' ? '电影' : '电视剧';
-        setDoubanCardSubtitle(`${year} / ${typeText}`);
-      }
-    };
-
-    fetchTMDBBackdrop();
-  }, [videoTitle, videoDoubanId, isDirectPlay]);
+    resolveTmdbSeries();
+  }, [videoTitle, isDirectPlay]);
 
   // 复用背景请求解析出的 tmdbId，拉取该剧集当前季的分集名称（懒加载，按需触发）
   const loadTmdbEpisodeNames = useCallback(
@@ -2068,17 +1857,19 @@ function PlayPageClient() {
     Map<string, { quality: string; loadSpeed: string; pingTime: number; bitrate: string }>
   >(new Map());
 
-  // 当前源的视频信息（用于标题旁边显示）
-  const [currentSourceVideoInfo, setCurrentSourceVideoInfo] = useState<{
-    quality: string;
-    loadSpeed: string;
-    pingTime: number;
-    bitrate: string;
-  } | null>(null);
 
-  // 折叠状态（仅在 lg 及以上屏幕有效）
-  const [isEpisodeSelectorCollapsed, setIsEpisodeSelectorCollapsed] =
-    useState(false);
+  const [playerPanel, setPlayerPanel] = useState<'episodes' | 'more' | null>(null);
+  useEffect(() => {
+    if (!playerPanel) return;
+    const closePanel = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setPlayerPanel(null);
+      }
+    };
+    document.addEventListener('keydown', closePanel, true);
+    return () => document.removeEventListener('keydown', closePanel, true);
+  }, [playerPanel]);
   // 错误面板「手动换源」：通知选集组件切到换源 Tab
   const [sourcePanelRequest, setSourcePanelRequest] = useState(0);
 
@@ -2488,13 +2279,8 @@ function PlayPageClient() {
 
   /** 失败面板的「手动选源」：展开选集面板并切到换源列表。 */
   const openSourcePicker = () => {
-    setIsEpisodeSelectorCollapsed(false);
+    setPlayerPanel('episodes');
     setSourcePanelRequest((value) => value + 1);
-    window.setTimeout(() => {
-      document
-        .getElementById('episode-selector-panel')
-        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 60);
   };
 
   // 播放器就绪状态（用于触发 usePlaySync 的事件监听器设置）
@@ -3220,50 +3006,6 @@ function PlayPageClient() {
 
     // 无法判断，返回 unknown
     return 'unknown';
-  };
-
-  // 获取当前源的视频信息（分辨率和码率）
-  const fetchCurrentSourceVideoInfo = async () => {
-    if (!detail || !detail.episodes || detail.episodes.length === 0) {
-      return;
-    }
-
-    // 获取当前集数的播放地址
-    let episodeUrl = detail.episodes[currentEpisodeIndex];
-    if (!episodeUrl) {
-      return;
-    }
-
-    // 简单的正则或者后缀判断，如果明确不是 m3u8 (比如 mp4)，则不走 m3u8 代理
-    const isM3u8 = episodeUrl.toLowerCase().includes('.m3u') || !episodeUrl.toLowerCase().match(/\.(mp4|flv|webm|mkv|avi|mov)(\?.*)?$/);
-
-    if (currentSource === 'directplay' && isM3u8) {
-      // 仅当 localStorage 记忆了该域名需要代理时才走代理
-      if (isDirectplayDomainProxied(episodeUrl)) {
-        const tokenParam = proxyToken ? `&token=${encodeURIComponent(proxyToken)}` : '';
-        episodeUrl = `/api/proxy-m3u8?url=${encodeURIComponent(episodeUrl)}&source=directplay${tokenParam}`;
-      } else {
-        // 直链模式且未走代理：跳过 HLS.js 探测。
-        // getVideoResolutionFromM3u8 内部使用 HLS.js (XMLHttpRequest) 加载，
-        // 而 XHR 受 CORS 限制，探测必然失败。实际播放器通过 <video src> 加载不受 CORS 影响。
-        console.log('[视频信息] 直链直连模式，跳过分辨率探测（避免 CORS 误报）');
-        setCurrentSourceVideoInfo(null);
-        return;
-      }
-    } else if (sourceProxyMode && isM3u8) {
-      episodeUrl = `/api/proxy/vod/m3u8?url=${encodeURIComponent(episodeUrl)}&source=${encodeURIComponent(currentSource)}`;
-    }
-
-    try {
-      // 这里只是给播放页右上角补「分辨率/码率」信息，不影响起播、选集和优选，
-      // 所以给宽容一点的窗口：慢源 4s 拿不到 metadata 并不代表不可用，
-      // 直接失败会刷出误导性的「获取视频信息失败」。
-      const info = await getVideoResolutionFromM3u8(episodeUrl, 12000);
-      setCurrentSourceVideoInfo(info);
-    } catch (error) {
-      console.error('获取视频信息失败:', error);
-      setCurrentSourceVideoInfo(null);
-    }
   };
 
   // 播放源优选函数
@@ -5007,7 +4749,6 @@ function PlayPageClient() {
         setVideoYear('');
         setVideoCover('');
         setVideoDoubanId(0);
-        setCorrectedDesc('');
         setDetail(directDetail);
         setSourceProxyMode(false);
         setAvailableSources([directDetail]);
@@ -5390,13 +5131,6 @@ function PlayPageClient() {
     }
   }, [searchParams, currentSource, currentId, availableSources, currentEpisodeIndex]);
 
-  // 监听 detail 和 currentEpisodeIndex 变化，自动获取视频信息
-  useEffect(() => {
-    if (detail && detail.episodes && detail.episodes.length > 0) {
-      fetchCurrentSourceVideoInfo();
-    }
-  }, [detail, currentEpisodeIndex]);
-
   // 监听 detail 和 currentEpisodeIndex 变化，动态更新字幕
   useEffect(() => {
     if (!artPlayerRef.current || !detail) return;
@@ -5663,7 +5397,6 @@ function PlayPageClient() {
       setVideoTitle(newDetail.title || newTitle);
       setVideoYear(newDetail.year);
       setVideoCover(newDetail.poster);
-      setCorrectedDesc('');
       setVideoDoubanId(newDetail.douban_id || 0);
       // 同步 ref，使旧 HLS 回调立即失效。
       currentSourceRef.current = newSource;
@@ -6694,72 +6427,6 @@ function PlayPageClient() {
   }, []);
 
   // ---------------------------------------------------------------------------
-  // 收藏相关
-  // ---------------------------------------------------------------------------
-  // 每当 source 或 id 变化时检查收藏状态
-  useEffect(() => {
-    if (!currentSource || !currentId) return;
-    (async () => {
-      try {
-        const fav = await isFavorited(currentSource, currentId);
-        setFavorited(fav);
-      } catch (err) {
-        console.error('检查收藏状态失败:', err);
-      }
-    })();
-  }, [currentSource, currentId]);
-
-  // 监听收藏数据更新事件
-  useEffect(() => {
-    if (!currentSource || !currentId) return;
-
-    const unsubscribe = subscribeToDataUpdates(
-      'favoritesUpdated',
-      (favorites: Record<string, any>) => {
-        const key = generateStorageKey(currentSource, currentId);
-        const isFav = !!favorites[key];
-        setFavorited(isFav);
-      }
-    );
-
-    return unsubscribe;
-  }, [currentSource, currentId]);
-
-  // 切换收藏
-  const handleToggleFavorite = async () => {
-    if (
-      !videoTitleRef.current ||
-      !detailRef.current ||
-      !currentSourceRef.current ||
-      !currentIdRef.current
-    )
-      return;
-
-    try {
-      if (favorited) {
-        // 如果已收藏，删除收藏
-        await deleteFavorite(currentSourceRef.current, currentIdRef.current);
-        setFavorited(false);
-      } else {
-        // 如果未收藏，添加收藏
-        await saveFavorite(currentSourceRef.current, currentIdRef.current, {
-          title: videoTitleRef.current,
-          source_name: detailRef.current?.source_name || '',
-          year: detailRef.current?.year || 'unknown',
-          cover: detailRef.current?.poster || '',
-          total_episodes: detailRef.current?.episodes.length || 1,
-          save_time: Date.now(),
-          search_title: searchTitle,
-          is_completed: getSeriesStatus(detailRef.current) === 'completed',
-          vod_remarks: detailRef.current?.vod_remarks,
-        });
-        setFavorited(true);
-      }
-    } catch (err) {
-      console.error('切换收藏失败:', err);
-    }
-  };
-
   useEffect(() => {
     if (
       !videoUrl ||
@@ -9886,7 +9553,7 @@ function PlayPageClient() {
 
   if (loading) {
     return (
-      <PageLayout activePath='/play' hideNavigation={isWebFullscreen}>
+      <PageLayout activePath='/play' hideNavigation>
         {/* fixed 铺满视口：main 在移动端有 3rem 顶距和底部安全区，
             用 min-h-screen 会把内容整体压到视口中心偏下 */}
         <div className='mtv-load-overlay fixed inset-0 flex items-center justify-center pointer-events-none'>
@@ -9987,7 +9654,7 @@ function PlayPageClient() {
 
   if (error) {
     return (
-      <PageLayout activePath='/play' hideNavigation={isWebFullscreen}>
+      <PageLayout activePath='/play' hideNavigation>
         <div className='flex min-h-screen w-full items-center justify-center overflow-x-hidden bg-transparent px-4 py-6'>
           <div className='flex w-full flex-col items-center'>
             <div className='w-full max-w-md text-center'>
@@ -10118,18 +9785,1004 @@ function PlayPageClient() {
   }
 
 
-  return (
-    <PageLayout activePath='/play' hideNavigation={isWebFullscreen}>
-      {/* TMDB背景图 */}
-      {tmdbBackdrop && (
+
+  const leavePlayer = () => {
+    if (isNativeFullscreen) document.exitFullscreen?.();
+    else if (isWebFullscreen && artPlayerRef.current) artPlayerRef.current.fullscreenWeb = false;
+    else if (isImmersiveFullscreen()) exitImmersiveFullscreen();
+    else if (window.history.length > 1) router.back();
+    else router.replace('/');
+  };
+
+  const playerOverlay = (
+    <>
+      {/* 自动容错切源提示 */}
+      {autoFallbackNotice && !videoError && (
         <div
-          className='cinema-play-backdrop fixed inset-0 z-0 pointer-events-none'
-          aria-hidden='true'
-          style={{
-            backgroundImage: `url(${tmdbBackdrop})`,
-          }}
+          role='status'
+          className='absolute top-20 left-1/2 z-[600] w-[calc(100%-1.5rem)] max-w-xl -translate-x-1/2 rounded-xl border border-white/15 bg-black/80 px-3 py-2.5 text-white shadow-lg backdrop-blur-md'
+        >
+          <div className='flex items-start gap-2'>
+            <div className='min-w-0 flex-1 text-sm leading-5'>{autoFallbackNotice.message}</div>
+            {autoFallbackNotice.kind === 'switching' ? (
+              <button
+                type='button'
+                onClick={() => stopAutoFallback(true)}
+                className='shrink-0 rounded-lg border border-white/20 px-2 py-1 text-xs font-medium text-white/90 transition-colors hover:bg-white/10'
+              >
+                取消
+              </button>
+            ) : (
+              <button
+                type='button'
+                onClick={() => stopAutoFallback(false)}
+                className='shrink-0 rounded-lg border border-white/20 px-2 py-1 text-xs font-medium text-white/90 transition-colors hover:bg-white/10'
+              >
+                关闭自动切源
+              </button>
+            )}
+            <button
+              type='button'
+              aria-label='关闭提示'
+              onClick={() => setAutoFallbackNotice(null)}
+              className='shrink-0 rounded-md p-1 text-white/70 transition-colors hover:bg-white/10 hover:text-white'
+            >
+              <X className='h-4 w-4' />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 换源加载蒙层 */}
+      {(isVideoLoading || videoError) && (
+        <div
+          data-player-error
+          className='absolute inset-0 bg-black/85 backdrop-blur-sm rounded-xl flex items-center justify-center z-[500] transition-all duration-300'
+        >
+          <div className='text-center max-w-md mx-auto px-6 max-h-full overflow-y-auto py-3'>
+            {videoError ? (
+              // 错误显示
+              <>
+                {/* 错误图标：跟页面级失败态同款，遮罩是深色底所以钉暗色 */}
+                <div
+                  className={`relative mb-4 lg:mb-8${autoFallbackFailure ? ' hidden sm:block' : ''}`}
+                >
+                  {/* 失败态款式（旧版那一套各页自备） */}
+                  <LoadingErrorStyle
+                    steps={VIDEO_LOAD_STEPS}
+                    activeStepIdx={videoLoadStepIdx}
+                    message={videoError}
+                    onDark
+                    legacy={
+                      <>
+                        <div className='relative mx-auto w-24 h-24 bg-gradient-to-r from-red-500 to-rose-600 rounded-2xl shadow-2xl flex items-center justify-center'>
+                          <div className='text-white text-4xl'>⚠️</div>
+                        </div>
+                      </>
+                    }
+                  />
+                </div>
+
+                {/* 错误消息 */}
+                <div className='space-y-2 lg:space-y-4'>
+                  <p className='text-xl font-semibold text-white'>播放失败</p>
+                  {autoFallbackFailure ? (
+                    <div className='space-y-2'>
+                      <p className='mtv-err-box text-base text-gray-300'>
+                        {autoFallbackFailure.attempted > 0
+                          ? `自动切换 ${autoFallbackFailure.attempted} 个源都没能播放`
+                          : '当前播放源无法播放'}
+                      </p>
+                      <p className='text-sm text-gray-400'>可以重试当前源，或手动选择其他播放源</p>
+                      {autoFallbackFailure.details.length > 0 && (
+                        <details className='mx-auto max-w-sm rounded-lg border border-white/15 bg-black/30 px-3 py-2 text-left'>
+                          <summary className='cursor-pointer select-none text-sm text-gray-300'>
+                            查看失败详情
+                          </summary>
+                          <ul className='mt-2 space-y-1'>
+                            {autoFallbackFailure.details.map((item, index) => (
+                              <li
+                                key={`${item.name}-${index}`}
+                                className='flex flex-wrap gap-x-2 text-xs text-gray-400'
+                              >
+                                <span className='text-gray-200'>{item.name}</span>
+                                <span>{item.reason}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+                    </div>
+                  ) : (
+                    <p className='mtv-err-box text-base text-gray-300'>{videoError}</p>
+                  )}
+                  <div className='mt-4 flex flex-wrap items-center justify-center gap-2 sm:gap-3'>
+                    <button
+                      onClick={retryFailedPlayback}
+                      className='min-w-[6.5rem] flex-1 px-4 py-2 bg-gradient-to-r from-red-500 to-red-600 text-white rounded-lg hover:from-red-600 hover:to-red-700 transition-all duration-200 sm:flex-none sm:px-6'
+                    >
+                      重试
+                    </button>
+                    <button
+                      onClick={openSourcePicker}
+                      className='min-w-[6.5rem] flex-1 px-4 py-2 bg-white/10 text-white border border-white/25 rounded-lg hover:bg-white/20 transition-all duration-200 sm:flex-none sm:px-6'
+                    >
+                      手动选源
+                    </button>
+                    {/* 直链播放 CORS 失败时，显示"使用代理播放"按钮 */}
+                    {!proxyAttemptedRef.current &&
+                      (corsFailedUrl ||
+                        (isDirectPlay && videoUrl && !videoUrl.includes('/api/proxy-m3u8'))) && (
+                        <button
+                          onClick={() => {
+                            const originalUrl = corsFailedUrl || videoUrl;
+                            // 记忆域名到 localStorage
+                            addDirectplayProxyDomain(originalUrl);
+                            // 构建代理 URL
+                            const tokenParam = proxyToken
+                              ? `&token=${encodeURIComponent(proxyToken)}`
+                              : '';
+                            const proxyUrl = `/api/proxy-m3u8?url=${encodeURIComponent(
+                              originalUrl
+                            )}&source=directplay${tokenParam}`;
+                            // 清除错误状态并重新播放
+                            setVideoError(null);
+                            setCorsFailedUrl(null);
+                            setIsVideoLoading(true);
+                            proxyAttemptedRef.current = true;
+                            setVideoUrl(proxyUrl);
+                          }}
+                          className='min-w-[6.5rem] flex-1 px-4 py-2 bg-gradient-to-r from-blue-500 to-indigo-600 text-white rounded-lg hover:from-blue-600 hover:to-indigo-700 transition-all duration-200 sm:flex-none sm:px-6'
+                        >
+                          使用代理播放
+                        </button>
+                      )}
+                  </div>
+                </div>
+              </>
+            ) : (
+              // 加载显示（三种款式见 components/LoadingStyle）
+              <LoadingStyle
+                steps={VIDEO_LOAD_STEPS}
+                activeStepIdx={videoLoadStepIdx}
+                message={videoLoadMessage}
+                onDark
+                legacy={
+                  <>
+                    {/* 动画影院图标 */}
+                    <div className='relative mb-8'>
+                      <div className='relative mx-auto w-24 h-24 bg-gradient-to-r from-red-500 to-red-600 rounded-2xl shadow-2xl flex items-center justify-center transform hover:scale-105 transition-transform duration-300'>
+                        <div className='text-white text-4xl'>🎬</div>
+                        {/* 旋转光环 */}
+                        <div className='absolute -inset-2 bg-gradient-to-r from-red-500 to-red-600 rounded-2xl opacity-20 animate-spin'></div>
+                      </div>
+
+                      {/* 浮动粒子效果 */}
+                      <div className='absolute top-0 left-0 w-full h-full pointer-events-none'>
+                        <div className='absolute top-2 left-2 w-2 h-2 bg-red-400 rounded-full animate-bounce'></div>
+                        <div
+                          className='absolute top-4 right-4 w-1.5 h-1.5 bg-red-400 rounded-full animate-bounce'
+                          style={{ animationDelay: '0.5s' }}
+                        ></div>
+                        <div
+                          className='absolute bottom-3 left-6 w-1 h-1 bg-red-400 rounded-full animate-bounce'
+                          style={{ animationDelay: '1s' }}
+                        ></div>
+                      </div>
+                    </div>
+
+                    {/* 换源消息 */}
+                    <div className='space-y-2'>
+                      <p className='text-xl font-semibold text-white animate-pulse'>
+                        {videoLoadingStage === 'sourceChanging'
+                          ? '🔄 切换播放源...'
+                          : '🔄 视频加载中...'}
+                      </p>
+                    </div>
+                  </>
+                }
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 弹幕加载蒙层 */}
+      {danmakuLoading && (
+        <div className='absolute top-16 right-0 m-4 bg-black/80 backdrop-blur-sm rounded-lg px-4 py-2 z-[600] flex items-center gap-2 border border-red-500/30'>
+          {danmakuCount > 0 ? (
+            <>
+              <svg
+                className='w-4 h-4 text-red-500'
+                fill='none'
+                stroke='currentColor'
+                viewBox='0 0 24 24'
+              >
+                <path
+                  strokeLinecap='round'
+                  strokeLinejoin='round'
+                  strokeWidth={2}
+                  d='M5 13l4 4L19 7'
+                />
+              </svg>
+              <span className='text-sm font-medium text-red-400'>
+                {danmakuOriginalCount > 0
+                  ? `已加载 ${danmakuCount} 条弹幕（原始 ${danmakuOriginalCount} 条）`
+                  : `已加载 ${danmakuCount} 条弹幕`}
+              </span>
+            </>
+          ) : (
+            <>
+              <div className='w-4 h-4 border-2 border-red-500 border-t-transparent rounded-full animate-spin'></div>
+              <span className='text-sm font-medium text-red-400'>加载弹幕中...</span>
+            </>
+          )}
+        </div>
+      )}
+      <div className='cinema-player-top'>
+        <button type='button' aria-label='返回' onClick={leavePlayer}>
+          <ArrowLeft size={22} />
+        </button>
+        <h1>
+          <span className='truncate'>{videoTitle || '正在播放'}</span>
+          {shouldShowEpisodeLabel && (
+            <span className='truncate text-white/70'> · {episodeLabel}</span>
+          )}
+        </h1>
+        <div className='hidden sm:flex gap-2'>
+          {/* 完结状态标识 */}
+          {detail &&
+            totalEpisodes > 1 &&
+            (() => {
+              const status = getSeriesStatus(detail);
+              if (status === 'unknown') return null;
+
+              return (
+                <span
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                    status === 'completed'
+                      ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300'
+                      : 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300'
+                  }`}
+                >
+                  {status === 'completed' ? '已完结' : '连载中'}
+                </span>
+              );
+            })()}
+          {playbackSourceBadge && (
+            <span className='inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300'>
+              {playbackSourceBadge === 'local' ? '本地播放' : '离线播放'}
+            </span>
+          )}
+        </div>
+        {!isDirectPlay && (
+          <button
+            type='button'
+            aria-expanded={playerPanel === 'episodes'}
+            onClick={() =>
+              totalEpisodes > 1 || playSync.shouldDisableControls
+                ? setPlayerPanel('episodes')
+                : openSourcePicker()
+            }
+          >
+            {playSync.shouldDisableControls ? '弹幕' : totalEpisodes > 1 ? '选集' : '换源'}
+          </button>
+        )}
+        {(!isDirectPlay || (videoUrl && !playSync.isInRoom)) && (
+          <button
+            type='button'
+            aria-expanded={playerPanel === 'more'}
+            onClick={() => setPlayerPanel('more')}
+          >
+            更多
+          </button>
+        )}
+      </div>
+      {playerPanel && (
+        <button
+          className='cinema-player-scrim'
+          aria-label='关闭面板'
+          onClick={() => setPlayerPanel(null)}
         />
       )}
+      <aside
+        className='cinema-player-panel'
+        data-open={!!playerPanel}
+        aria-label='播放选项'
+        aria-hidden={!playerPanel}
+      >
+        <div className='flex items-center justify-between px-4 py-3'>
+          <strong>{playerPanel === 'more' ? '更多' : '播放选项'}</strong>
+          <button
+            type='button'
+            aria-label='关闭'
+            className='p-2'
+            onClick={() => setPlayerPanel(null)}
+          >
+            <X size={20} />
+          </button>
+        </div>
+        <div className='min-h-0 flex-1' hidden={playerPanel !== 'episodes'}>
+          <EpisodeSelector
+            totalEpisodes={totalEpisodes}
+            episodes_titles={detail?.episodes_titles || []}
+            richEpisodeNames={richEpisodeNames}
+            value={currentEpisodeIndex + 1}
+            onChange={
+              playSync.shouldDisableControls
+                ? () => {
+                    /* disabled */
+                  }
+                : (index) => {
+                    setPlayerPanel(null);
+                    return handleEpisodeChange(index);
+                  }
+            }
+            onSourceChange={
+              playSync.shouldDisableControls
+                ? () => {
+                    /* disabled */
+                  }
+                : (source, id, title) => {
+                    setPlayerPanel(null);
+                    return handleSourceChange(source, id, title);
+                  }
+            }
+            isRoomMember={playSync.shouldDisableControls}
+            currentSource={currentSource}
+            currentId={currentId}
+            episodeProgressContentKey={episodeProgressContentKey || undefined}
+            videoTitle={searchTitle || videoTitle}
+            availableSources={availableSources}
+            sourceSearchLoading={sourceSearchLoading}
+            sourceSearchError={sourceSearchError}
+            backgroundSourcesLoading={backgroundSourcesLoading}
+            precomputedVideoInfo={precomputedVideoInfo}
+            openSourcesSignal={sourcePanelRequest}
+            sourceDiagnostics={sourceDiagnostics}
+            useLightTextOnBackdrop
+            onDanmakuSelect={(selection) => handleDanmakuSelect(selection, true)}
+            onDanmakuEpisodesLoaded={applyDanmakuEpisodes}
+            currentDanmakuSelection={currentDanmakuSelection}
+            onUploadDanmaku={handleUploadDanmaku}
+            episodeFilterConfig={episodeFilterConfig}
+            onFilterConfigUpdate={setEpisodeFilterConfig}
+            onShowToast={(message, type) => {
+              setToast({ message, type, onClose: () => setToast(null) });
+            }}
+          />
+        </div>
+        {playerPanel === 'more' && (
+          <div className='min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-4 pb-6'>
+            {/* 第三方应用打开按钮 - 观影室同步状态下隐藏 */}
+            {videoUrl && !playSync.isInRoom && (
+              <div className='mt-3 px-2 lg:flex-shrink-0'>
+                <div className='bg-white/50 dark:bg-gray-800/50 backdrop-blur-sm rounded-lg p-2 border border-gray-200/50 dark:border-gray-700/50 w-full lg:w-auto overflow-x-auto'>
+                  <div className='flex gap-1.5 flex-wrap items-center'>
+                    <div className='flex gap-1.5 flex-wrap justify-start lg:flex-1'>
+                      {/* 下载按钮 */}
+                      <button
+                        onClick={(e) => {
+                          e.preventDefault();
+                          setPlayerPanel(null);
+                          setShowDownloadSelector(true);
+                        }}
+                        className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-red-400 flex-shrink-0'
+                        title='下载视频'
+                      >
+                        <svg
+                          className='w-4 h-4 flex-shrink-0 text-white'
+                          fill='none'
+                          stroke='currentColor'
+                          viewBox='0 0 24 24'
+                        >
+                          <path
+                            strokeLinecap='round'
+                            strokeLinejoin='round'
+                            strokeWidth='2'
+                            d='M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4'
+                          />
+                        </svg>
+                        <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-white'>
+                          下载
+                        </span>
+                      </button>
+
+                      {/* 复制视频链接按钮 */}
+                      <button
+                        onClick={(e) => {
+                          e.preventDefault();
+                          // 如果当前是代理播放模式，使用原始 URL；否则使用当前 videoUrl
+                          let urlToUse = videoUrl;
+                          if (
+                            sourceProxyMode &&
+                            detail?.episodes &&
+                            currentEpisodeIndex < detail.episodes.length
+                          ) {
+                            urlToUse = detail.episodes[currentEpisodeIndex];
+                          }
+                          // 使用代理 URL（与外部播放器逻辑一致）
+                          const tokenParam = proxyToken
+                            ? `&token=${encodeURIComponent(proxyToken)}`
+                            : '';
+                          const proxyUrl = externalPlayerAdBlock
+                            ? `${window.location.origin}/api/proxy-m3u8?url=${encodeURIComponent(
+                                urlToUse
+                              )}&source=${encodeURIComponent(currentSource)}${tokenParam}`
+                            : urlToUse;
+
+                          // 如果链接是相对路径，补充完整的 base URL
+                          let finalUrl = proxyUrl;
+                          if (
+                            proxyUrl &&
+                            !proxyUrl.startsWith('http://') &&
+                            !proxyUrl.startsWith('https://')
+                          ) {
+                            finalUrl = `${window.location.origin}${
+                              proxyUrl.startsWith('/') ? '' : '/'
+                            }${proxyUrl}`;
+                          }
+
+                          // 复制到剪贴板
+                          navigator.clipboard
+                            .writeText(finalUrl)
+                            .then(() => {
+                              setToast({
+                                message: '视频链接已复制到剪贴板',
+                                type: 'success',
+                                onClose: () => setToast(null),
+                              });
+                            })
+                            .catch((err) => {
+                              console.error('复制失败:', err);
+                              setToast({
+                                message: '复制失败，请重试',
+                                type: 'error',
+                                onClose: () => setToast(null),
+                              });
+                            });
+                        }}
+                        className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-blue-500 hover:bg-blue-600 text-white text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-blue-400 flex-shrink-0'
+                        title='复制视频链接'
+                      >
+                        <svg
+                          className='w-4 h-4 flex-shrink-0 text-white'
+                          fill='none'
+                          stroke='currentColor'
+                          viewBox='0 0 24 24'
+                        >
+                          <path
+                            strokeLinecap='round'
+                            strokeLinejoin='round'
+                            strokeWidth='2'
+                            d='M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z'
+                          />
+                        </svg>
+                        <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-white'>
+                          复制链接
+                        </span>
+                      </button>
+
+                      {/* App打开 */}
+                      <button
+                        onClick={(e) => {
+                          e.preventDefault();
+                          // 获取当前浏览器URL去除域名部分，并去除开头的/
+                          const currentPath = (
+                            window.location.pathname + window.location.search
+                          ).replace(/^\//, '');
+                          // 打开外部客户端协议
+                          window.open(`moontvplus://${currentPath}`, '_blank');
+                        }}
+                        className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-blue-500 hover:bg-blue-600 dark:bg-blue-600 dark:hover:bg-blue-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-blue-600 dark:border-blue-700 flex-shrink-0'
+                        title='App打开'
+                      >
+                        <svg
+                          className='w-4 h-4 flex-shrink-0 text-white'
+                          fill='none'
+                          stroke='currentColor'
+                          viewBox='0 0 24 24'
+                          xmlns='http://www.w3.org/2000/svg'
+                        >
+                          <path
+                            strokeLinecap='round'
+                            strokeLinejoin='round'
+                            strokeWidth={2}
+                            d='M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z'
+                          />
+                        </svg>
+                        <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-white'>
+                          App打开
+                        </span>
+                      </button>
+
+                      {/* PC Client 打开 */}
+                      <button
+                        onClick={(e) => {
+                          e.preventDefault();
+                          const currentPath = (
+                            window.location.pathname + window.location.search
+                          ).replace(/^\//, '');
+                          window.open(`moontvpluspc://${currentPath}`, '_blank');
+                        }}
+                        className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-red-500 hover:bg-red-600 dark:bg-red-600 dark:hover:bg-red-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-red-600 dark:border-red-700 flex-shrink-0'
+                        title='PC Client打开'
+                      >
+                        <svg
+                          className='w-4 h-4 flex-shrink-0 text-white'
+                          fill='none'
+                          stroke='currentColor'
+                          viewBox='0 0 24 24'
+                          xmlns='http://www.w3.org/2000/svg'
+                        >
+                          <path
+                            strokeLinecap='round'
+                            strokeLinejoin='round'
+                            strokeWidth={2}
+                            d='M4 5a2 2 0 012-2h12a2 2 0 012 2v10a2 2 0 01-2 2H6a2 2 0 01-2-2V5zm-2 15h20M8 20h8'
+                          />
+                        </svg>
+                        <span className='hidden lg:inline max-w-0 group-hover:max-w-[120px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-white'>
+                          PC Client打开
+                        </span>
+                      </button>
+
+                      {/* 创建观影室（观影室开启且未加入房间时显示） */}
+                      {watchRoomContext?.isEnabled && watchRoomContext.isConnected && (
+                        <button
+                          onClick={(e) => {
+                            e.preventDefault();
+                            handleCreateWatchRoom();
+                          }}
+                          disabled={isCreatingRoom}
+                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-purple-500 hover:bg-purple-600 dark:bg-purple-600 dark:hover:bg-purple-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-purple-600 dark:border-purple-700 flex-shrink-0 disabled:opacity-60 disabled:cursor-wait'
+                          title='创建观影室'
+                        >
+                          {isCreatingRoom ? (
+                            <Loader2 className='w-4 h-4 flex-shrink-0 text-white animate-spin' />
+                          ) : (
+                            <Users className='w-4 h-4 flex-shrink-0 text-white' />
+                          )}
+                          <span className='hidden lg:inline max-w-0 group-hover:max-w-[120px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-white'>
+                            {isCreatingRoom ? '创建中' : '创建观影室'}
+                          </span>
+                        </button>
+                      )}
+
+                      {/* 短剧模式：分类名命中短剧时，切到竖屏沉浸播放页
+                              （本地设置禁用竖屏模式、或处于观影室内时不出这个入口） */}
+                      {currentSource &&
+                        currentId &&
+                        !duanjuVerticalDisabled &&
+                        !watchRoomContext?.currentRoom &&
+                        isDuanjuTypeName(detail?.type_name || detail?.class || '') && (
+                          <button
+                            onClick={(e) => {
+                              e.preventDefault();
+                              saveCurrentPlayProgress();
+                              const params = new URLSearchParams({
+                                source: currentSource,
+                                id: currentId,
+                                title: videoTitle || detail?.title || '',
+                              });
+                              const y = videoYear || detail?.year;
+                              if (y) params.set('year', y);
+                              router.push(`/duanju/play?${params.toString()}`);
+                            }}
+                            className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-red-400 flex-shrink-0'
+                            title='切换到短剧竖屏模式'
+                            aria-label='切换到短剧竖屏模式'
+                          >
+                            <svg
+                              className='w-4 h-4 flex-shrink-0 text-white'
+                              viewBox='0 0 24 24'
+                              fill='none'
+                              stroke='currentColor'
+                              strokeWidth='2'
+                              strokeLinecap='round'
+                              strokeLinejoin='round'
+                            >
+                              <rect x='7' y='2' width='10' height='20' rx='2' />
+                              <path d='M12 18h.01' />
+                            </svg>
+                            <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-white'>
+                              短剧模式
+                            </span>
+                          </button>
+                        )}
+
+                      {/* 快捷键说明 */}
+                      <button
+                        onClick={(e) => {
+                          e.preventDefault();
+                          setPlayerPanel(null);
+                          setShowShortcutDialog(true);
+                        }}
+                        className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-gray-200 hover:bg-gray-300 dark:bg-gray-500 dark:hover:bg-gray-400 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-500 flex-shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-gray-950'
+                        title='快捷键说明'
+                        aria-label='查看播放快捷键说明'
+                      >
+                        <Keyboard className='w-4 h-4 flex-shrink-0 text-gray-700 dark:text-gray-200' />
+                        <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-gray-700 dark:text-gray-200'>
+                          快捷键
+                        </span>
+                      </button>
+
+                      {/* PotPlayer */}
+                      <button
+                        onClick={(e) => {
+                          e.preventDefault();
+                          // 如果当前是代理播放模式，使用原始 URL；否则使用当前 videoUrl
+                          let urlToUse = videoUrl;
+                          if (
+                            sourceProxyMode &&
+                            detail?.episodes &&
+                            currentEpisodeIndex < detail.episodes.length
+                          ) {
+                            urlToUse = detail.episodes[currentEpisodeIndex];
+                          }
+                          // 使用代理 URL
+                          const tokenParam = proxyToken
+                            ? `&token=${encodeURIComponent(proxyToken)}`
+                            : '';
+                          const proxyUrl = externalPlayerAdBlock
+                            ? `${window.location.origin}/api/proxy-m3u8?url=${encodeURIComponent(
+                                urlToUse
+                              )}&source=${encodeURIComponent(currentSource)}${tokenParam}`
+                            : urlToUse;
+                          // URL encode 避免冒号被吃掉
+                          window.open(`potplayer://${proxyUrl}`, '_blank');
+                        }}
+                        className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-600 flex-shrink-0'
+                        title='PotPlayer'
+                      >
+                        <img
+                          src='/players/potplayer.png'
+                          alt='PotPlayer'
+                          className='w-4 h-4 flex-shrink-0'
+                        />
+                        <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-gray-700 dark:text-gray-200'>
+                          PotPlayer
+                        </span>
+                      </button>
+
+                      {/* VLC */}
+                      <button
+                        onClick={(e) => {
+                          e.preventDefault();
+                          // 如果当前是代理播放模式，使用原始 URL；否则使用当前 videoUrl
+                          let urlToUse = videoUrl;
+                          if (
+                            sourceProxyMode &&
+                            detail?.episodes &&
+                            currentEpisodeIndex < detail.episodes.length
+                          ) {
+                            urlToUse = detail.episodes[currentEpisodeIndex];
+                          }
+                          // 使用代理 URL
+                          const tokenParam = proxyToken
+                            ? `&token=${encodeURIComponent(proxyToken)}`
+                            : '';
+                          const proxyUrl = externalPlayerAdBlock
+                            ? `${window.location.origin}/api/proxy-m3u8?url=${encodeURIComponent(
+                                urlToUse
+                              )}&source=${encodeURIComponent(currentSource)}${tokenParam}`
+                            : urlToUse;
+                          // URL encode 避免冒号被吃掉
+                          window.open(`vlc://${proxyUrl}`, '_blank');
+                        }}
+                        className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-600 flex-shrink-0'
+                        title='VLC'
+                      >
+                        <img src='/players/vlc.png' alt='VLC' className='w-4 h-4 flex-shrink-0' />
+                        <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-gray-700 dark:text-gray-200'>
+                          VLC
+                        </span>
+                      </button>
+
+                      {/* MPV */}
+                      <button
+                        onClick={(e) => {
+                          e.preventDefault();
+                          // 如果当前是代理播放模式，使用原始 URL；否则使用当前 videoUrl
+                          let urlToUse = videoUrl;
+                          if (
+                            sourceProxyMode &&
+                            detail?.episodes &&
+                            currentEpisodeIndex < detail.episodes.length
+                          ) {
+                            urlToUse = detail.episodes[currentEpisodeIndex];
+                          }
+                          // 使用代理 URL
+                          const tokenParam = proxyToken
+                            ? `&token=${encodeURIComponent(proxyToken)}`
+                            : '';
+                          const proxyUrl = externalPlayerAdBlock
+                            ? `${window.location.origin}/api/proxy-m3u8?url=${encodeURIComponent(
+                                urlToUse
+                              )}&source=${encodeURIComponent(currentSource)}${tokenParam}`
+                            : urlToUse;
+                          // URL encode 避免冒号被吃掉
+                          window.open(`mpv://${proxyUrl}`, '_blank');
+                        }}
+                        className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-600 flex-shrink-0'
+                        title='MPV'
+                      >
+                        <img src='/players/mpv.png' alt='MPV' className='w-4 h-4 flex-shrink-0' />
+                        <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-gray-700 dark:text-gray-200'>
+                          MPV
+                        </span>
+                      </button>
+
+                      {/* MX Player */}
+                      <button
+                        onClick={(e) => {
+                          e.preventDefault();
+                          // 如果当前是代理播放模式，使用原始 URL；否则使用当前 videoUrl
+                          let urlToUse = videoUrl;
+                          if (
+                            sourceProxyMode &&
+                            detail?.episodes &&
+                            currentEpisodeIndex < detail.episodes.length
+                          ) {
+                            urlToUse = detail.episodes[currentEpisodeIndex];
+                          }
+                          // 使用代理 URL
+                          const tokenParam = proxyToken
+                            ? `&token=${encodeURIComponent(proxyToken)}`
+                            : '';
+                          const proxyUrl = externalPlayerAdBlock
+                            ? `${window.location.origin}/api/proxy-m3u8?url=${encodeURIComponent(
+                                urlToUse
+                              )}&source=${encodeURIComponent(currentSource)}${tokenParam}`
+                            : urlToUse;
+                          window.open(
+                            `intent://${proxyUrl}#Intent;package=com.mxtech.videoplayer.ad;S.title=${encodeURIComponent(
+                              videoTitle
+                            )};end`,
+                            '_blank'
+                          );
+                        }}
+                        className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-600 flex-shrink-0'
+                        title='MX Player'
+                      >
+                        <img
+                          src='/players/mxplayer.png'
+                          alt='MX Player'
+                          className='w-4 h-4 flex-shrink-0'
+                        />
+                        <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-gray-700 dark:text-gray-200'>
+                          MX Player
+                        </span>
+                      </button>
+
+                      {/* nPlayer */}
+                      <button
+                        onClick={(e) => {
+                          e.preventDefault();
+                          // 如果当前是代理播放模式，使用原始 URL；否则使用当前 videoUrl
+                          let urlToUse = videoUrl;
+                          if (
+                            sourceProxyMode &&
+                            detail?.episodes &&
+                            currentEpisodeIndex < detail.episodes.length
+                          ) {
+                            urlToUse = detail.episodes[currentEpisodeIndex];
+                          }
+                          // 使用代理 URL
+                          const tokenParam = proxyToken
+                            ? `&token=${encodeURIComponent(proxyToken)}`
+                            : '';
+                          const proxyUrl = externalPlayerAdBlock
+                            ? `${window.location.origin}/api/proxy-m3u8?url=${encodeURIComponent(
+                                urlToUse
+                              )}&source=${encodeURIComponent(currentSource)}${tokenParam}`
+                            : urlToUse;
+                          window.open(`nplayer-${proxyUrl}`, '_blank');
+                        }}
+                        className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-600 flex-shrink-0'
+                        title='nPlayer'
+                      >
+                        <img
+                          src='/players/nplayer.png'
+                          alt='nPlayer'
+                          className='w-4 h-4 flex-shrink-0'
+                        />
+                        <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-gray-700 dark:text-gray-200'>
+                          nPlayer
+                        </span>
+                      </button>
+
+                      {/* IINA */}
+                      <button
+                        onClick={(e) => {
+                          e.preventDefault();
+                          // 如果当前是代理播放模式，使用原始 URL；否则使用当前 videoUrl
+                          let urlToUse = videoUrl;
+                          if (
+                            sourceProxyMode &&
+                            detail?.episodes &&
+                            currentEpisodeIndex < detail.episodes.length
+                          ) {
+                            urlToUse = detail.episodes[currentEpisodeIndex];
+                          }
+                          // 使用代理 URL
+                          const tokenParam = proxyToken
+                            ? `&token=${encodeURIComponent(proxyToken)}`
+                            : '';
+                          const proxyUrl = externalPlayerAdBlock
+                            ? `${window.location.origin}/api/proxy-m3u8?url=${encodeURIComponent(
+                                urlToUse
+                              )}&source=${encodeURIComponent(currentSource)}${tokenParam}`
+                            : urlToUse;
+                          window.open(`iina://weblink?url=${encodeURIComponent(proxyUrl)}`, '_blank');
+                        }}
+                        className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-600 flex-shrink-0'
+                        title='IINA'
+                      >
+                        <img src='/players/iina.png' alt='IINA' className='w-4 h-4 flex-shrink-0' />
+                        <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-gray-700 dark:text-gray-200'>
+                          IINA
+                        </span>
+                      </button>
+                    </div>
+
+                    {/* 外部播放器去广告开关（不影响页面内置播放器） */}
+                    <button
+                      onClick={() => setExternalPlayerAdBlock(!externalPlayerAdBlock)}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer border flex-shrink-0 ${
+                        externalPlayerAdBlock
+                          ? 'bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blue-600 hover:to-indigo-700 text-white border-blue-400'
+                          : 'bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 border-gray-300 dark:border-gray-600'
+                      }`}
+                      title={
+                        externalPlayerAdBlock
+                          ? '外部播放器去广告：已开启（通过服务端代理过滤）'
+                          : '外部播放器去广告：已关闭（外部播放器直连源地址）'
+                      }
+                    >
+                      <svg
+                        className='w-4 h-4 flex-shrink-0'
+                        fill='none'
+                        stroke='currentColor'
+                        viewBox='0 0 24 24'
+                      >
+                        {externalPlayerAdBlock ? (
+                          <path
+                            strokeLinecap='round'
+                            strokeLinejoin='round'
+                            strokeWidth='2'
+                            d='M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z'
+                          />
+                        ) : (
+                          <path
+                            strokeLinecap='round'
+                            strokeLinejoin='round'
+                            strokeWidth='2'
+                            d='M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636'
+                          />
+                        )}
+                      </svg>
+                      <span className='whitespace-nowrap'>外部播放器去广告</span>
+                    </button>
+
+                    {/* 鸿蒙 HLS.js 开关：关闭后使用原生 HLS，便于浏览器投屏 */}
+                    {isHarmonyOS && isHlsPlaybackUrl(videoUrl) && (
+                      <button
+                        type='button'
+                        onClick={() =>
+                          switchHarmonyHlsPlaybackMode(
+                            harmonyHlsPlaybackMode === 'hlsjs' ? 'native' : 'hlsjs'
+                          )
+                        }
+                        aria-pressed={harmonyHlsPlaybackMode === 'hlsjs'}
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer border flex-shrink-0 ${
+                          harmonyHlsPlaybackMode === 'hlsjs'
+                            ? 'bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blue-600 hover:to-indigo-700 text-white border-blue-400'
+                            : 'bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 border-gray-300 dark:border-gray-600'
+                        }`}
+                        title={
+                          harmonyHlsPlaybackMode === 'hlsjs'
+                            ? 'HLS.js 已开启，点击切换为原生 HLS'
+                            : 'HLS.js 已关闭，当前使用原生 HLS'
+                        }
+                      >
+                        <svg
+                          className='w-4 h-4 flex-shrink-0'
+                          fill='none'
+                          stroke='currentColor'
+                          viewBox='0 0 24 24'
+                        >
+                          {harmonyHlsPlaybackMode === 'hlsjs' ? (
+                            <path
+                              strokeLinecap='round'
+                              strokeLinejoin='round'
+                              strokeWidth='2'
+                              d='M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z'
+                            />
+                          ) : (
+                            <path
+                              strokeLinecap='round'
+                              strokeLinejoin='round'
+                              strokeWidth='2'
+                              d='M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636'
+                            />
+                          )}
+                        </svg>
+                        <span className='whitespace-nowrap'>HLS.js</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+            {!isDirectPlay && (
+              <>
+                {/* 推荐区域 */}
+                <SmartRecommendations
+                  doubanId={videoDoubanId !== 0 ? videoDoubanId : undefined}
+                  videoTitle={videoTitle}
+                />
+
+                {/* 豆瓣评论区域 */}
+                {videoDoubanId !== 0 && enableComments && (
+                  <div className='mt-6 -mx-3 md:mx-0 md:px-4'>
+                    <div className='bg-white/50 dark:bg-gray-800/50 backdrop-blur-sm rounded-xl border border-gray-200/50 dark:border-gray-700/50 overflow-hidden'>
+                      {/* 标题 */}
+                      <div className='px-3 md:px-6 py-4 border-b border-gray-200 dark:border-gray-700'>
+                        <h3 className='text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2'>
+                          <svg className='w-5 h-5' fill='currentColor' viewBox='0 0 24 24'>
+                            <path d='M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z' />
+                          </svg>
+                          豆瓣评论
+                        </h3>
+                      </div>
+
+                      {/* 评论内容 */}
+                      <div className='p-3 md:p-6'>
+                        <DoubanComments doubanId={videoDoubanId} />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* AI评论区域 */}
+                {videoTitle && enableAIComments && (
+                  <div className='mt-6 -mx-3 md:mx-0 md:px-4'>
+                    <div className='bg-white/50 dark:bg-gray-800/50 backdrop-blur-sm rounded-xl border border-blue-200/50 dark:border-blue-700/50 overflow-hidden'>
+                      {/* 标题 */}
+                      <div className='px-3 md:px-6 py-4 border-b border-blue-200 dark:border-blue-700'>
+                        <h3 className='text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2'>
+                          <svg
+                            className='w-5 h-5 text-blue-600 dark:text-blue-400'
+                            fill='currentColor'
+                            viewBox='0 0 24 24'
+                          >
+                            <path d='M13 10V3L4 14h7v7l9-11h-7z' />
+                          </svg>
+                          AI生成评论
+                        </h3>
+                      </div>
+
+                      {/* 评论内容 */}
+                      <div className='p-3 md:p-6'>
+                        <AIComments movieName={videoTitle} />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </aside>
+    </>
+  );
+  const fullscreenHost =
+    (isNativeFullscreen || isWebFullscreen) && artPlayerRef.current?.template?.$player;
+
+  return (
+    <PageLayout activePath='/play' hideNavigation>
       {/* 弹幕源选择对话框 */}
       {showDanmakuSourceSelector && danmakuMatches.length > 0 && (
         <div className='fixed inset-0 z-[1000] flex items-center justify-center bg-black/60 backdrop-blur-sm'>
@@ -10267,1161 +10920,10 @@ function PlayPageClient() {
         </div>
       )}
 
-      <div className='cinema-play-content relative z-10 flex flex-col gap-3 py-4 px-5 lg:px-[3rem] 2xl:px-20'>
-        {/* 第一行：影片标题 */}
-        <div className='py-1'>
-          <h1 className={`text-xl font-semibold flex items-center gap-2 flex-wrap ${tmdbBackdrop ? 'text-white' : 'text-gray-900 dark:text-gray-100'}`}>
-            <span>
-              {videoTitle || '影片标题'}
-              {shouldShowEpisodeLabel && (
-                <span className={tmdbBackdrop ? 'text-white opacity-80' : 'text-gray-500 dark:text-gray-400'}>
-                  {` > ${episodeLabel}`}
-                </span>
-              )}
-            </span>
-            {/* 完结状态标识 */}
-            {detail && totalEpisodes > 1 && (() => {
-              const status = getSeriesStatus(detail);
-              if (status === 'unknown') return null;
 
-              return (
-                <span
-                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${status === 'completed'
-                    ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300'
-                    : 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300'
-                    }`}
-                >
-                  {status === 'completed' ? '已完结' : '连载中'}
-                </span>
-              );
-            })()}
-            {playbackSourceBadge && (
-              <span className='inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300'>
-                {playbackSourceBadge === 'local' ? '本地播放' : '离线播放'}
-              </span>
-            )}
-          </h1>
-        </div>
-        {/* 第二行：播放器和选集 */}
-        <div className='space-y-2'>
-          {/* 折叠控制 - 仅在 lg 及以上屏幕显示 */}
-          <div className='hidden lg:flex justify-end'>
-            <button
-              onClick={() =>
-                setIsEpisodeSelectorCollapsed(!isEpisodeSelectorCollapsed)
-              }
-              className='group relative flex items-center space-x-1.5 px-3 py-1.5 rounded-full bg-white/80 hover:bg-white dark:bg-gray-800/80 dark:hover:bg-gray-800 backdrop-blur-sm border border-gray-200/50 dark:border-gray-700/50 shadow-sm hover:shadow-md transition-all duration-200'
-              title={
-                isEpisodeSelectorCollapsed ? '显示选集面板' : '隐藏选集面板'
-              }
-            >
-              <svg
-                className={`w-3.5 h-3.5 text-gray-500 dark:text-gray-400 transition-transform duration-200 ${isEpisodeSelectorCollapsed ? 'rotate-180' : 'rotate-0'
-                  }`}
-                fill='none'
-                stroke='currentColor'
-                viewBox='0 0 24 24'
-              >
-                <path
-                  strokeLinecap='round'
-                  strokeLinejoin='round'
-                  strokeWidth='2'
-                  d='M9 5l7 7-7 7'
-                />
-              </svg>
-              <span className='text-xs font-medium text-gray-600 dark:text-gray-300'>
-                {isEpisodeSelectorCollapsed ? '显示' : '隐藏'}
-              </span>
-
-              {/* 精致的状态指示点 */}
-              <div
-                className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full transition-all duration-200 ${isEpisodeSelectorCollapsed
-                  ? 'bg-orange-400 animate-pulse'
-                  : 'bg-red-400'
-                  }`}
-              ></div>
-            </button>
-          </div>
-
-          <div
-            className={`grid gap-4 lg:h-[500px] xl:h-[650px] 2xl:h-[750px] transition-all duration-300 ease-in-out ${isEpisodeSelectorCollapsed
-              ? 'grid-cols-1'
-              : 'grid-cols-1 md:grid-cols-4'
-              }`}
-          >
-            {/* 播放器 */}
-            <div
-              className={`transition-all duration-300 ease-in-out rounded-xl border border-white/0 dark:border-white/30 flex flex-col ${isEpisodeSelectorCollapsed ? 'col-span-1' : 'md:col-span-3'
-                }`}
-            >
-              {/* 播放器容器 */}
-              <div className='relative w-full aspect-video lg:aspect-auto lg:flex-1 lg:min-h-0'>
-                <div
-                  ref={artRef}
-                  className='bg-black w-full h-full rounded-xl overflow-hidden shadow-lg'
-                ></div>
-
-                {/* 自动容错切源提示 */}
-                {autoFallbackNotice && !videoError && (
-                  <div
-                    role='status'
-                    className='absolute top-3 left-1/2 z-[600] w-[calc(100%-1.5rem)] max-w-xl -translate-x-1/2 rounded-xl border border-white/15 bg-black/80 px-3 py-2.5 text-white shadow-lg backdrop-blur-md'
-                  >
-                    <div className='flex items-start gap-2'>
-                      <div className='min-w-0 flex-1 text-sm leading-5'>
-                        {autoFallbackNotice.message}
-                      </div>
-                      {autoFallbackNotice.kind === 'switching' ? (
-                        <button
-                          type='button'
-                          onClick={() => stopAutoFallback(true)}
-                          className='shrink-0 rounded-lg border border-white/20 px-2 py-1 text-xs font-medium text-white/90 transition-colors hover:bg-white/10'
-                        >
-                          取消
-                        </button>
-                      ) : (
-                        <button
-                          type='button'
-                          onClick={() => stopAutoFallback(false)}
-                          className='shrink-0 rounded-lg border border-white/20 px-2 py-1 text-xs font-medium text-white/90 transition-colors hover:bg-white/10'
-                        >
-                          关闭自动切源
-                        </button>
-                      )}
-                      <button
-                        type='button'
-                        aria-label='关闭提示'
-                        onClick={() => setAutoFallbackNotice(null)}
-                        className='shrink-0 rounded-md p-1 text-white/70 transition-colors hover:bg-white/10 hover:text-white'
-                      >
-                        <X className='h-4 w-4' />
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* 换源加载蒙层 */}
-                {(isVideoLoading || videoError) && (
-                  <div className='absolute inset-0 bg-black/85 backdrop-blur-sm rounded-xl flex items-center justify-center z-[500] transition-all duration-300'>
-                    <div className='text-center max-w-md mx-auto px-6 max-h-full overflow-y-auto py-3'>
-                      {videoError ? (
-                        // 错误显示
-                        <>
-                          {/* 错误图标：跟页面级失败态同款，遮罩是深色底所以钉暗色 */}
-                          <div
-                            className={`relative mb-4 lg:mb-8${
-                              autoFallbackFailure ? ' hidden sm:block' : ''
-                            }`}
-                          >
-                            {/* 失败态款式（旧版那一套各页自备） */}
-                            <LoadingErrorStyle
-                              steps={VIDEO_LOAD_STEPS}
-                              activeStepIdx={videoLoadStepIdx}
-                              message={videoError}
-                              onDark
-                              legacy={
-                                <>
-                                  <div className='relative mx-auto w-24 h-24 bg-gradient-to-r from-red-500 to-rose-600 rounded-2xl shadow-2xl flex items-center justify-center'>
-                                    <div className='text-white text-4xl'>⚠️</div>
-                                  </div>
-                                </>
-                              }
-                            />
-                          </div>
-
-                          {/* 错误消息 */}
-                          <div className='space-y-2 lg:space-y-4'>
-                            <p className='text-xl font-semibold text-white'>
-                              播放失败
-                            </p>
-                            {autoFallbackFailure ? (
-                              <div className='space-y-2'>
-                                <p className='mtv-err-box text-base text-gray-300'>
-                                  {autoFallbackFailure.attempted > 0
-                                    ? `自动切换 ${autoFallbackFailure.attempted} 个源都没能播放`
-                                    : '当前播放源无法播放'}
-                                </p>
-                                <p className='text-sm text-gray-400'>
-                                  可以重试当前源，或手动选择其他播放源
-                                </p>
-                                {autoFallbackFailure.details.length > 0 && (
-                                  <details className='mx-auto max-w-sm rounded-lg border border-white/15 bg-black/30 px-3 py-2 text-left'>
-                                    <summary className='cursor-pointer select-none text-sm text-gray-300'>
-                                      查看失败详情
-                                    </summary>
-                                    <ul className='mt-2 space-y-1'>
-                                      {autoFallbackFailure.details.map(
-                                        (item, index) => (
-                                          <li
-                                            key={`${item.name}-${index}`}
-                                            className='flex flex-wrap gap-x-2 text-xs text-gray-400'
-                                          >
-                                            <span className='text-gray-200'>
-                                              {item.name}
-                                            </span>
-                                            <span>{item.reason}</span>
-                                          </li>
-                                        )
-                                      )}
-                                    </ul>
-                                  </details>
-                                )}
-                              </div>
-                            ) : (
-                              <p className='mtv-err-box text-base text-gray-300'>
-                                {videoError}
-                              </p>
-                            )}
-                            <div className='mt-4 flex flex-wrap items-center justify-center gap-2 sm:gap-3'>
-                              <button
-                                onClick={retryFailedPlayback}
-                                className='min-w-[6.5rem] flex-1 px-4 py-2 bg-gradient-to-r from-red-500 to-red-600 text-white rounded-lg hover:from-red-600 hover:to-red-700 transition-all duration-200 sm:flex-none sm:px-6'
-                              >
-                                重试
-                              </button>
-                              <button
-                                onClick={openSourcePicker}
-                                className='min-w-[6.5rem] flex-1 px-4 py-2 bg-white/10 text-white border border-white/25 rounded-lg hover:bg-white/20 transition-all duration-200 sm:flex-none sm:px-6'
-                              >
-                                手动选源
-                              </button>
-                              {/* 直链播放 CORS 失败时，显示"使用代理播放"按钮 */}
-                              {!proxyAttemptedRef.current && (corsFailedUrl || (isDirectPlay && videoUrl && !videoUrl.includes('/api/proxy-m3u8'))) && (
-                                <button
-                                  onClick={() => {
-                                    const originalUrl = corsFailedUrl || videoUrl;
-                                    // 记忆域名到 localStorage
-                                    addDirectplayProxyDomain(originalUrl);
-                                    // 构建代理 URL
-                                    const tokenParam = proxyToken ? `&token=${encodeURIComponent(proxyToken)}` : '';
-                                    const proxyUrl = `/api/proxy-m3u8?url=${encodeURIComponent(originalUrl)}&source=directplay${tokenParam}`;
-                                    // 清除错误状态并重新播放
-                                    setVideoError(null);
-                                    setCorsFailedUrl(null);
-                                    setIsVideoLoading(true);
-                                    proxyAttemptedRef.current = true;
-                                    setVideoUrl(proxyUrl);
-                                  }}
-                                  className='min-w-[6.5rem] flex-1 px-4 py-2 bg-gradient-to-r from-blue-500 to-indigo-600 text-white rounded-lg hover:from-blue-600 hover:to-indigo-700 transition-all duration-200 sm:flex-none sm:px-6'
-                                >
-                                  使用代理播放
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        </>
-                      ) : (
-                        // 加载显示（三种款式见 components/LoadingStyle）
-                        <LoadingStyle
-                          steps={VIDEO_LOAD_STEPS}
-                          activeStepIdx={videoLoadStepIdx}
-                          message={videoLoadMessage}
-                          onDark
-                          legacy={
-                            <>
-                              {/* 动画影院图标 */}
-                              <div className='relative mb-8'>
-                                <div className='relative mx-auto w-24 h-24 bg-gradient-to-r from-red-500 to-red-600 rounded-2xl shadow-2xl flex items-center justify-center transform hover:scale-105 transition-transform duration-300'>
-                                  <div className='text-white text-4xl'>🎬</div>
-                                  {/* 旋转光环 */}
-                                  <div className='absolute -inset-2 bg-gradient-to-r from-red-500 to-red-600 rounded-2xl opacity-20 animate-spin'></div>
-                                </div>
-
-                                {/* 浮动粒子效果 */}
-                                <div className='absolute top-0 left-0 w-full h-full pointer-events-none'>
-                                  <div className='absolute top-2 left-2 w-2 h-2 bg-red-400 rounded-full animate-bounce'></div>
-                                  <div
-                                    className='absolute top-4 right-4 w-1.5 h-1.5 bg-red-400 rounded-full animate-bounce'
-                                    style={{ animationDelay: '0.5s' }}
-                                  ></div>
-                                  <div
-                                    className='absolute bottom-3 left-6 w-1 h-1 bg-red-400 rounded-full animate-bounce'
-                                    style={{ animationDelay: '1s' }}
-                                  ></div>
-                                </div>
-                              </div>
-
-                              {/* 换源消息 */}
-                              <div className='space-y-2'>
-                                <p className='text-xl font-semibold text-white animate-pulse'>
-                                  {videoLoadingStage === 'sourceChanging'
-                                    ? '🔄 切换播放源...'
-                                    : '🔄 视频加载中...'}
-                                </p>
-                              </div>
-                            </>
-                          }
-                        />
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* 弹幕加载蒙层 */}
-                {danmakuLoading && (
-                  <div className='absolute top-0 right-0 m-4 bg-black/80 backdrop-blur-sm rounded-lg px-4 py-2 z-[600] flex items-center gap-2 border border-red-500/30'>
-                    {danmakuCount > 0 ? (
-                      <>
-                        <svg
-                          className='w-4 h-4 text-red-500'
-                          fill='none'
-                          stroke='currentColor'
-                          viewBox='0 0 24 24'
-                        >
-                          <path
-                            strokeLinecap='round'
-                            strokeLinejoin='round'
-                            strokeWidth={2}
-                            d='M5 13l4 4L19 7'
-                          />
-                        </svg>
-                        <span className='text-sm font-medium text-red-400'>
-                          {danmakuOriginalCount > 0
-                            ? `已加载 ${danmakuCount} 条弹幕（原始 ${danmakuOriginalCount} 条）`
-                            : `已加载 ${danmakuCount} 条弹幕`
-                          }
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <div className='w-4 h-4 border-2 border-red-500 border-t-transparent rounded-full animate-spin'></div>
-                        <span className='text-sm font-medium text-red-400'>
-                          加载弹幕中...
-                        </span>
-                      </>
-                    )}
-                  </div>
-                )}
-
-              </div>
-
-              {/* 第三方应用打开按钮 - 观影室同步状态下隐藏 */}
-              {videoUrl && !playSync.isInRoom && (
-                <div className='mt-3 px-2 lg:flex-shrink-0'>
-                  <div className='bg-white/50 dark:bg-gray-800/50 backdrop-blur-sm rounded-lg p-2 border border-gray-200/50 dark:border-gray-700/50 w-full lg:w-auto overflow-x-auto'>
-                    <div className='flex gap-1.5 flex-nowrap lg:flex-wrap items-center'>
-                      <div className='flex gap-1.5 flex-nowrap lg:flex-wrap lg:justify-end lg:flex-1'>
-                        {/* 下载按钮 */}
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            setShowDownloadSelector(true);
-                          }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-red-400 flex-shrink-0'
-                          title='下载视频'
-                        >
-                          <svg
-                            className='w-4 h-4 flex-shrink-0 text-white'
-                            fill='none'
-                            stroke='currentColor'
-                            viewBox='0 0 24 24'
-                          >
-                            <path
-                              strokeLinecap='round'
-                              strokeLinejoin='round'
-                              strokeWidth='2'
-                              d='M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4'
-                            />
-                          </svg>
-                          <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-white'>
-                            下载
-                          </span>
-                        </button>
-
-                        {/* 复制视频链接按钮 */}
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            // 如果当前是代理播放模式，使用原始 URL；否则使用当前 videoUrl
-                            let urlToUse = videoUrl;
-                            if (sourceProxyMode && detail?.episodes && currentEpisodeIndex < detail.episodes.length) {
-                              urlToUse = detail.episodes[currentEpisodeIndex];
-                            }
-                            // 使用代理 URL（与外部播放器逻辑一致）
-                            const tokenParam = proxyToken ? `&token=${encodeURIComponent(proxyToken)}` : '';
-                            const proxyUrl = externalPlayerAdBlock
-                              ? `${window.location.origin}/api/proxy-m3u8?url=${encodeURIComponent(urlToUse)}&source=${encodeURIComponent(currentSource)}${tokenParam}`
-                              : urlToUse;
-
-                            // 如果链接是相对路径，补充完整的 base URL
-                            let finalUrl = proxyUrl;
-                            if (proxyUrl && !proxyUrl.startsWith('http://') && !proxyUrl.startsWith('https://')) {
-                              finalUrl = `${window.location.origin}${proxyUrl.startsWith('/') ? '' : '/'}${proxyUrl}`;
-                            }
-
-                            // 复制到剪贴板
-                            navigator.clipboard.writeText(finalUrl).then(() => {
-                              setToast({
-                                message: '视频链接已复制到剪贴板',
-                                type: 'success',
-                                onClose: () => setToast(null),
-                              });
-                            }).catch((err) => {
-                              console.error('复制失败:', err);
-                              setToast({
-                                message: '复制失败，请重试',
-                                type: 'error',
-                                onClose: () => setToast(null),
-                              });
-                            });
-                          }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-blue-500 hover:bg-blue-600 text-white text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-blue-400 flex-shrink-0'
-                          title='复制视频链接'
-                        >
-                          <svg
-                            className='w-4 h-4 flex-shrink-0 text-white'
-                            fill='none'
-                            stroke='currentColor'
-                            viewBox='0 0 24 24'
-                          >
-                            <path
-                              strokeLinecap='round'
-                              strokeLinejoin='round'
-                              strokeWidth='2'
-                              d='M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z'
-                            />
-                          </svg>
-                          <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-white'>
-                            复制链接
-                          </span>
-                        </button>
-
-                        {/* App打开 */}
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            // 获取当前浏览器URL去除域名部分，并去除开头的/
-                            const currentPath = (window.location.pathname + window.location.search).replace(/^\//, '');
-                            // 打开外部客户端协议
-                            window.open(`moontvplus://${currentPath}`, '_blank');
-                          }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-blue-500 hover:bg-blue-600 dark:bg-blue-600 dark:hover:bg-blue-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-blue-600 dark:border-blue-700 flex-shrink-0'
-                          title='App打开'
-                        >
-                          <svg
-                            className='w-4 h-4 flex-shrink-0 text-white'
-                            fill='none'
-                            stroke='currentColor'
-                            viewBox='0 0 24 24'
-                            xmlns='http://www.w3.org/2000/svg'
-                          >
-                            <path
-                              strokeLinecap='round'
-                              strokeLinejoin='round'
-                              strokeWidth={2}
-                              d='M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z'
-                            />
-                          </svg>
-                          <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-white'>
-                            App打开
-                          </span>
-                        </button>
-
-                        {/* PC Client 打开 */}
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            const currentPath = (window.location.pathname + window.location.search).replace(/^\//, '');
-                            window.open(`moontvpluspc://${currentPath}`, '_blank');
-                          }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-red-500 hover:bg-red-600 dark:bg-red-600 dark:hover:bg-red-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-red-600 dark:border-red-700 flex-shrink-0'
-                          title='PC Client打开'
-                        >
-                          <svg
-                            className='w-4 h-4 flex-shrink-0 text-white'
-                            fill='none'
-                            stroke='currentColor'
-                            viewBox='0 0 24 24'
-                            xmlns='http://www.w3.org/2000/svg'
-                          >
-                            <path
-                              strokeLinecap='round'
-                              strokeLinejoin='round'
-                              strokeWidth={2}
-                              d='M4 5a2 2 0 012-2h12a2 2 0 012 2v10a2 2 0 01-2 2H6a2 2 0 01-2-2V5zm-2 15h20M8 20h8'
-                            />
-                          </svg>
-                          <span className='hidden lg:inline max-w-0 group-hover:max-w-[120px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-white'>
-                            PC Client打开
-                          </span>
-                        </button>
-
-                        {/* 创建观影室（观影室开启且未加入房间时显示） */}
-                        {watchRoomContext?.isEnabled && watchRoomContext.isConnected && (
-                          <button
-                            onClick={(e) => {
-                              e.preventDefault();
-                              handleCreateWatchRoom();
-                            }}
-                            disabled={isCreatingRoom}
-                            className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-purple-500 hover:bg-purple-600 dark:bg-purple-600 dark:hover:bg-purple-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-purple-600 dark:border-purple-700 flex-shrink-0 disabled:opacity-60 disabled:cursor-wait'
-                            title='创建观影室'
-                          >
-                            {isCreatingRoom ? (
-                              <Loader2 className='w-4 h-4 flex-shrink-0 text-white animate-spin' />
-                            ) : (
-                              <Users className='w-4 h-4 flex-shrink-0 text-white' />
-                            )}
-                            <span className='hidden lg:inline max-w-0 group-hover:max-w-[120px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-white'>
-                              {isCreatingRoom ? '创建中' : '创建观影室'}
-                            </span>
-                          </button>
-                        )}
-
-                        {/* 短剧模式：分类名命中短剧时，切到竖屏沉浸播放页
-                            （本地设置禁用竖屏模式、或处于观影室内时不出这个入口） */}
-                        {currentSource &&
-                          currentId &&
-                          !duanjuVerticalDisabled &&
-                          !watchRoomContext?.currentRoom &&
-                          isDuanjuTypeName(detail?.type_name || detail?.class || '') && (
-                            <button
-                              onClick={(e) => {
-                                e.preventDefault();
-                                saveCurrentPlayProgress();
-                                const params = new URLSearchParams({
-                                  source: currentSource,
-                                  id: currentId,
-                                  title: videoTitle || detail?.title || '',
-                                });
-                                const y = videoYear || detail?.year;
-                                if (y) params.set('year', y);
-                                router.push(`/duanju/play?${params.toString()}`);
-                              }}
-                              className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-red-400 flex-shrink-0'
-                              title='切换到短剧竖屏模式'
-                              aria-label='切换到短剧竖屏模式'
-                            >
-                              <svg
-                                className='w-4 h-4 flex-shrink-0 text-white'
-                                viewBox='0 0 24 24'
-                                fill='none'
-                                stroke='currentColor'
-                                strokeWidth='2'
-                                strokeLinecap='round'
-                                strokeLinejoin='round'
-                              >
-                                <rect x='7' y='2' width='10' height='20' rx='2' />
-                                <path d='M12 18h.01' />
-                              </svg>
-                              <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-white'>
-                                短剧模式
-                              </span>
-                            </button>
-                          )}
-
-                        {/* 快捷键说明 */}
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            setShowShortcutDialog(true);
-                          }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-gray-200 hover:bg-gray-300 dark:bg-gray-500 dark:hover:bg-gray-400 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-500 flex-shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-gray-950'
-                          title='快捷键说明'
-                          aria-label='查看播放快捷键说明'
-                        >
-                          <Keyboard className='w-4 h-4 flex-shrink-0 text-gray-700 dark:text-gray-200' />
-                          <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-gray-700 dark:text-gray-200'>
-                            快捷键
-                          </span>
-                        </button>
-
-                        {/* PotPlayer */}
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            // 如果当前是代理播放模式，使用原始 URL；否则使用当前 videoUrl
-                            let urlToUse = videoUrl;
-                            if (sourceProxyMode && detail?.episodes && currentEpisodeIndex < detail.episodes.length) {
-                              urlToUse = detail.episodes[currentEpisodeIndex];
-                            }
-                            // 使用代理 URL
-                            const tokenParam = proxyToken ? `&token=${encodeURIComponent(proxyToken)}` : '';
-                            const proxyUrl = externalPlayerAdBlock
-                              ? `${window.location.origin}/api/proxy-m3u8?url=${encodeURIComponent(urlToUse)}&source=${encodeURIComponent(currentSource)}${tokenParam}`
-                              : urlToUse;
-                            // URL encode 避免冒号被吃掉
-                            window.open(`potplayer://${proxyUrl}`, '_blank');
-                          }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-600 flex-shrink-0'
-                          title='PotPlayer'
-                        >
-                          <img
-                            src='/players/potplayer.png'
-                            alt='PotPlayer'
-                            className='w-4 h-4 flex-shrink-0'
-                          />
-                          <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-gray-700 dark:text-gray-200'>
-                            PotPlayer
-                          </span>
-                        </button>
-
-                        {/* VLC */}
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            // 如果当前是代理播放模式，使用原始 URL；否则使用当前 videoUrl
-                            let urlToUse = videoUrl;
-                            if (sourceProxyMode && detail?.episodes && currentEpisodeIndex < detail.episodes.length) {
-                              urlToUse = detail.episodes[currentEpisodeIndex];
-                            }
-                            // 使用代理 URL
-                            const tokenParam = proxyToken ? `&token=${encodeURIComponent(proxyToken)}` : '';
-                            const proxyUrl = externalPlayerAdBlock
-                              ? `${window.location.origin}/api/proxy-m3u8?url=${encodeURIComponent(urlToUse)}&source=${encodeURIComponent(currentSource)}${tokenParam}`
-                              : urlToUse;
-                            // URL encode 避免冒号被吃掉
-                            window.open(`vlc://${proxyUrl}`, '_blank');
-                          }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-600 flex-shrink-0'
-                          title='VLC'
-                        >
-                          <img
-                            src='/players/vlc.png'
-                            alt='VLC'
-                            className='w-4 h-4 flex-shrink-0'
-                          />
-                          <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-gray-700 dark:text-gray-200'>
-                            VLC
-                          </span>
-                        </button>
-
-                        {/* MPV */}
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            // 如果当前是代理播放模式，使用原始 URL；否则使用当前 videoUrl
-                            let urlToUse = videoUrl;
-                            if (sourceProxyMode && detail?.episodes && currentEpisodeIndex < detail.episodes.length) {
-                              urlToUse = detail.episodes[currentEpisodeIndex];
-                            }
-                            // 使用代理 URL
-                            const tokenParam = proxyToken ? `&token=${encodeURIComponent(proxyToken)}` : '';
-                            const proxyUrl = externalPlayerAdBlock
-                              ? `${window.location.origin}/api/proxy-m3u8?url=${encodeURIComponent(urlToUse)}&source=${encodeURIComponent(currentSource)}${tokenParam}`
-                              : urlToUse;
-                            // URL encode 避免冒号被吃掉
-                            window.open(`mpv://${proxyUrl}`, '_blank');
-                          }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-600 flex-shrink-0'
-                          title='MPV'
-                        >
-                          <img
-                            src='/players/mpv.png'
-                            alt='MPV'
-                            className='w-4 h-4 flex-shrink-0'
-                          />
-                          <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-gray-700 dark:text-gray-200'>
-                            MPV
-                          </span>
-                        </button>
-
-                        {/* MX Player */}
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            // 如果当前是代理播放模式，使用原始 URL；否则使用当前 videoUrl
-                            let urlToUse = videoUrl;
-                            if (sourceProxyMode && detail?.episodes && currentEpisodeIndex < detail.episodes.length) {
-                              urlToUse = detail.episodes[currentEpisodeIndex];
-                            }
-                            // 使用代理 URL
-                            const tokenParam = proxyToken ? `&token=${encodeURIComponent(proxyToken)}` : '';
-                            const proxyUrl = externalPlayerAdBlock
-                              ? `${window.location.origin}/api/proxy-m3u8?url=${encodeURIComponent(urlToUse)}&source=${encodeURIComponent(currentSource)}${tokenParam}`
-                              : urlToUse;
-                            window.open(
-                              `intent://${proxyUrl}#Intent;package=com.mxtech.videoplayer.ad;S.title=${encodeURIComponent(
-                                videoTitle
-                              )};end`,
-                              '_blank'
-                            );
-                          }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-600 flex-shrink-0'
-                          title='MX Player'
-                        >
-                          <img
-                            src='/players/mxplayer.png'
-                            alt='MX Player'
-                            className='w-4 h-4 flex-shrink-0'
-                          />
-                          <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-gray-700 dark:text-gray-200'>
-                            MX Player
-                          </span>
-                        </button>
-
-                        {/* nPlayer */}
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            // 如果当前是代理播放模式，使用原始 URL；否则使用当前 videoUrl
-                            let urlToUse = videoUrl;
-                            if (sourceProxyMode && detail?.episodes && currentEpisodeIndex < detail.episodes.length) {
-                              urlToUse = detail.episodes[currentEpisodeIndex];
-                            }
-                            // 使用代理 URL
-                            const tokenParam = proxyToken ? `&token=${encodeURIComponent(proxyToken)}` : '';
-                            const proxyUrl = externalPlayerAdBlock
-                              ? `${window.location.origin}/api/proxy-m3u8?url=${encodeURIComponent(urlToUse)}&source=${encodeURIComponent(currentSource)}${tokenParam}`
-                              : urlToUse;
-                            window.open(`nplayer-${proxyUrl}`, '_blank');
-                          }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-600 flex-shrink-0'
-                          title='nPlayer'
-                        >
-                          <img
-                            src='/players/nplayer.png'
-                            alt='nPlayer'
-                            className='w-4 h-4 flex-shrink-0'
-                          />
-                          <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-gray-700 dark:text-gray-200'>
-                            nPlayer
-                          </span>
-                        </button>
-
-                        {/* IINA */}
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            // 如果当前是代理播放模式，使用原始 URL；否则使用当前 videoUrl
-                            let urlToUse = videoUrl;
-                            if (sourceProxyMode && detail?.episodes && currentEpisodeIndex < detail.episodes.length) {
-                              urlToUse = detail.episodes[currentEpisodeIndex];
-                            }
-                            // 使用代理 URL
-                            const tokenParam = proxyToken ? `&token=${encodeURIComponent(proxyToken)}` : '';
-                            const proxyUrl = externalPlayerAdBlock
-                              ? `${window.location.origin}/api/proxy-m3u8?url=${encodeURIComponent(urlToUse)}&source=${encodeURIComponent(currentSource)}${tokenParam}`
-                              : urlToUse;
-                            window.open(
-                              `iina://weblink?url=${encodeURIComponent(
-                                proxyUrl
-                              )}`,
-                              '_blank'
-                            );
-                          }}
-                          className='group relative flex items-center justify-center gap-1 w-8 h-8 lg:w-auto lg:h-auto lg:px-2 lg:py-1.5 bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-xs font-medium rounded-md transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer overflow-hidden border border-gray-300 dark:border-gray-600 flex-shrink-0'
-                          title='IINA'
-                        >
-                          <img
-                            src='/players/iina.png'
-                            alt='IINA'
-                            className='w-4 h-4 flex-shrink-0'
-                          />
-                          <span className='hidden lg:inline max-w-0 group-hover:max-w-[100px] overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out text-gray-700 dark:text-gray-200'>
-                            IINA
-                          </span>
-                        </button>
-                      </div>
-
-                      {/* 外部播放器去广告开关（不影响页面内置播放器） */}
-                      <button
-                        onClick={() => setExternalPlayerAdBlock(!externalPlayerAdBlock)}
-                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer border flex-shrink-0 ${externalPlayerAdBlock
-                          ? 'bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blue-600 hover:to-indigo-700 text-white border-blue-400'
-                          : 'bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 border-gray-300 dark:border-gray-600'
-                          }`}
-                        title={
-                          externalPlayerAdBlock
-                            ? '外部播放器去广告：已开启（通过服务端代理过滤）'
-                            : '外部播放器去广告：已关闭（外部播放器直连源地址）'
-                        }
-                      >
-                        <svg
-                          className='w-4 h-4 flex-shrink-0'
-                          fill='none'
-                          stroke='currentColor'
-                          viewBox='0 0 24 24'
-                        >
-                          {externalPlayerAdBlock ? (
-                            <path
-                              strokeLinecap='round'
-                              strokeLinejoin='round'
-                              strokeWidth='2'
-                              d='M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z'
-                            />
-                          ) : (
-                            <path
-                              strokeLinecap='round'
-                              strokeLinejoin='round'
-                              strokeWidth='2'
-                              d='M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636'
-                            />
-                          )}
-                        </svg>
-                        <span className='whitespace-nowrap'>外部播放器去广告</span>
-                      </button>
-
-                      {/* 鸿蒙 HLS.js 开关：关闭后使用原生 HLS，便于浏览器投屏 */}
-                      {isHarmonyOS && isHlsPlaybackUrl(videoUrl) && (
-                        <button
-                          type='button'
-                          onClick={() =>
-                            switchHarmonyHlsPlaybackMode(
-                              harmonyHlsPlaybackMode === 'hlsjs'
-                                ? 'native'
-                                : 'hlsjs'
-                            )
-                          }
-                          aria-pressed={harmonyHlsPlaybackMode === 'hlsjs'}
-                          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all duration-200 shadow-sm hover:shadow-md cursor-pointer border flex-shrink-0 ${harmonyHlsPlaybackMode === 'hlsjs'
-                            ? 'bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blue-600 hover:to-indigo-700 text-white border-blue-400'
-                            : 'bg-white hover:bg-gray-100 dark:bg-gray-700 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-200 border-gray-300 dark:border-gray-600'
-                            }`}
-                          title={
-                            harmonyHlsPlaybackMode === 'hlsjs'
-                              ? 'HLS.js 已开启，点击切换为原生 HLS'
-                              : 'HLS.js 已关闭，当前使用原生 HLS'
-                          }
-                        >
-                          <svg
-                            className='w-4 h-4 flex-shrink-0'
-                            fill='none'
-                            stroke='currentColor'
-                            viewBox='0 0 24 24'
-                          >
-                            {harmonyHlsPlaybackMode === 'hlsjs' ? (
-                              <path
-                                strokeLinecap='round'
-                                strokeLinejoin='round'
-                                strokeWidth='2'
-                                d='M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z'
-                              />
-                            ) : (
-                              <path
-                                strokeLinecap='round'
-                                strokeLinejoin='round'
-                                strokeWidth='2'
-                                d='M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636'
-                              />
-                            )}
-                          </svg>
-                          <span className='whitespace-nowrap'>HLS.js</span>
-                        </button>
-                      )}
-
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* 选集和换源 - 在移动端始终显示，在 lg 及以上可折叠 */}
-            <div
-              className={`relative z-10 h-[350px] lg:h-full md:overflow-hidden transition-all duration-300 ease-in-out ${isEpisodeSelectorCollapsed
-                ? 'md:col-span-1 lg:hidden lg:opacity-0 lg:scale-95'
-                : 'md:col-span-1 lg:opacity-100 lg:scale-100'
-                }`}
-            >
-              <EpisodeSelector
-                totalEpisodes={totalEpisodes}
-                episodes_titles={detail?.episodes_titles || []}
-                richEpisodeNames={richEpisodeNames}
-                value={currentEpisodeIndex + 1}
-                onChange={playSync.shouldDisableControls ? () => { /* disabled */ } : handleEpisodeChange}
-                onSourceChange={playSync.shouldDisableControls ? () => { /* disabled */ } : handleSourceChange}
-                isRoomMember={playSync.shouldDisableControls}
-                currentSource={currentSource}
-                currentId={currentId}
-                episodeProgressContentKey={episodeProgressContentKey || undefined}
-                videoTitle={searchTitle || videoTitle}
-                availableSources={availableSources}
-                sourceSearchLoading={sourceSearchLoading}
-                sourceSearchError={sourceSearchError}
-                backgroundSourcesLoading={backgroundSourcesLoading}
-                precomputedVideoInfo={precomputedVideoInfo}
-                openSourcesSignal={sourcePanelRequest}
-                sourceDiagnostics={sourceDiagnostics}
-                useLightTextOnBackdrop={!!tmdbBackdrop}
-                onDanmakuSelect={(selection) => handleDanmakuSelect(selection, true)}
-                onDanmakuEpisodesLoaded={applyDanmakuEpisodes}
-                currentDanmakuSelection={currentDanmakuSelection}
-                onUploadDanmaku={handleUploadDanmaku}
-                episodeFilterConfig={episodeFilterConfig}
-                onFilterConfigUpdate={setEpisodeFilterConfig}
-                onShowToast={(message, type) => {
-                  setToast({ message, type, onClose: () => setToast(null) });
-                }}
-              />
-            </div>
-          </div>
-        </div>
-
-        {!isDirectPlay && (
-          <>
-            {/* 详情展示 */}
-            <div className='grid grid-cols-1 md:grid-cols-5 lg:grid-cols-6 gap-4'>
-              {/* 文字区 */}
-              <div className='md:col-span-4 lg:col-span-5'>
-                <div className='p-6 flex flex-col min-h-0'>
-                  {/* 标题 */}
-                  <h1 className={`text-3xl font-bold mb-2 tracking-wide flex items-center flex-shrink-0 text-center md:text-left w-full flex-wrap gap-2 ${tmdbBackdrop ? 'text-white' : 'text-gray-900 dark:text-gray-100'}`}>
-                    <span className={doubanAka.length > 0 ? 'relative group cursor-help' : ''}>
-                      {videoTitle || '影片标题'}
-                      {/* aka 悬浮提示 */}
-                      {doubanAka.length > 0 && (
-                        <div className='absolute bottom-full left-1/2 transform -translate-x-1/2 mb-2 px-3 py-2 bg-gray-800 dark:bg-gray-900 text-white text-sm rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 ease-out whitespace-nowrap z-[100] pointer-events-none'>
-                          <div className='font-semibold text-xs text-gray-400 mb-1'>又名：</div>
-                          {doubanAka.map((name, index) => (
-                            <div key={index} className='text-sm'>
-                              {name}
-                            </div>
-                          ))}
-                          <div className='absolute top-full left-1/2 transform -translate-x-1/2 w-0 h-0 border-l-4 border-r-4 border-t-4 border-transparent border-t-gray-800 dark:border-t-gray-900'></div>
-                        </div>
-                      )}
-                    </span>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleToggleFavorite();
-                      }}
-                      className='flex-shrink-0 hover:opacity-80 transition-opacity'
-                    >
-                      <FavoriteIcon filled={favorited} />
-                    </button>
-                    {/* AI问片按钮 */}
-                    {aiEnabled && detail && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openDrawer('aiChat');
-                        }}
-                        className='flex-shrink-0 hover:opacity-80 transition-opacity'
-                        title='AI问片'
-                      >
-                        <Sparkles className='h-6 w-6 text-gray-700 dark:text-gray-300' />
-                      </button>
-                    )}
-                    {/* 详情按钮 */}
-                    {detail && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openDrawer('detail');
-                        }}
-                        className='flex-shrink-0 hover:opacity-80 transition-opacity px-2 py-1 text-base font-medium text-gray-700 dark:text-gray-300'
-                        title='详情'
-                      >
-                        详
-                      </button>
-                    )}
-                    {/* 豆瓣评分显示 */}
-                    {doubanRating && doubanRating.value > 0 && (
-                      <div className='flex items-center gap-2 text-base font-normal'>
-                        {/* 星级显示 */}
-                        <div className='flex items-center gap-1'>
-                          {[1, 2, 3, 4, 5].map((star) => {
-                            const starValue = doubanRating.value / 2; // 转换为5星制
-                            const isFullStar = star <= Math.floor(starValue);
-                            const isHalfStar = !isFullStar && star <= Math.ceil(starValue) && starValue % 1 >= 0.25;
-
-                            return (
-                              <div key={star} className='relative w-5 h-5'>
-                                {isFullStar ? (
-                                  // 全星
-                                  <svg
-                                    className='w-5 h-5 text-yellow-400 fill-yellow-400'
-                                    viewBox='0 0 24 24'
-                                    xmlns='http://www.w3.org/2000/svg'
-                                  >
-                                    <path d='M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z' />
-                                  </svg>
-                                ) : isHalfStar ? (
-                                  // 半星
-                                  <>
-                                    {/* 空星背景 */}
-                                    <svg
-                                      className='absolute w-5 h-5 text-gray-300 dark:text-gray-600 fill-gray-300 dark:fill-gray-600'
-                                      viewBox='0 0 24 24'
-                                      xmlns='http://www.w3.org/2000/svg'
-                                    >
-                                      <path d='M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z' />
-                                    </svg>
-                                    {/* 半星遮罩 */}
-                                    <svg
-                                      className='absolute w-5 h-5 text-yellow-400 fill-yellow-400'
-                                      viewBox='0 0 24 24'
-                                      xmlns='http://www.w3.org/2000/svg'
-                                      style={{ clipPath: 'inset(0 50% 0 0)' }}
-                                    >
-                                      <path d='M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z' />
-                                    </svg>
-                                  </>
-                                ) : (
-                                  // 空星
-                                  <svg
-                                    className='w-5 h-5 text-gray-300 dark:text-gray-600 fill-gray-300 dark:fill-gray-600'
-                                    viewBox='0 0 24 24'
-                                    xmlns='http://www.w3.org/2000/svg'
-                                  >
-                                    <path d='M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z' />
-                                  </svg>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                        {/* 评分数值 */}
-                        <span className={`font-semibold ${tmdbBackdrop ? 'text-white' : 'text-gray-700 dark:text-gray-300'}`}>
-                          {doubanRating.value.toFixed(1)}
-                        </span>
-                        {/* 评分人数 */}
-                        <span className={`text-sm ${tmdbBackdrop ? 'text-white/80' : 'text-gray-500 dark:text-gray-400'}`}>
-                          ({doubanRating.count.toLocaleString()}人评价)
-                        </span>
-                      </div>
-                    )}
-                  </h1>
-
-                  {/* 关键信息行 */}
-                  <div className={`flex flex-wrap items-center gap-3 text-base mb-4 opacity-80 flex-shrink-0 ${tmdbBackdrop ? 'text-white' : ''}`}>
-                    {detail?.class && (
-                      <span className='text-red-600 font-semibold'>
-                        {detail.class}
-                      </span>
-                    )}
-                    {/* 优先使用 doubanYear，如果没有则使用 detail.year 或 videoYear */}
-                    {(doubanYear || detail?.year || videoYear) && (
-                      <span>{doubanYear || detail?.year || videoYear}</span>
-                    )}
-                    {detail?.source_name && (
-                      <span
-                        className={`relative group cursor-pointer border px-2 py-[1px] rounded 'border-gray-500/60'`}
-                        onClick={fetchCurrentSourceVideoInfo}
-                      >
-                        {detail.source_name}
-                        {/* 视频信息悬浮提示 */}
-                        {currentSourceVideoInfo && (
-                          <div className='absolute bottom-full left-1/2 transform -translate-x-1/2 mb-2 px-3 py-2 bg-gray-800 dark:bg-gray-900 text-white text-sm rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 ease-out whitespace-nowrap z-[100] pointer-events-none'>
-                            <div className='text-sm'>
-                              <div>分辨率: {currentSourceVideoInfo.quality}</div>
-                              <div>码率: {currentSourceVideoInfo.bitrate}</div>
-                            </div>
-                            <div className='absolute top-full left-1/2 transform -translate-x-1/2 w-0 h-0 border-l-4 border-r-4 border-t-4 border-transparent border-t-gray-800 dark:border-t-gray-900'></div>
-                          </div>
-                        )}
-                      </span>
-                    )}
-                    {detail?.type_name && <span>{detail.type_name}</span>}
-                  </div>
-                  {/* 剧情简介 */}
-                  {(doubanCardSubtitle || correctedDesc || detail?.desc) && (
-                    <div
-                      className={`mt-0 text-base leading-relaxed opacity-90 overflow-y-auto pr-2 flex-1 min-h-0 scrollbar-hide ${tmdbBackdrop ? 'text-white' : ''}`}
-                      style={{ whiteSpace: 'pre-line' }}
-                    >
-                      {/* card_subtitle 在前，desc 在后 */}
-                      {doubanCardSubtitle && (
-                        <div className='mb-3 pb-3 border-b border-gray-300 dark:border-gray-700'>
-                          {doubanCardSubtitle}
-                        </div>
-                      )}
-                      {correctedDesc || detail?.desc}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* 封面展示 */}
-              <div className='hidden md:block md:col-span-1 md:order-first'>
-                <div className='pl-0 py-4 pr-6 max-w-sm mx-auto'>
-                  <div className='relative bg-gray-300 dark:bg-gray-700 aspect-[2/3] flex items-center justify-center rounded-xl overflow-hidden'>
-                    {videoCover ? (
-                      <>
-                        <ProxyImage
-                          originalSrc={videoCover}
-                          alt={videoTitle}
-                          className='w-full h-full object-cover'
-                        />
-
-                        {/* 豆瓣链接按钮 */}
-                        {videoDoubanId !== 0 && (
-                          <a
-                            href={`https://movie.douban.com/subject/${videoDoubanId.toString()}`}
-                            target='_blank'
-                            rel='noopener noreferrer'
-                            className='absolute top-3 left-3'
-                          >
-                            <div className='bg-red-500 text-white text-xs font-bold w-8 h-8 rounded-full flex items-center justify-center shadow-md hover:bg-red-600 hover:scale-[1.1] transition-all duration-300 ease-out'>
-                              <svg
-                                width='16'
-                                height='16'
-                                viewBox='0 0 24 24'
-                                fill='none'
-                                stroke='currentColor'
-                                strokeWidth='2'
-                                strokeLinecap='round'
-                                strokeLinejoin='round'
-                              >
-                                <path d='M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71'></path>
-                                <path d='M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'></path>
-                              </svg>
-                            </div>
-                          </a>
-                        )}
-                      </>
-                    ) : (
-                        <span className='text-gray-600 dark:text-gray-400'>
-                          封面图片
-                        </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* 推荐区域 */}
-            <SmartRecommendations
-              doubanId={videoDoubanId !== 0 ? videoDoubanId : undefined}
-              videoTitle={videoTitle}
-            />
-
-            {/* 豆瓣评论区域 */}
-            {videoDoubanId !== 0 && enableComments && (
-              <div className='mt-6 -mx-3 md:mx-0 md:px-4'>
-                <div className='bg-white/50 dark:bg-gray-800/50 backdrop-blur-sm rounded-xl border border-gray-200/50 dark:border-gray-700/50 overflow-hidden'>
-                  {/* 标题 */}
-                  <div className='px-3 md:px-6 py-4 border-b border-gray-200 dark:border-gray-700'>
-                    <h3 className='text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2'>
-                      <svg className='w-5 h-5' fill='currentColor' viewBox='0 0 24 24'>
-                        <path d='M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z' />
-                      </svg>
-                      豆瓣评论
-                    </h3>
-                  </div>
-
-                  {/* 评论内容 */}
-                  <div className='p-3 md:p-6'>
-                    <DoubanComments doubanId={videoDoubanId} />
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* AI评论区域 */}
-            {videoTitle && enableAIComments && (
-              <div className='mt-6 -mx-3 md:mx-0 md:px-4'>
-                <div className='bg-white/50 dark:bg-gray-800/50 backdrop-blur-sm rounded-xl border border-blue-200/50 dark:border-blue-700/50 overflow-hidden'>
-                  {/* 标题 */}
-                  <div className='px-3 md:px-6 py-4 border-b border-blue-200 dark:border-blue-700'>
-                    <h3 className='text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2'>
-                      <svg className='w-5 h-5 text-blue-600 dark:text-blue-400' fill='currentColor' viewBox='0 0 24 24'>
-                        <path d='M13 10V3L4 14h7v7l9-11h-7z' />
-                      </svg>
-                      AI生成评论
-                    </h3>
-                  </div>
-
-                  {/* 评论内容 */}
-                  <div className='p-3 md:p-6'>
-                    <AIComments movieName={videoTitle} />
-                  </div>
-                </div>
-              </div>
-            )}
-          </>
-        )}
+      <div className='cinema-player-stage'>
+        <div ref={artRef} className='h-full w-full bg-black' />
+        {fullscreenHost ? createPortal(playerOverlay, fullscreenHost) : playerOverlay}
       </div>
 
       {/* Toast通知 */}
@@ -11551,83 +11053,9 @@ function PlayPageClient() {
           </div>
         </div>
       )}
-
-      {/* AI问片面板 */}
-      {aiEnabled && detail && (
-        <AIChatPanel
-          isOpen={showAIChat}
-          onClose={() => setShowAIChat(false)}
-          context={{
-            title: detail.title,
-            year: detail.year,
-            douban_id: videoDoubanId !== 0 ? videoDoubanId : undefined,
-            currentEpisode: currentEpisodeIndex + 1,
-          }}
-          welcomeMessage={aiDefaultMessageWithVideo ? aiDefaultMessageWithVideo.replace('{title}', detail.title || '') : `想了解《${detail.title}》的更多信息吗？我可以帮你查询剧情、演员、评价等。`}
-          useDrawer={isLargeScreen}
-          drawerWidth='w-[400px]'
-        />
-      )}
-
-      {/* 详情面板 */}
-      {detail && (
-        <DetailPanel
-          isOpen={showDetailPanel}
-          onClose={() => setShowDetailPanel(false)}
-          title={detail.title}
-          poster={detail.poster}
-          doubanId={
-            detail.douban_id && detail.douban_id !== 0
-              ? detail.douban_id
-              : undefined
-          }
-          tmdbId={undefined}
-          type={detail.type_name === '电影' ? 'movie' : 'tv'}
-          year={detail.year}
-          currentEpisode={currentEpisodeIndex + 1}
-          cmsData={
-            !(detail.douban_id && detail.douban_id !== 0)
-              ? {
-                  desc: detail.desc,
-                  episodes: detail.episodes,
-                  episodes_titles: detail.episodes_titles,
-                }
-              : undefined
-          }
-          sourceId={detail.id}
-          source={detail.source}
-          useDrawer={isLargeScreen}
-          drawerWidth='w-[400px]'
-        />
-      )}
     </PageLayout>
   );
 }
-
-// FavoriteIcon 组件
-const FavoriteIcon = ({ filled }: { filled: boolean }) => {
-  if (filled) {
-    return (
-      <svg
-        className='h-7 w-7'
-        viewBox='0 0 24 24'
-        xmlns='http://www.w3.org/2000/svg'
-      >
-        <path
-          d='M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z'
-          fill='#ef4444' /* Tailwind red-500 */
-          stroke='#ef4444'
-          strokeWidth='2'
-          strokeLinecap='round'
-          strokeLinejoin='round'
-        />
-      </svg>
-    );
-  }
-  return (
-    <Heart className='h-7 w-7 stroke-[1] text-gray-600 dark:text-gray-300' />
-  );
-};
 
 export default function PlayPage() {
   return (

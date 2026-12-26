@@ -1,6 +1,6 @@
 'use client';
 
-import { ArrowLeft, Loader2, Play, Star } from 'lucide-react';
+import { Loader2, Play, Star } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useMemo, useState } from 'react';
 
@@ -194,13 +194,6 @@ function ShortDramaDetailClient() {
             <div className='cinema-detail-shade' />
           </div>
         )}
-
-        <div className='cinema-detail-nav'>
-          <button type='button' className='cinema-detail-back' onClick={() => router.back()}>
-            <ArrowLeft size={18} aria-hidden='true' />
-            返回
-          </button>
-        </div>
 
         {loading ? (
           <div className='cinema-detail-loading' role='status'>
