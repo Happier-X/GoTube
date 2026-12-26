@@ -29,7 +29,6 @@ import {
   Check,
   CheckCircle,
   ChevronDown,
-  ChevronUp,
   Copy,
   Database,
   ExternalLink,
@@ -39,6 +38,8 @@ import {
   Mail,
   Monitor,
   Palette,
+  Plus,
+  Rss,
   Search,
   Send,
   Settings,
@@ -72,6 +73,9 @@ import {
 
 import DataMigration from '@/components/DataMigration';
 import PageLayout from '@/components/PageLayout';
+
+import { AdminItem, AdminSections, availableSections } from './AdminSections';
+import TVBoxPanel from './TVBoxPanel';
 
 // 统一按钮样式系统
 const buttonStyles = {
@@ -443,48 +447,6 @@ interface CustomCategory {
   disabled?: boolean;
   from: 'config' | 'custom';
 }
-
-// 可折叠标签组件
-interface CollapsibleTabProps {
-  title: string;
-  icon?: React.ReactNode;
-  isExpanded: boolean;
-  onToggle: () => void;
-  children: React.ReactNode;
-}
-
-const CollapsibleTab = ({
-  title,
-  icon,
-  isExpanded,
-  onToggle,
-  children,
-}: CollapsibleTabProps) => {
-  return (
-    <div className='rounded-xl shadow-sm mb-4 overflow-hidden bg-white/80 backdrop-blur-md dark:bg-gray-800/50 dark:ring-1 dark:ring-gray-700'>
-      <button
-        onClick={onToggle}
-        className='w-full px-6 py-4 flex items-center justify-between transition-colors bg-gray-50/70 dark:bg-gray-800/60 hover:bg-gray-100/80 dark:hover:bg-gray-700/60'
-      >
-        <div className='flex items-center gap-3'>
-          {icon}
-          <h3 className='text-lg font-medium text-gray-900 dark:text-gray-100'>
-            {title}
-          </h3>
-        </div>
-        <div className='text-gray-500 dark:text-gray-400'>
-          {isExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
-        </div>
-      </button>
-
-      {isExpanded && (
-        <div className='px-6 py-4'>
-          {children}
-        </div>
-      )}
-    </div>
-  );
-};
 
 // 用户配置组件
 interface UserConfigProps {
@@ -8263,256 +8225,266 @@ const SiteConfigComponent = ({
         </p>
       </div>
 
-      {/* 豆瓣图片代理设置 */}
-      <div className='space-y-3'>
-        <div>
-          <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
-            豆瓣图片代理
-          </label>
-          <div className='relative' data-dropdown='douban-image-proxy'>
-            {/* 自定义下拉选择框 */}
-            <button
-              type='button'
-              onClick={() =>
-                setIsDoubanImageProxyDropdownOpen(
-                  !isDoubanImageProxyDropdownOpen
-                )
-              }
-              className='w-full px-3 py-2.5 pr-10 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-red-500 transition-all duration-200 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 shadow-sm hover:border-gray-400 dark:hover:border-gray-500 text-left'
-            >
-              {
-                doubanImageProxyTypeOptions.find(
-                  (option) => option.value === siteSettings.DoubanImageProxyType
-                )?.label
-              }
-            </button>
+      <details className='rounded-xl border border-white/10 p-4'>
+        <summary className='cursor-pointer text-sm font-semibold text-gray-100'>图片代理、搜索页数与缓存</summary>
+        <div className='mt-5 space-y-5'>
+          {/* 豆瓣图片代理设置 */}
+          <div className='space-y-3'>
+            <div>
+              <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+                豆瓣图片代理
+              </label>
+              <div className='relative' data-dropdown='douban-image-proxy'>
+                {/* 自定义下拉选择框 */}
+                <button
+                  type='button'
+                  onClick={() =>
+                    setIsDoubanImageProxyDropdownOpen(
+                      !isDoubanImageProxyDropdownOpen
+                    )
+                  }
+                  className='w-full px-3 py-2.5 pr-10 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-red-500 transition-all duration-200 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 shadow-sm hover:border-gray-400 dark:hover:border-gray-500 text-left'
+                >
+                  {
+                    doubanImageProxyTypeOptions.find(
+                      (option) => option.value === siteSettings.DoubanImageProxyType
+                    )?.label
+                  }
+                </button>
 
-            {/* 下拉箭头 */}
-            <div className='absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none'>
-              <ChevronDown
-                className={`w-4 h-4 text-gray-400 dark:text-gray-500 transition-transform duration-200 ${
-                  isDoubanImageProxyDropdownOpen ? 'rotate-180' : ''
-                }`}
-              />
+                {/* 下拉箭头 */}
+                <div className='absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none'>
+                  <ChevronDown
+                    className={`w-4 h-4 text-gray-400 dark:text-gray-500 transition-transform duration-200 ${
+                      isDoubanImageProxyDropdownOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </div>
+
+                {/* 下拉选项列表 */}
+                {isDoubanImageProxyDropdownOpen && (
+                  <div className='absolute z-50 w-full mt-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg shadow-lg max-h-60 overflow-auto'>
+                    {doubanImageProxyTypeOptions.map((option) => (
+                      <button
+                        key={option.value}
+                        type='button'
+                        onClick={() => {
+                          handleDoubanImageProxyChange(option.value);
+                          setIsDoubanImageProxyDropdownOpen(false);
+                        }}
+                        className={`w-full px-3 py-2.5 text-left text-sm transition-colors duration-150 flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-700 ${
+                          siteSettings.DoubanImageProxyType === option.value
+                            ? 'bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400'
+                            : 'text-gray-900 dark:text-gray-100'
+                        }`}
+                      >
+                        <span className='truncate'>{option.label}</span>
+                        {siteSettings.DoubanImageProxyType === option.value && (
+                          <Check className='w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0 ml-2' />
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+                选择获取豆瓣图片的方式
+              </p>
+
+              {/* 感谢信息 */}
+              {getThanksInfo(siteSettings.DoubanImageProxyType) && (
+                <div className='mt-3'>
+                  <button
+                    type='button'
+                    onClick={() =>
+                      window.open(
+                        getThanksInfo(siteSettings.DoubanImageProxyType)!.url,
+                        '_blank'
+                      )
+                    }
+                    className='flex items-center justify-center gap-1.5 w-full px-3 text-xs text-gray-500 dark:text-gray-400 cursor-pointer'
+                  >
+                    <span className='font-medium'>
+                      {getThanksInfo(siteSettings.DoubanImageProxyType)!.text}
+                    </span>
+                    <ExternalLink className='w-3.5 opacity-70' />
+                  </button>
+                </div>
+              )}
             </div>
 
-            {/* 下拉选项列表 */}
-            {isDoubanImageProxyDropdownOpen && (
-              <div className='absolute z-50 w-full mt-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg shadow-lg max-h-60 overflow-auto'>
-                {doubanImageProxyTypeOptions.map((option) => (
-                  <button
-                    key={option.value}
-                    type='button'
-                    onClick={() => {
-                      handleDoubanImageProxyChange(option.value);
-                      setIsDoubanImageProxyDropdownOpen(false);
-                    }}
-                    className={`w-full px-3 py-2.5 text-left text-sm transition-colors duration-150 flex items-center justify-between hover:bg-gray-100 dark:hover:bg-gray-700 ${
-                      siteSettings.DoubanImageProxyType === option.value
-                        ? 'bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400'
-                        : 'text-gray-900 dark:text-gray-100'
-                    }`}
-                  >
-                    <span className='truncate'>{option.label}</span>
-                    {siteSettings.DoubanImageProxyType === option.value && (
-                      <Check className='w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0 ml-2' />
-                    )}
-                  </button>
-                ))}
+            {/* 豆瓣代理地址设置 - 仅在选择自定义代理时显示 */}
+            {siteSettings.DoubanImageProxyType === 'custom' && (
+              <div>
+                <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+                  豆瓣图片代理地址
+                </label>
+                <input
+                  type='text'
+                  placeholder='例如: https://proxy.example.com/fetch?url='
+                  value={siteSettings.DoubanImageProxy}
+                  onChange={(e) =>
+                    setSiteSettings((prev) => ({
+                      ...prev,
+                      DoubanImageProxy: e.target.value,
+                    }))
+                  }
+                  className='w-full px-3 py-2.5 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-red-500 transition-all duration-200 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 shadow-sm hover:border-gray-400 dark:hover:border-gray-500'
+                />
+                <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+                  自定义图片代理服务器地址
+                </p>
               </div>
             )}
           </div>
-          <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
-            选择获取豆瓣图片的方式
-          </p>
 
-          {/* 感谢信息 */}
-          {getThanksInfo(siteSettings.DoubanImageProxyType) && (
-            <div className='mt-3'>
-              <button
-                type='button'
-                onClick={() =>
-                  window.open(
-                    getThanksInfo(siteSettings.DoubanImageProxyType)!.url,
-                    '_blank'
-                  )
-                }
-                className='flex items-center justify-center gap-1.5 w-full px-3 text-xs text-gray-500 dark:text-gray-400 cursor-pointer'
-              >
-                <span className='font-medium'>
-                  {getThanksInfo(siteSettings.DoubanImageProxyType)!.text}
-                </span>
-                <ExternalLink className='w-3.5 opacity-70' />
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* 豆瓣代理地址设置 - 仅在选择自定义代理时显示 */}
-        {siteSettings.DoubanImageProxyType === 'custom' && (
+          {/* 搜索接口可拉取最大页数 */}
           <div>
             <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
-              豆瓣图片代理地址
+              搜索接口可拉取最大页数
             </label>
             <input
-              type='text'
-              placeholder='例如: https://proxy.example.com/fetch?url='
-              value={siteSettings.DoubanImageProxy}
+              type='number'
+              min={1}
+              value={siteSettings.SearchDownstreamMaxPage}
               onChange={(e) =>
                 setSiteSettings((prev) => ({
                   ...prev,
-                  DoubanImageProxy: e.target.value,
+                  SearchDownstreamMaxPage: Number(e.target.value),
                 }))
               }
-              className='w-full px-3 py-2.5 border border-gray-300 dark:border-gray-600 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-red-500 transition-all duration-200 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 shadow-sm hover:border-gray-400 dark:hover:border-gray-500'
+              className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-red-500 focus:border-transparent'
             />
+          </div>
+
+          {/* 站点接口缓存时间 */}
+          <div>
+            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+              站点接口缓存时间（秒）
+            </label>
+            <input
+              type='number'
+              min={1}
+              value={siteSettings.SiteInterfaceCacheTime}
+              onChange={(e) =>
+                setSiteSettings((prev) => ({
+                  ...prev,
+                  SiteInterfaceCacheTime: Number(e.target.value),
+                }))
+              }
+              className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-red-500 focus:border-transparent'
+            />
+          </div>
+        </div>
+      </details>
+
+      <details className='rounded-xl border border-white/10 p-4'>
+        <summary className='cursor-pointer text-sm font-semibold text-gray-100'>内容过滤、流式搜索与云同步</summary>
+        <div className='mt-5 space-y-5'>
+          {/* 禁用黄色过滤器 */}
+          <div>
+            <div className='flex items-center justify-between'>
+              <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+                禁用黄色过滤器
+              </label>
+              <button
+                type='button'
+                onClick={() =>
+                  setSiteSettings((prev) => ({
+                    ...prev,
+                    DisableYellowFilter: !prev.DisableYellowFilter,
+                  }))
+                }
+                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 ${
+                  siteSettings.DisableYellowFilter
+                    ? buttonStyles.toggleOn
+                    : buttonStyles.toggleOff
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full ${
+                    buttonStyles.toggleThumb
+                  } transition-transform ${
+                    siteSettings.DisableYellowFilter
+                      ? buttonStyles.toggleThumbOn
+                      : buttonStyles.toggleThumbOff
+                  }`}
+                />
+              </button>
+            </div>
             <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
-              自定义图片代理服务器地址
+              禁用黄色内容的过滤功能，允许显示所有内容。
             </p>
           </div>
-        )}
-      </div>
 
-      {/* 搜索接口可拉取最大页数 */}
-      <div>
-        <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
-          搜索接口可拉取最大页数
-        </label>
-        <input
-          type='number'
-          min={1}
-          value={siteSettings.SearchDownstreamMaxPage}
-          onChange={(e) =>
-            setSiteSettings((prev) => ({
-              ...prev,
-              SearchDownstreamMaxPage: Number(e.target.value),
-            }))
-          }
-          className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-red-500 focus:border-transparent'
-        />
-      </div>
+          {/* 流式搜索 */}
+          <div>
+            <div className='flex items-center justify-between'>
+              <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+                启用流式搜索
+              </label>
+              <button
+                type='button'
+                onClick={() =>
+                  setSiteSettings((prev) => ({
+                    ...prev,
+                    FluidSearch: !prev.FluidSearch,
+                  }))
+                }
+                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 ${
+                  siteSettings.FluidSearch
+                    ? buttonStyles.toggleOn
+                    : buttonStyles.toggleOff
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full ${
+                    buttonStyles.toggleThumb
+                  } transition-transform ${
+                    siteSettings.FluidSearch
+                      ? buttonStyles.toggleThumbOn
+                      : buttonStyles.toggleThumbOff
+                  }`}
+                />
+              </button>
+            </div>
+            <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+              启用后搜索结果将实时流式返回,提升用户体验。
+            </p>
+          </div>
 
-      {/* 站点接口缓存时间 */}
-      <div>
-        <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
-          站点接口缓存时间（秒）
-        </label>
-        <input
-          type='number'
-          min={1}
-          value={siteSettings.SiteInterfaceCacheTime}
-          onChange={(e) =>
-            setSiteSettings((prev) => ({
-              ...prev,
-              SiteInterfaceCacheTime: Number(e.target.value),
-            }))
-          }
-          className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-red-500 focus:border-transparent'
-        />
-      </div>
-
-      {/* 禁用黄色过滤器 */}
-      <div>
-        <div className='flex items-center justify-between'>
-          <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
-            禁用黄色过滤器
-          </label>
-          <button
-            type='button'
-            onClick={() =>
-              setSiteSettings((prev) => ({
-                ...prev,
-                DisableYellowFilter: !prev.DisableYellowFilter,
-              }))
-            }
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 ${
-              siteSettings.DisableYellowFilter
-                ? buttonStyles.toggleOn
-                : buttonStyles.toggleOff
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full ${
-                buttonStyles.toggleThumb
-              } transition-transform ${
-                siteSettings.DisableYellowFilter
-                  ? buttonStyles.toggleThumbOn
-                  : buttonStyles.toggleThumbOff
-              }`}
-            />
-          </button>
+          {/* 本地设置云同步模式 */}
+          <div>
+            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
+              本地设置云同步
+            </label>
+            <select
+              value={siteSettings.LocalSettingsSyncMode || 'off'}
+              onChange={(e) =>
+                setSiteSettings((prev) => ({
+                  ...prev,
+                  LocalSettingsSyncMode: e.target.value as
+                    | 'off'
+                    | 'manual'
+                    | 'auto',
+                }))
+              }
+              className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-red-500 focus:border-transparent'
+            >
+              <option value='off'>关闭</option>
+              <option value='manual'>手动模式</option>
+              <option value='auto'>自动模式</option>
+            </select>
+            <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
+              登录用户可把本地设置同步到云端，多设备保持一致。
+              <br />
+              手动模式：本地设置面板右上角出现「备份/恢复」按钮。
+              <br />
+              自动模式：进入网站自动拉取云端副本，打开本地设置面板时后台静默同步。
+            </p>
+          </div>
         </div>
-        <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
-          禁用黄色内容的过滤功能，允许显示所有内容。
-        </p>
-      </div>
-
-      {/* 流式搜索 */}
-      <div>
-        <div className='flex items-center justify-between'>
-          <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
-            启用流式搜索
-          </label>
-          <button
-            type='button'
-            onClick={() =>
-              setSiteSettings((prev) => ({
-                ...prev,
-                FluidSearch: !prev.FluidSearch,
-              }))
-            }
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 ${
-              siteSettings.FluidSearch
-                ? buttonStyles.toggleOn
-                : buttonStyles.toggleOff
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full ${
-                buttonStyles.toggleThumb
-              } transition-transform ${
-                siteSettings.FluidSearch
-                  ? buttonStyles.toggleThumbOn
-                  : buttonStyles.toggleThumbOff
-              }`}
-            />
-          </button>
-        </div>
-        <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
-          启用后搜索结果将实时流式返回,提升用户体验。
-        </p>
-      </div>
-
-      {/* 本地设置云同步模式 */}
-      <div>
-        <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2'>
-          本地设置云同步
-        </label>
-        <select
-          value={siteSettings.LocalSettingsSyncMode || 'off'}
-          onChange={(e) =>
-            setSiteSettings((prev) => ({
-              ...prev,
-              LocalSettingsSyncMode: e.target.value as
-                | 'off'
-                | 'manual'
-                | 'auto',
-            }))
-          }
-          className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-red-500 focus:border-transparent'
-        >
-          <option value='off'>关闭</option>
-          <option value='manual'>手动模式</option>
-          <option value='auto'>自动模式</option>
-        </select>
-        <p className='mt-1 text-xs text-gray-500 dark:text-gray-400'>
-          登录用户可把本地设置同步到云端，多设备保持一致。
-          <br />
-          手动模式：本地设置面板右上角出现「备份/恢复」按钮。
-          <br />
-          自动模式：进入网站自动拉取云端副本，打开本地设置面板时后台静默同步。
-        </p>
-      </div>
+      </details>
 
       <details className='pt-4 border-t border-gray-200 dark:border-gray-700'>
         <summary className='text-sm font-semibold text-gray-900 dark:text-gray-100 cursor-pointer'>
@@ -8707,6 +8679,9 @@ const SiteConfigComponent = ({
       <details className='pt-4 border-t border-gray-200 dark:border-gray-700'>
         <summary className='text-sm font-semibold text-gray-900 dark:text-gray-100 cursor-pointer'>
           TMDB 配置
+          {!config.SiteConfig.TMDBApiKey && (
+            <span className='ml-2 text-xs font-normal text-gray-400'>未配置</span>
+          )}
         </summary>
         <div className='mt-4 space-y-4'>
           <p className='text-xs text-amber-600 dark:text-amber-400'>
@@ -13315,27 +13290,10 @@ function AdminPageClient() {
   const [error, setError] = useState<string | null>(null);
   const [role, setRole] = useState<'owner' | 'admin' | null>(null);
   const [showResetConfigModal, setShowResetConfigModal] = useState(false);
-  const [expandedTabs, setExpandedTabs] = useState<{ [key: string]: boolean }>({
-    userConfig: false,
-    videoSource: false,
-    sourceScriptLab: false,
-    aiConfig: false,
-    liveSource: false,
-    webLive: false,
-    siteConfig: false,
-    registrationConfig: false,
-    categoryConfig: false,
-    configFile: false,
-    dataMigration: false,
-    customAdFilter: false,
-    themeConfig: false,
-    emailConfig: false,
-    telegramConfig: false,
-  });
-
-  // PC 左右布局：当前选中的区块（单选），持久化以便保存刷新后仍停留在原区块
   const [activeKey, setActiveKey] = useState<string>(() => {
     if (typeof window === 'undefined') return 'siteConfig';
+    if (new URLSearchParams(window.location.search).get('section') === 'tvbox')
+      return 'tvbox';
     return localStorage.getItem('admin_active_section') || 'siteConfig';
   });
   // PC 内容区滚动容器，切换区块时回到顶部
@@ -13443,26 +13401,16 @@ function AdminPageClient() {
     contentScrollRef.current?.scrollTo({ top: 0 });
   }, [activeKey]);
 
-  // 切换标签展开状态
-  const toggleTab = (tabKey: string) => {
-    const wasExpanded = expandedTabs[tabKey];
-
-    setExpandedTabs((prev) => ({
-      ...prev,
-      [tabKey]: !prev[tabKey],
-    }));
-
-    // 当打开用户管理选项卡时，如果还没有加载用户列表，则加载
-    if (tabKey === 'userConfig' && !wasExpanded && !usersV2) {
-      fetchUsersV2();
-    }
-  };
-
-  // PC 左右布局：选中某个区块
   const selectSection = (key: string) => {
     setActiveKey(key);
     if (typeof window !== 'undefined') {
       localStorage.setItem('admin_active_section', key);
+      const url = new URL(window.location.href);
+      if (key === 'tvbox' || url.searchParams.get('section') === 'tvbox') {
+        if (key === 'tvbox') url.searchParams.set('section', key);
+        else url.searchParams.delete('section');
+        window.history.replaceState(window.history.state, '', url);
+      }
     }
     // 首次进入用户管理时懒加载用户列表
     if (key === 'userConfig' && !usersV2) {
@@ -13568,19 +13516,11 @@ function AdminPageClient() {
     );
   }
 
-  // 管理面板区块导航配置（PC 侧边栏与移动端手风琴共用同一份数据）
-  type AdminNavItem = {
-    key: string;
-    title: string;
-    icon: React.ReactNode;
-    ownerOnly?: boolean;
-    render?: () => React.ReactNode;
-  };
-
-  const navIconClass = 'text-gray-600 dark:text-gray-400';
-  const navItems: AdminNavItem[] = [
+  const navIconClass = 'shrink-0';
+  const navItems: AdminItem[] = [
     {
       key: 'configFile',
+      group: '系统维护',
       title: '配置文件',
       ownerOnly: true,
       icon: <FileText size={20} className={navIconClass} />,
@@ -13590,6 +13530,7 @@ function AdminPageClient() {
     },
     {
       key: 'siteConfig',
+      group: '常用',
       title: '站点配置',
       icon: <Settings size={20} className={navIconClass} />,
       render: () => (
@@ -13598,7 +13539,8 @@ function AdminPageClient() {
     },
     {
       key: 'registrationConfig',
-      title: '注册配置',
+      group: '账号与外观',
+      title: '注册与登录',
       icon: <UserPlus size={20} className={navIconClass} />,
       render: () => (
         <RegistrationConfigComponent
@@ -13609,7 +13551,8 @@ function AdminPageClient() {
     },
     {
       key: 'themeConfig',
-      title: '个性化配置',
+      group: '账号与外观',
+      title: '站点外观',
       icon: <Palette size={20} className={navIconClass} />,
       render: () => (
         <ThemeConfigComponent config={config} refreshConfig={fetchConfig} />
@@ -13617,6 +13560,7 @@ function AdminPageClient() {
     },
     {
       key: 'userConfig',
+      group: '常用',
       title: '用户管理',
       icon: <Users size={20} className={navIconClass} />,
       render: () => (
@@ -13637,21 +13581,34 @@ function AdminPageClient() {
     },
     {
       key: 'videoSource',
-      title: '视频源配置',
+      group: '常用',
+      title: '视频源',
       icon: <Video size={20} className={navIconClass} />,
       render: () => (
         <VideoSourceConfig config={config} refreshConfig={fetchConfig} />
       ),
     },
     {
+      key: 'tvbox',
+      group: '常用',
+      title: 'TVBox 订阅',
+      ownerOnly: true,
+      icon: <Rss size={20} className={navIconClass} />,
+      render: () => (
+        <TVBoxPanel subs={config?.TVBoxSubscriptions} refresh={fetchConfig} />
+      ),
+    },
+    {
       key: 'sourceScriptLab',
+      group: '内容与播放',
       title: '视频源脚本',
       icon: <Bot size={20} className={navIconClass} />,
       render: () => <VideoSourceScriptLab />,
     },
     {
       key: 'liveSource',
-      title: '电视直播源配置',
+      group: '常用',
+      title: '电视直播',
       icon: <Tv size={20} className={navIconClass} />,
       render: () => (
         <LiveSourceConfig config={config} refreshConfig={fetchConfig} />
@@ -13659,7 +13616,8 @@ function AdminPageClient() {
     },
     {
       key: 'webLive',
-      title: '网络直播配置',
+      group: '内容与播放',
+      title: '网络直播',
       icon: <Globe size={20} className={navIconClass} />,
       render: () => (
         <WebLiveConfig config={config} refreshConfig={fetchConfig} />
@@ -13667,7 +13625,8 @@ function AdminPageClient() {
     },
     {
       key: 'aiConfig',
-      title: 'AI设定',
+      group: '外部服务',
+      title: 'AI 设置',
       icon: <Bot size={20} className={navIconClass} />,
       render: () => (
         <AIConfigComponent config={config} refreshConfig={fetchConfig} />
@@ -13675,7 +13634,8 @@ function AdminPageClient() {
     },
     {
       key: 'emailConfig',
-      title: '邮件配置',
+      group: '外部服务',
+      title: '邮件服务',
       icon: <Mail size={20} className={navIconClass} />,
       render: () => (
         <EmailConfigComponent config={config} refreshConfig={fetchConfig} />
@@ -13683,6 +13643,7 @@ function AdminPageClient() {
     },
     {
       key: 'telegramConfig',
+      group: '外部服务',
       title: 'Telegram Bot',
       icon: <Send size={20} className={navIconClass} />,
       render: () => (
@@ -13691,7 +13652,8 @@ function AdminPageClient() {
     },
     {
       key: 'categoryConfig',
-      title: '分类配置',
+      group: '内容与播放',
+      title: '内容分类',
       icon: <FolderOpen size={20} className={navIconClass} />,
       render: () => (
         <CategoryConfig config={config} refreshConfig={fetchConfig} />
@@ -13699,6 +13661,7 @@ function AdminPageClient() {
     },
     {
       key: 'customAdFilter',
+      group: '内容与播放',
       title: '自定义去广告',
       icon: (
         <svg
@@ -13722,6 +13685,7 @@ function AdminPageClient() {
     },
     {
       key: 'dataMigration',
+      group: '系统维护',
       title: '数据迁移',
       ownerOnly: true,
       icon: <Database size={20} className={navIconClass} />,
@@ -13729,372 +13693,48 @@ function AdminPageClient() {
     },
   ];
 
-  // 根据 key 查找区块
-  const findNavItem = (key: string): AdminNavItem | undefined =>
-    navItems.find((it) => it.key === key);
-
-  const visibleNavItems = navItems.filter(
-    (it) => !it.ownerOnly || role === 'owner'
-  );
-  // 本地记忆的分区可能已被下线，回落到第一个可见分区，避免内容区渲染空白。
-  const activeItem = findNavItem(activeKey) ?? visibleNavItems[0];
+  const sections = availableSections(navItems, role === 'owner', activeKey);
+  const active = sections.active;
 
   return (
     <PageLayout activePath='/admin'>
-      <div className='px-2 sm:px-10 py-4 sm:py-8'>
-        <div className='max-w-[95%] mx-auto'>
-          {/* 标题 + 重置配置按钮 */}
-          <div className='flex items-center gap-2 mb-8'>
-            <h1 className='text-2xl font-bold text-gray-900 dark:text-gray-100'>
-              管理员设置
-            </h1>
-            {config && role === 'owner' && (
-              <>
+      <div className='mx-auto max-w-7xl px-4 py-5 sm:px-8'>
+        <h1 className='mb-5 text-xl font-bold text-white sm:text-2xl'>管理员设置</h1>
+        <div className='grid min-w-0 gap-4 lg:flex lg:h-[calc(100dvh-11rem)] lg:gap-8'>
+          <AdminSections {...sections} onSelect={selectSection} />
+          <div ref={contentScrollRef} className='min-w-0 flex-1 pb-16 lg:overflow-y-auto lg:pr-3'>
+            <h2 className='mb-5 hidden text-lg font-semibold text-white lg:block'>{active.title}</h2>
+            {active.key === 'videoSource' && (config?.SourceConfig?.length ?? 0) > 50 && (
+              <p className='mb-4 text-sm text-amber-300'>
+                视频源较多，精简后可加快搜索和优选速度。
+              </p>
+            )}
+            {active.key === 'videoSource' &&
+              (role === 'owner' ? (
                 <button
-                  onClick={handleResetConfig}
-                  className={`px-3 py-1 text-xs rounded-md transition-colors ${buttonStyles.dangerSmall}`}
+                  type='button'
+                  className='mb-4 inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500'
+                  onClick={() => selectSection('tvbox')}
                 >
-                  重置配置
+                  <Plus size={16} aria-hidden='true' />
+                  添加 TVBox 源
                 </button>
-                <button
-                  onClick={handleReloadConfig}
-                  className={`px-3 py-1 text-xs rounded-md transition-colors ${buttonStyles.primarySmall}`}
-                >
+              ) : (
+                <p className='mb-4 text-sm text-zinc-400'>
+                  仅站长可添加和管理 TVBox 订阅。
+                </p>
+              ))}
+            {active.render()}
+            {config && role === 'owner' && active.key === 'configFile' && (
+              <div className='mt-8 flex flex-wrap items-center gap-3 border-t border-white/10 pt-5'>
+                <button type='button' onClick={handleReloadConfig} className='rounded-lg bg-white/10 px-4 py-2 text-sm text-white hover:bg-white/15'>
                   重载配置
                 </button>
-              </>
+                <button type='button' onClick={handleResetConfig} className='rounded-lg border border-red-400/40 px-4 py-2 text-sm text-red-400 hover:bg-red-500/10'>
+                  重置配置
+                </button>
+              </div>
             )}
-          </div>
-
-          {/* TMDB 未配置提示 */}
-          {config && !config.SiteConfig.TMDBApiKey && (
-            <div className='bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4 mb-4'>
-              <div className='flex items-start gap-3'>
-                <div className='flex-shrink-0 mt-0.5'>
-                  <svg
-                    className='w-5 h-5 text-blue-600 dark:text-blue-400'
-                    fill='currentColor'
-                    viewBox='0 0 20 20'
-                  >
-                    <path
-                      fillRule='evenodd'
-                      d='M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z'
-                      clipRule='evenodd'
-                    />
-                  </svg>
-                </div>
-                <div className='flex-1'>
-                  <p className='text-sm font-medium text-blue-800 dark:text-blue-300'>
-                    未配置 TMDB API Key，配置后可获得更丰富的影视信息和推荐内容
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* 视频源过多提示 */}
-          {config && (config.SourceConfig?.length ?? 0) > 50 && (
-            <div className='bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4 mb-4'>
-              <div className='flex items-start gap-3'>
-                <div className='flex-shrink-0 mt-0.5'>
-                  <svg
-                    className='w-5 h-5 text-amber-600 dark:text-amber-400'
-                    fill='currentColor'
-                    viewBox='0 0 20 20'
-                  >
-                    <path
-                      fillRule='evenodd'
-                      d='M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l6.518 11.591c.75 1.334-.213 2.99-1.742 2.99H3.48c-1.53 0-2.492-1.656-1.743-2.99L8.257 3.1zM11 13a1 1 0 10-2 0 1 1 0 002 0zm-1-6a1 1 0 00-1 1v3a1 1 0 102 0V8a1 1 0 00-1-1z'
-                      clipRule='evenodd'
-                    />
-                  </svg>
-                </div>
-                <div className='flex-1'>
-                  <p className='text-sm font-medium text-amber-800 dark:text-amber-300'>
-                    当前视频源数量较多，可能会拖慢搜索与优选速度，建议适当精简
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* PC：左右结构（侧边栏 + 内容区），两栏各自独立滚动 */}
-          <div className='hidden lg:flex gap-6 lg:h-[calc(100vh-7rem)]'>
-            {/* 侧边栏 */}
-            <nav className='w-56 shrink-0 h-full overflow-y-auto pr-1'>
-              <div className='space-y-1'>
-                {visibleNavItems.map((item) => (
-                  <button
-                    key={item.key}
-                    onClick={() => selectSection(item.key)}
-                    className={`w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm transition-colors ${
-                      activeKey === item.key
-                        ? 'bg-red-500/10 text-red-600 dark:text-red-400 font-medium'
-                        : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800'
-                    }`}
-                  >
-                    {item.icon}
-                    <span className='truncate'>{item.title}</span>
-                  </button>
-                ))}
-              </div>
-            </nav>
-
-            {/* 内容区（独立滚动） */}
-            <div
-              ref={contentScrollRef}
-              className='flex-1 min-w-0 h-full overflow-y-auto pr-1'
-            >
-              {activeItem?.render?.()}
-            </div>
-          </div>
-
-          {/* 移动端 / 窄屏：保留原有手风琴 */}
-          <div className='lg:hidden'>
-          {/* 配置文件标签 - 仅站长可见 */}
-          {role === 'owner' && (
-            <CollapsibleTab
-              title='配置文件'
-              icon={
-                <FileText
-                  size={20}
-                  className='text-gray-600 dark:text-gray-400'
-                />
-              }
-              isExpanded={expandedTabs.configFile}
-              onToggle={() => toggleTab('configFile')}
-            >
-              <ConfigFileComponent
-                config={config}
-                refreshConfig={fetchConfig}
-              />
-            </CollapsibleTab>
-          )}
-
-          {/* 站点配置标签 */}
-          <CollapsibleTab
-            title='站点配置'
-            icon={
-              <Settings
-                size={20}
-                className='text-gray-600 dark:text-gray-400'
-              />
-            }
-            isExpanded={expandedTabs.siteConfig}
-            onToggle={() => toggleTab('siteConfig')}
-          >
-            <SiteConfigComponent config={config} refreshConfig={fetchConfig} />
-          </CollapsibleTab>
-
-          {/* 注册配置标签 */}
-          <CollapsibleTab
-            title='注册配置'
-            icon={
-              <UserPlus
-                size={20}
-                className='text-gray-600 dark:text-gray-400'
-              />
-            }
-            isExpanded={expandedTabs.registrationConfig}
-            onToggle={() => toggleTab('registrationConfig')}
-          >
-            <RegistrationConfigComponent
-              config={config}
-              refreshConfig={fetchConfig}
-            />
-          </CollapsibleTab>
-
-          {/* 个性化配置标签 */}
-          <CollapsibleTab
-            title='个性化配置'
-            icon={
-              <Palette size={20} className='text-gray-600 dark:text-gray-400' />
-            }
-            isExpanded={expandedTabs.themeConfig}
-            onToggle={() => toggleTab('themeConfig')}
-          >
-            <ThemeConfigComponent config={config} refreshConfig={fetchConfig} />
-          </CollapsibleTab>
-
-          <div className='space-y-4'>
-            {/* 用户管理标签 */}
-            <CollapsibleTab
-              title='用户管理'
-              icon={
-                <Users size={20} className='text-gray-600 dark:text-gray-400' />
-              }
-              isExpanded={expandedTabs.userConfig}
-              onToggle={() => toggleTab('userConfig')}
-            >
-              <UserConfig
-                config={config}
-                role={role}
-                refreshConfig={refreshConfigAndUsers}
-                usersV2={usersV2}
-                userPage={userPage}
-                userTotalPages={userTotalPages}
-                userTotal={userTotal}
-                fetchUsersV2={fetchUsersV2}
-                userListLoading={userListLoading}
-                userSearch={userSearch}
-                setUserSearch={setUserSearch}
-              />
-            </CollapsibleTab>
-
-            {/* 视频源配置标签 */}
-            <CollapsibleTab
-              title='视频源配置'
-              icon={
-                <Video size={20} className='text-gray-600 dark:text-gray-400' />
-              }
-              isExpanded={expandedTabs.videoSource}
-              onToggle={() => toggleTab('videoSource')}
-            >
-              <VideoSourceConfig config={config} refreshConfig={fetchConfig} />
-            </CollapsibleTab>
-
-            <CollapsibleTab
-              title='视频源脚本'
-              icon={
-                <Bot size={20} className='text-gray-600 dark:text-gray-400' />
-              }
-              isExpanded={expandedTabs.sourceScriptLab}
-              onToggle={() => toggleTab('sourceScriptLab')}
-            >
-              <VideoSourceScriptLab />
-            </CollapsibleTab>
-
-            
-
-            {/* 电视直播源配置标签 */}
-            <CollapsibleTab
-              title='电视直播源配置'
-              icon={
-                <Tv size={20} className='text-gray-600 dark:text-gray-400' />
-              }
-              isExpanded={expandedTabs.liveSource}
-              onToggle={() => toggleTab('liveSource')}
-            >
-              <LiveSourceConfig config={config} refreshConfig={fetchConfig} />
-            </CollapsibleTab>
-
-            {/* 网络直播配置标签 */}
-            <CollapsibleTab
-              title='网络直播配置'
-              icon={
-                <Globe size={20} className='text-gray-600 dark:text-gray-400' />
-              }
-              isExpanded={expandedTabs.webLive}
-              onToggle={() => toggleTab('webLive')}
-            >
-              <WebLiveConfig config={config} refreshConfig={fetchConfig} />
-            </CollapsibleTab>
-
-            {/* 媒体资源大类 */}
-            
-
-            {/* AI配置标签 */}
-            <CollapsibleTab
-              title='AI设定'
-              icon={
-                <Bot size={20} className='text-gray-600 dark:text-gray-400' />
-              }
-              isExpanded={expandedTabs.aiConfig}
-              onToggle={() => toggleTab('aiConfig')}
-            >
-              <AIConfigComponent config={config} refreshConfig={fetchConfig} />
-            </CollapsibleTab>
-
-            {/* 邮件配置标签 */}
-            <CollapsibleTab
-              title='邮件配置'
-              icon={
-                <Mail size={20} className='text-gray-600 dark:text-gray-400' />
-              }
-              isExpanded={expandedTabs.emailConfig}
-              onToggle={() => toggleTab('emailConfig')}
-            >
-              <EmailConfigComponent
-                config={config}
-                refreshConfig={fetchConfig}
-              />
-            </CollapsibleTab>
-
-            {/* Telegram Bot 配置标签 */}
-            <CollapsibleTab
-              title='Telegram Bot'
-              icon={
-                <Send size={20} className='text-gray-600 dark:text-gray-400' />
-              }
-              isExpanded={expandedTabs.telegramConfig}
-              onToggle={() => toggleTab('telegramConfig')}
-            >
-              <TelegramConfigComponent
-                config={config}
-                refreshConfig={fetchConfig}
-              />
-            </CollapsibleTab>
-
-            {/* 分类配置标签 */}
-            <CollapsibleTab
-              title='分类配置'
-              icon={
-                <FolderOpen
-                  size={20}
-                  className='text-gray-600 dark:text-gray-400'
-                />
-              }
-              isExpanded={expandedTabs.categoryConfig}
-              onToggle={() => toggleTab('categoryConfig')}
-            >
-              <CategoryConfig config={config} refreshConfig={fetchConfig} />
-            </CollapsibleTab>
-
-            {/* 自定义去广告标签 */}
-            <CollapsibleTab
-              title='自定义去广告'
-              icon={
-                <svg
-                  width='20'
-                  height='20'
-                  viewBox='0 0 24 24'
-                  fill='none'
-                  stroke='currentColor'
-                  strokeWidth='2'
-                  strokeLinecap='round'
-                  strokeLinejoin='round'
-                  className='text-gray-600 dark:text-gray-400'
-                >
-                  <path d='M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z' />
-                  <path d='M8 12h8' />
-                </svg>
-              }
-              isExpanded={expandedTabs.customAdFilter}
-              onToggle={() => toggleTab('customAdFilter')}
-            >
-              <CustomAdFilterConfig
-                config={config}
-                refreshConfig={fetchConfig}
-              />
-            </CollapsibleTab>
-
-            {/* 数据迁移标签 - 仅站长可见 */}
-            {role === 'owner' && (
-              <CollapsibleTab
-                title='数据迁移'
-                icon={
-                  <Database
-                    size={20}
-                    className='text-gray-600 dark:text-gray-400'
-                  />
-                }
-                isExpanded={expandedTabs.dataMigration}
-                onToggle={() => toggleTab('dataMigration')}
-              >
-                <DataMigration onRefreshConfig={refreshConfigAndUsers} />
-              </CollapsibleTab>
-            )}
-          </div>
           </div>
         </div>
       </div>
