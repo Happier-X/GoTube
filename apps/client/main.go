@@ -28,6 +28,7 @@ var (
 )
 
 type app struct {
+	featured        homeBanner
 	prepared        *preparedEpisode
 	chats           map[string][]chatLine
 	chatKeys        []string
@@ -294,12 +295,12 @@ func (a *app) signedInRoutes() {
 			a.browsePage(r.Param("kind"))
 		case runtime.GOOS == "android" && r.Match("/tv-access"):
 			a.androidPlaybackWhileVisible(r.Path(), func() { a.subpage("电视访问", a.tvAccess) })
+		case runtime.GOOS == "android" && r.Match("/me"):
+			r.Title("我的")
+			a.phoneTabPage("/me", a.phoneProfile)
 		case runtime.GOOS == "android" && r.Match("/settings"):
-			a.androidPlaybackWhileVisible(r.Path(), func() {
-				a.subpage("本地设置", func() {
-					ui.ScrollView().Style(scrollBodyStyle).Children(func() { ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(10)).Children(a.phoneSettings) })
-				})
-			})
+			r.Title("设置")
+			a.androidPlaybackWhileVisible(r.Path(), func() { a.phoneTabPage("/settings", a.phoneSettings) })
 		case runtime.GOOS == "android" && r.Match("/scan-login"):
 			a.androidPlaybackWhileVisible(r.Path(), func() { a.subpage("扫码授权", a.scanLogin) })
 		case runtime.GOOS == "android" && r.Match("/notifications"):
@@ -334,6 +335,9 @@ func (a *app) signedInRoutes() {
 			} else {
 				a.searchPage()
 			}
+		case r.Match("/featured"):
+			r.Title("详情")
+			a.subpage("详情", func() { a.featuredDetail(a.featured) })
 		case r.Match("/detail/{source}/{id}"):
 			r.Title("详情")
 			a.subpage("详情", func() { a.detailPage(r.Param("id"), r.Param("source")) })
@@ -601,6 +605,14 @@ func (a *app) loadDetail(source, id string, fresh bool, loading string, render f
 }
 
 func (a *app) detailBody(detail *searchResult) {
+	a.renderDetail(detail, nil, ui.NewSignal(false), func() {
+		sourceChoices(detail, a.results.Get(), func(item searchResult) {
+			a.router.Replace(detailPath(item.Source, item.ID))
+		})
+	})
+}
+
+func (a *app) renderDetail(detail *searchResult, info *doubanInfo, expanded *ui.Signal[bool], renderSources func()) {
 	meta := make([]string, 0, 3)
 	if detail.SourceName != "" {
 		meta = append(meta, detail.SourceName)
@@ -630,12 +642,19 @@ func (a *app) detailBody(detail *searchResult) {
 		})
 	})
 
+	padding := 0
+	if info != nil {
+		padding = 16
+	}
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(10)).Children(func() {
-		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		ui.ScrollView().Style(scrollBodyStyle).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(padding), s.Gap(12)).Children(func() {
 				if a.mobileConfig != nil {
-					ui.Text(detail.Title).Role(ui.RoleHeading).Level(1).Style(titleStyle, s.FontSize(26), s.TextAlign(s.Center), s.Width(s.Fill))
-					a.mediaRow(firstNonempty(detail.Remarks, fmt.Sprintf("共 %d 集", len(detail.Episodes))), strings.Join(meta, " · "), detail.Poster, nil)
+					status := detail.Remarks
+					if status == "" && len(detail.Episodes) > 1 {
+						status = fmt.Sprintf("共 %d 集", len(detail.Episodes))
+					}
+					catalogHeader(detail.Title, detail.Poster, detail.Year, detail.TypeName, status, info)
 					ui.Show(func() bool { return resume.Get().Index > 0 }, func() {
 						ui.Text(func() string { return "上次看到  " + resume.Get().watchLabel() }).Style(mutedStyle, s.FontSize(13))
 					})
@@ -657,9 +676,11 @@ func (a *app) detailBody(detail *searchResult) {
 					a.aiButton(detail, 0)
 					a.favoriteButton(detail)
 				})
-				a.sourceChoices(detail, func(item searchResult) {
-					a.router.Replace(detailPath(item.Source, item.ID))
-				})
+				if a.mobileConfig != nil {
+					catalogSynopsis(plainDescription(detail.Desc), expanded)
+					catalogCredits(info)
+				}
+				renderSources()
 				playIndex := func(index int) { a.openPlayback(*detail, index, 0) }
 				if a.mobileConfig != nil && len(detail.Episodes) > 0 {
 					v := a.phoneEpisodes(detail, -1, false)
@@ -682,13 +703,13 @@ func (a *app) detailBody(detail *searchResult) {
 				} else {
 					a.episodeGrid(detail, -1, playIndex)
 				}
-				if desc := plainDescription(detail.Desc); desc != "" {
+				if desc := plainDescription(detail.Desc); desc != "" && a.mobileConfig == nil {
 					ui.Column().Style(sectionStyle).Children(func() {
 						ui.Text("简介").Style(titleStyle)
 						ui.Text(desc)
 					})
 				}
-				a.detailExtras(detail)
+				a.detailExtras(detail, info)
 			})
 		})
 	})

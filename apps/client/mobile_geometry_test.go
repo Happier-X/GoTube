@@ -18,21 +18,21 @@ func TestMobileGeometry(t *testing.T) {
 				t.Errorf("missing %s", label)
 				continue
 			}
-			if w := map[string]float32{"搜索": 40, "首页": 78, "用户菜单": 224, "第 4 集": episodeWidth, "视频画面": 390, "关键词": 270}[label]; w != 0 && (r.W < w-1 || r.W > w+1) {
+			if w := map[string]float32{"搜索": 284, "推荐": 65, "用户菜单": 358, "第 4 集": episodeWidth, "视频画面": 390, "关键词": 270}[label]; w != 0 && (r.W < w-1 || r.W > w+1) {
 				t.Errorf("%s width got %g want %g", label, r.W, w)
 			}
 			t.Logf("%s %.0f,%.0f %.1fx%.1f", label, r.X, r.Y, r.W, r.H)
 		}
 	}
 	tt := ui.NewTester(func() {
-		a.mobileBrowseShell("首页", func() {
+		testPhoneTabs(a, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 8), s.Gap(24)).Children(func() {
 				a.homeHeading("热门电影", "/browse/movie")
 				homeShelf("电影列表", 96, []string{"甲", "乙", "丙"}, func(v string) { homeCard(v, "2025", "", 2.0/3, func() {}) })
 			})
 		})
 	}, 390, 844)
-	bounds(tt, "搜索", "GoTube", "我的", "首页", "综艺", "热门电影", "甲 2025")
+	bounds(tt, "搜索", "GoTube", "我的", "设置", "推荐", "综艺", "热门电影", "甲 2025")
 	if err := tt.Click("我的"); err != nil {
 		t.Fatal(err)
 	}

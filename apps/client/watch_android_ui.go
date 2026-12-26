@@ -74,7 +74,7 @@ func (a *app) androidWatchDetails(detail *searchResult, index int, choice androi
 				ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(16)).Children(func() {
 					ui.Column().Style(sectionStyle).Children(func() {
 						ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
-							ui.Text(strings.Join(compactPlaybackMeta(androidWatchEpisode(detail, index), searchSource(*detail)), " · ")).
+							ui.Text(strings.Join(compactPlaybackMeta(detail.Title, androidWatchEpisode(detail, index), searchSource(*detail)), " · ")).
 								Style(s.Grow(1), s.MinWidth(0), s.FontWeight(s.Bold))
 							if index > 0 {
 								ui.Button("上一集").Style(touchStyle).OnClick(func() { choice.selectEpisode(index - 1) })
@@ -97,24 +97,12 @@ func (a *app) androidWatchDetails(detail *searchResult, index int, choice androi
 						tools()
 					})
 					ui.Column().Style(sectionStyle).Children(func() {
-						ui.Text(detail.Title).Role(ui.RoleHeading).Level(2).Style(titleStyle, s.Width(s.Fill), s.FontSize(26), s.TextAlign(s.Center))
-						if meta := compactPlaybackMeta(detail.Year, detail.TypeName, detail.Remarks); len(meta) > 0 {
-							ui.Text(strings.Join(meta, " · ")).Style(mutedStyle)
-						}
 						ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 							a.aiButton(detail, index+1)
 							a.favoriteButton(detail)
 							ui.Button("详情").Style(touchStyle).OnClick(func() { a.openDetail(detail.Source, detail.ID) })
 						})
-						if desc := plainDescription(detail.Desc); desc != "" {
-							ui.Text("简介").Role(ui.RoleHeading).Level(3).Style(s.FontWeight(s.Bold))
-							ui.Text(desc).Style(mutedStyle)
-						}
-						a.tmdbSheet(detail, choice.selectEpisode)
 						a.watchExtras(detail)
-						if detail.DoubanID > 0 {
-							a.doubanInfo(fmt.Sprint(detail.DoubanID))
-						}
 					})
 				})
 			})

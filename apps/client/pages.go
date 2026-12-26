@@ -81,23 +81,26 @@ func manualSourcePath(item searchResult, index int, position int64) string {
 	return path
 }
 
-func (a *app) sourceChoices(detail *searchResult, choose func(searchResult)) {
+func sourceChoices(detail *searchResult, items []searchResult, choose func(searchResult)) {
 	if detail.Year == "" || detail.Year == "unknown" {
 		return
 	}
 	var matches []searchResult
-	for _, item := range a.results.Get() {
-		if item.Source != detail.Source && item.Year == detail.Year && item.Title == detail.Title {
+	seen := map[string]bool{detail.Source: true, "": true}
+	title := normalizeDoubanTitle(detail.Title)
+	for _, item := range items {
+		if !seen[item.Source] && item.ID != "" && len(item.Episodes) > 0 && item.Year == detail.Year && title != "" && normalizeDoubanTitle(item.Title) == title {
+			seen[item.Source] = true
 			matches = append(matches, item)
 		}
 	}
 	if len(matches) == 0 {
 		return
 	}
-	ui.Text("换源").Style(s.FontWeight(s.Bold))
+	ui.Text("换源 · " + searchSource(*detail)).Style(s.FontWeight(s.Bold))
 	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 		for _, item := range matches {
-			ui.Button(item.SourceName).Style(touchStyle).OnClick(func() {
+			ui.Button(searchSource(item)).Style(touchStyle).OnClick(func() {
 				choose(item)
 			})
 		}
@@ -154,8 +157,7 @@ func (a *app) browseShell(title string, content func(*ui.ScrollState)) {
 	})
 }
 
-func (a *app) browseTabStyled(label, path, shape string, cell s.Attr) {
-	icon := ui.MustParseSVG([]byte(fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="%s" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>`, shape)))
+func (a *app) browseTabStyled(label, path string, cell s.Attr) {
 	color := s.TextColor(func() s.Color {
 		if a.router.Path() == path {
 			return s.Palette.Accent
@@ -163,17 +165,14 @@ func (a *app) browseTabStyled(label, path, shape string, cell s.Attr) {
 		return s.Palette.TextMuted
 	})
 	ui.ButtonBase().Label(label).AccessSelected(func() bool { return a.router.Path() == path }).
-		Style(s.Height(56), cell, s.Hover(s.Background(s.Palette.Border))).
+		Style(s.Height(42), cell, s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.Border))).
 		OnClick(func() {
 			if a.router.Path() == path {
 				return
 			}
 			a.router.Replace(path)
 		}).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(4)).Children(func() {
-			ui.Icon(icon).Style(s.Width(24), s.Height(24), color)
-			ui.Text(label).Style(s.FontSize(12), color)
-		})
+		ui.Text(label).Style(s.FontSize(15), s.FontWeight(s.Bold), s.SingleLine(true), color)
 	})
 }
 
@@ -182,7 +181,7 @@ func (a *app) desktopBrowseShell(content func()) {
 		ui.Column().Style(s.Width(170), s.Shrink(0), s.Padding(14), s.Gap(6), s.Background(s.Palette.Surface)).Children(func() {
 			ui.Text("GoTube").Style(brandStyle, s.FontSize(22))
 			type link struct{ label, path string }
-			links := []link{{"首页", "/"}}
+			links := []link{{"推荐", "/"}}
 			for _, category := range browseCategories {
 				links = append(links, link{category.label, category.path()})
 			}
@@ -224,7 +223,7 @@ func (a *app) homePage() {
 		return
 	}
 	a.browseShell("GoTube", func(_ *ui.ScrollState) {
-		a.homeHotWall()
+		a.homeHotWall(false)
 	})
 }
 func (a *app) browsePage(kind string) {
@@ -342,7 +341,7 @@ func (a *app) homeNav() {
 			ui.Button(link.title).Style(touchStyle).OnClick(func() { a.router.Push(link.path) })
 		}
 		if runtime.GOOS == "android" {
-			a.mobileExtras(nil)
+			a.mobileExtras(false)
 		}
 	})
 }

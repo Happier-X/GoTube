@@ -12,7 +12,7 @@ type phoneTab struct{ label, path, icon string }
 
 func phoneTabs(c androidHomeConfig, custom bool) []phoneTab {
 	_ = custom
-	tabs := []phoneTab{{"首页", "/", "M3 11l9-8 9 8v9h-6v-6H9v6H3z"}}
+	tabs := []phoneTab{{"推荐", "/", "M3 11l9-8 9 8v9h-6v-6H9v6H3z"}}
 	for _, cat := range browseCategories {
 		tabs = append(tabs, phoneTab{cat.label, cat.path(), cat.icon})
 	}
@@ -29,54 +29,56 @@ func phoneTabs(c androidHomeConfig, custom bool) []phoneTab {
 
 func (a *app) mobileBrowseShell(title string, content func()) {
 	cfg := a.mobileConfig
-	menu := ui.NewSignal(false)
 	view := ui.Current()
 	size := view.Size()
 	nav := ui.NewScrollState()
+	tabWidth := func() float32 { return max(64, size.Get().Width/float32(min(8, max(5, int(size.Get().Width/64))))) }
 	tabs := func() []phoneTab { return phoneTabs(cfg.Get(), a.categories != nil && len(a.categories.Get()) > 0) }
 	ui.Effect(func() {
 		path := a.router.Path()
 		for i, tab := range tabs() {
 			if tab.path == path {
-				nav.ScrollTo(float32(max(0, i-4))*size.Get().Width/5, 0)
+				nav.ScrollTo(max(0, (float32(i)+0.5)*tabWidth()-size.Get().Width/2), 0)
 				break
 			}
 		}
 	})
 	bars := func() bool { return a.fullscreen == nil || !a.fullscreen.Get() }
-	cell := s.Of(s.Shrink(0), s.Dynamic(func() s.Attr { return s.Width(size.Get().Width / 5) }))
+	cell := s.Of(s.Shrink(0), s.Dynamic(func() s.Attr { return s.Width(tabWidth()) }))
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Show(bars, func() {
-			ui.Row().Style(rowStyle, s.Gap(4), s.Height(48), s.Padding(0, 8), s.Background(s.Palette.Surface), s.Shrink(0)).Children(func() {
-				if title == "电视直播" || title == "直播" {
+			ui.Row().Style(rowStyle, s.Gap(4), s.Height(52), s.Padding(0, 8), s.Background(s.Palette.Background), s.Shrink(0)).Children(func() {
+				if title == "搜索" || title == "电视直播" || title == "直播" {
 					headerButton("返回上一级", upIcon, s.Palette.Text, a.androidBack)
 				}
-				ui.ButtonBase().Label("返回首页").Style(s.Grow(1), s.MinWidth(0), s.Height(44), s.Justify(s.Start)).OnClick(func() {
+				ui.ButtonBase().Label("返回首页").Style(s.Shrink(0), s.Width(86), s.Height(44), s.Justify(s.Start)).OnClick(func() {
 					if a.router.Path() != "/" {
 						a.router.Replace("/")
 					}
 				}).Children(func() {
-					ui.Text(func() string { return firstNonempty(cfg.Get().SiteName, "GoTube") }).Role(ui.RoleHeading).Level(1).Style(brandStyle, s.FontSize(24), s.SingleLine(true), s.TextAlign(s.Start))
+					ui.Text("GoTube").Role(ui.RoleHeading).Level(1).Style(brandStyle, s.FontSize(21), s.SingleLine(true), s.TextAlign(s.Start))
 				})
-				ui.Row().Style(s.Gap(0), s.Shrink(0)).Children(func() {
-					headerButton("搜索", searchGlyph, s.Palette.Text, func() {
-						if a.router.Path() != "/search" {
-							a.notice.Set("")
-							a.router.Push("/search")
-						}
-					})
-					ui.Box().Style(s.Width(40), s.Height(40)).Children(func() {
-						headerButton("我的", accountGlyph, s.Palette.Text, func() { menu.Set(true) })
-						ui.Dynamic(func() {
-							color := s.Hex("#eab308")
-							if a.unread != nil && cfg.Get().hasInbox() && a.unread.Get() > 0 {
-								color = s.Hex("#ef4444")
-							} else if a.pendingUpdate() == "" {
-								return
-							}
-							ui.Box().Label("新消息提醒").PassThrough(true).Style(s.Position(s.Absolute), s.Top(2), s.Right(2), s.Width(8), s.Height(8), s.Radius(4), s.Background(color))
+				if title != "搜索" && title != "电视直播" && title != "直播" {
+					ui.ButtonBase().Label("搜索").Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.Radius(18), s.Background(s.Palette.Surface), s.Padding(0, 12)).OnClick(func() {
+						a.notice.Set("")
+						a.router.Push("/search")
+					}).Children(func() {
+						ui.Row().Style(rowStyle, s.Gap(6), s.Width(s.Fill)).Children(func() {
+							ui.Icon(searchGlyph).Style(s.Width(17), s.Height(17), s.TextColor(s.Palette.TextMuted))
+							ui.Text("搜索影片").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 						})
 					})
+				} else {
+					ui.Box().Style(s.Grow(1))
+				}
+			})
+		})
+		ui.Show(bars, func() {
+			ui.Row().TrackScroll(nav).Role(ui.RoleScroll).Label(title+"导航").Style(rowStyle, s.Overflow(s.ScrollX), s.Background(s.Palette.Background), s.Height(42), s.Gap(0), s.Shrink(0)).Children(func() {
+				ui.Dynamic(func() {
+					for _, t := range tabs() {
+						a.browseTabStyled(t.label, t.path, cell)
+					}
 				})
 			})
 		})
@@ -89,98 +91,97 @@ func (a *app) mobileBrowseShell(title string, content func()) {
 			}, true)
 			content()
 		})
-		ui.Show(bars, func() {
-			ui.Row().TrackScroll(nav).Role(ui.RoleScroll).Label(title+"导航").Style(rowStyle, s.Overflow(s.ScrollX), s.Background(s.Palette.Surface), s.Gap(0), s.Shrink(0)).Children(func() {
-				ui.Dynamic(func() {
-					for _, t := range tabs() {
-						a.browseTabStyled(t.label, t.path, t.icon, cell)
-					}
+		ui.Show(bars, func() { a.phoneBottomNav("/") })
+	})
+}
+
+func (a *app) phoneTabPage(path string, content func()) {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.ScrollView().Style(scrollBodyStyle).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(12)).Children(content)
+		})
+		a.phoneBottomNav(path)
+	})
+}
+
+func (a *app) phoneProfile() {
+	cfg := a.mobileConfig
+	if a.unread != nil && cfg.Peek().hasInbox() {
+		a.loadUnread()
+	}
+	ui.Text("我的").Role(ui.RoleHeading).Level(1).Style(titleStyle, s.FontSize(24))
+	ui.Column().Label("用户菜单").Style(sectionStyle).Children(func() {
+		ui.ButtonBase().Label("个人中心").Style(s.Width(s.Fill), s.Padding(8, 10, 12), s.Background(s.Palette.Background), s.Radius(12)).OnClick(func() { a.router.Push("/account") }).Children(func() {
+			ui.Row().Style(rowStyle, s.Width(s.Fill)).Children(func() {
+				ui.Box().Style(s.Width(44), s.Height(44), s.Radius(22), s.Background(s.Hex("#be1221")), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+					ui.Text(func() string {
+						name := firstNonempty(strings.TrimSpace(a.username.Get()), "D")
+						return strings.ToUpper(string([]rune(name)[0]))
+					}).Style(s.TextColor(s.Hex("#ffffff")), s.FontSize(18), s.FontWeight(s.Bold))
+					ui.Dynamic(func() {
+						role := map[string]string{"owner": "站长", "admin": "管理员"}[cfg.Get().ManageUsersRole]
+						if role != "" {
+							ui.Text(role).Style(s.Position(s.Absolute), s.Top(36), s.Radius(8), s.Padding(2, 5), s.Background(s.Hex("#98121f")), s.TextColor(s.Hex("#ffffff")), s.FontSize(9))
+						}
+					})
+				})
+				ui.Text(func() string { return firstNonempty(a.username.Get(), "我的") }).Style(equalCellStyle, s.SingleLine(true), s.FontSize(14), s.FontWeight(s.Bold))
+				ui.Column().Style(s.Align(s.End), s.MaxWidth(62)).Children(func() {
+					ui.Text("数据存储").Style(mutedStyle, s.FontSize(10))
+					ui.Text(func() string {
+						v := cfg.Get().StorageType
+						if v == "localstorage" {
+							return "本地"
+						}
+						return v
+					}).Style(mutedStyle, s.FontSize(10), s.SingleLine(true))
 				})
 			})
 		})
-	})
-	safe := ui.Current().SafeArea()
-	ui.DialogBase(menu, func(back, panel ui.Element) {
-		if a.unread != nil && cfg.Peek().hasInbox() {
-			a.loadUnread()
-		}
-		back.OnClick(func() { menu.Set(false) }).Style(s.Align(s.End), s.Justify(s.Start), s.Dynamic(func() s.Attr { in := safe.Get(); return s.Padding(64+in.Top, 24+in.Right, 16+in.Bottom, 16+in.Left) }))
-		panel.OnClick(func() {}).Label("用户菜单").Style(s.Width(224), s.Shadow(s.BoxShadow{Y: 10, Blur: 24, Color: s.RGBA(0, 0, 0, .2)}), s.MaxWidth(s.Fill), s.MaxHeight(s.Fill), s.Radius(16), s.Overflow(s.Clip), s.Background(s.Palette.Surface)).Children(func() {
-			ui.ScrollView().Style(s.Width(s.Fill), s.Shrink(1), s.MinHeight(0)).Children(func() {
-				ui.Column().Style(s.Width(s.Fill), s.Padding(4)).Children(func() {
-					ui.ButtonBase().Label("个人中心").Style(s.Width(s.Fill), s.Padding(8, 10, 12), s.Background(s.Palette.Background), s.Radius(12)).OnClick(func() { menu.Set(false); a.router.Push("/account") }).Children(func() {
-						ui.Row().Style(rowStyle, s.Width(s.Fill)).Children(func() {
-							ui.Box().Style(s.Width(44), s.Height(44), s.Radius(22), s.Background(s.Hex("#3b82f6")), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-								ui.Text(func() string {
-									name := firstNonempty(strings.TrimSpace(a.username.Get()), "D")
-									return strings.ToUpper(string([]rune(name)[0]))
-								}).Style(s.TextColor(s.Hex("#ffffff")), s.FontSize(18), s.FontWeight(s.Bold))
-								ui.Dynamic(func() {
-									role := map[string]string{"owner": "站长", "admin": "管理员"}[cfg.Get().ManageUsersRole]
-									if role != "" {
-										ui.Text(role).Style(s.Position(s.Absolute), s.Top(36), s.Radius(8), s.Padding(2, 5), s.Background(s.Hex("#1d4ed8")), s.TextColor(s.Hex("#ffffff")), s.FontSize(9))
-									}
-								})
-							})
-							ui.Text(func() string { return firstNonempty(a.username.Get(), "我的") }).Style(equalCellStyle, s.SingleLine(true), s.FontSize(14), s.FontWeight(s.Bold))
-							ui.Column().Style(s.Align(s.End), s.MaxWidth(62)).Children(func() {
-								ui.Text("数据存储").Style(mutedStyle, s.FontSize(10))
-								ui.Text(func() string {
-									v := cfg.Get().StorageType
-									if v == "localstorage" {
-										return "本地"
-									}
-									return v
-								}).Style(mutedStyle, s.FontSize(10), s.SingleLine(true))
-							})
-						})
-					})
-					link := func(name, path string) { menuAction(name, func() { menu.Set(false); a.router.Push(path) }) }
-					ui.Show(func() bool { return cfg.Get().hasInbox() }, func() {
-						menuBadge("通知中心", func() { menu.Set(false); a.router.Push("/notifications") }, func() string {
-							if a.unread == nil || a.unread.Get() < 1 {
-								return ""
-							}
-							if a.unread.Get() > 99 {
-								return "99+"
-							}
-							return fmt.Sprint(a.unread.Get())
-						})
-					})
-					link("我的收藏", "/favorites")
-					link("观看历史", "/history")
-					menuBadge("设置", func() { menu.Set(false); a.router.Push("/settings") }, a.pendingUpdate)
-					ui.Show(func() bool { c := cfg.Get(); return c.canAdmin() && c.StorageType != "localstorage" }, func() { link("管理面板", "/admin/users") })
-					ui.Show(func() bool { return cfg.Get().downloads() }, func() { link("离线下载", "/downloads") })
-					link("电视访问", "/tv-access")
-					a.ecoApps()
-					more := ui.NewSignal(false)
-					ui.Dynamic(func() {
-						label := "更多"
-						if more.Get() {
-							label = "收起更多"
-						}
-						menuAction(label, func() { more.Set(!more.Peek()) })
-					})
-					ui.Show(more, func() {
-						link("账号与设置", "/account")
-						link("本机下载", "/phone-downloads")
-						link("直链播放", "/direct")
-						a.mobileExtras(menu)
-						ui.Show(func() bool { return cfg.Get().Announcement != "" }, func() {
-							ui.Text(func() string { return plainDescription(cfg.Get().Announcement) }).Style(mutedStyle, s.Padding(10), s.FontSize(12))
-						})
-					})
-					menuAction("登出", func() { menu.Set(false); a.signOut() })
-					ui.Show(func() bool { return cfg.Get().Version != "" }, func() {
-						ui.Text(func() string { return "站点 v" + cfg.Get().Version }).Style(mutedStyle, s.Padding(8), s.FontSize(11))
-					})
-				})
+		link := func(name, path string) { menuAction(name, func() { a.router.Push(path) }) }
+		ui.Show(func() bool { return cfg.Get().hasInbox() }, func() {
+			menuBadge("通知中心", func() { a.router.Push("/notifications") }, func() string {
+				if a.unread == nil || a.unread.Get() < 1 {
+					return ""
+				}
+				if a.unread.Get() > 99 {
+					return "99+"
+				}
+				return fmt.Sprint(a.unread.Get())
 			})
+		})
+		link("我的收藏", "/favorites")
+		link("观看历史", "/history")
+
+		ui.Show(func() bool { c := cfg.Get(); return c.canAdmin() && c.StorageType != "localstorage" }, func() { link("管理面板", "/admin/users") })
+		ui.Show(func() bool { return cfg.Get().downloads() }, func() { link("离线下载", "/downloads") })
+		link("电视访问", "/tv-access")
+		a.ecoApps()
+		more := ui.NewSignal(false)
+		ui.Dynamic(func() {
+			label := "更多"
+			if more.Get() {
+				label = "收起更多"
+			}
+			menuAction(label, func() { more.Set(!more.Peek()) })
+		})
+		ui.Show(more, func() {
+			link("账号与设置", "/account")
+			link("本机下载", "/phone-downloads")
+			link("直链播放", "/direct")
+			a.mobileExtras(true)
+			ui.Show(func() bool { return cfg.Get().Announcement != "" }, func() {
+				ui.Text(func() string { return plainDescription(cfg.Get().Announcement) }).Style(mutedStyle, s.Padding(10), s.FontSize(12))
+			})
+		})
+		menuAction("登出", func() { a.signOut() })
+		ui.Show(func() bool { return cfg.Get().Version != "" }, func() {
+			ui.Text(func() string { return "站点 v" + cfg.Get().Version }).Style(mutedStyle, s.Padding(8), s.FontSize(11))
 		})
 	})
 }
 
+var settingsGlyph = playbackIcon("M12 2l2 3 4-1 2 3-1 3 3 2-3 2 1 3-2 3-4-1-2 3-2-3-4 1-2-3 1-3-3-2 3-2-1-3 2-3 4 1z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0")
 var accountGlyph = playbackIcon("M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21v-2a6 5 0 0 1 6-5h4a6 5 0 0 1 6 5v2")
 var searchGlyph = playbackIcon("M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6")
 
@@ -233,17 +234,17 @@ func menuBadge(name string, click func(), badge func() string) {
 	})
 }
 
-func (a *app) mobileExtras(menu *ui.Signal[bool]) {
+func (a *app) mobileExtras(profile bool) {
 	ui.Dynamic(func() {
 		c := a.mobileConfig.Get()
 		link := func(name, path string) {
-			if menu != nil {
-				menuAction(name, func() { menu.Set(false); a.router.Push(path) })
+			if profile {
+				menuAction(name, func() { a.router.Push(path) })
 				return
 			}
 			ui.Button(name).Style(touchStyle).OnClick(func() { a.router.Push(path) })
 		}
-		if menu == nil {
+		if !profile {
 			if c.canAdmin() && c.StorageType != "localstorage" {
 				link("管理面板", "/admin/users")
 			}

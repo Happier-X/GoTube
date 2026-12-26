@@ -188,9 +188,6 @@ func (a *app) syncPreferences() {
 			status.Set("")
 		})
 	}
-	if runtime.GOOS == "android" {
-		a.androidHomePreferences(status)
-	}
 	ui.Show(canRead, func() {
 		if runtime.GOOS == "android" {
 			a.uploadPhoneSettings(page, busy, status)

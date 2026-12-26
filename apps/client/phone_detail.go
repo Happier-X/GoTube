@@ -180,9 +180,12 @@ func (a *app) doubanComments(id string) {
 	more()
 }
 
-func (a *app) doubanInfo(id string) {
+func (a *app) doubanInfo(id string, info *doubanInfo) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 		a.optionalDetail("豆瓣资料", func(ctx context.Context, c *apiClient) ([]string, error) {
+			if info != nil {
+				return info.lines(), nil
+			}
 			v, err := requestJSON[doubanInfo](ctx, c, "/api/douban/detail?id="+url.QueryEscape(id))
 			return v.lines(), err
 		}, nil)

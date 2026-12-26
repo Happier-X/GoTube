@@ -51,7 +51,7 @@ func TestPhoneRaster(t *testing.T) {
 		theme.Text = s.Hex("#111827")
 		theme.Surface = s.Hex("#ffffff")
 		ui.Current().SetTheme(theme)
-		a.mobileBrowseShell("首页", func() {
+		testPhoneTabs(a, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 8), s.Gap(12)).Children(func() {
 				ui.Row().Style(rowStyle, s.Gap(8), s.Justify(s.End)).Children(func() {
 					homeAction("直链播放", menuIconPaths["直链播放"], func() {})

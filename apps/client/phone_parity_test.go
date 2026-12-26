@@ -255,7 +255,7 @@ func TestPhoneDisplayAndMenu(t *testing.T) {
 	a := &app{store: &deviceStore{dir: t.TempDir()}, router: ui.NewRouter("/"), api: newAPIClient("https://site.example", ""), username: ui.NewSignal("用户"), mobileConfig: ui.NewSignal(androidHomeConfig{StorageType: "redis", ManageUsersRole: "admin", EnableOfflineDownload: true, CanManageOfflineDownload: true}), update: newReleaseUpdateUI(), unread: ui.NewSignal(120)}
 	a.update.release.Set(releaseManifest{Version: "1.2.3"})
 	tt := ui.NewTester(func() {
-		a.mobileBrowseShell("首页", func() { ui.Column().Style(pageStyle).Children(a.phoneDisplaySettings) })
+		testPhoneTabs(a, func() { ui.Column().Style(pageStyle).Children(a.phoneDisplaySettings) })
 	}, 320, 700)
 	defer tt.Close()
 	for _, label := range []string{"禁用背景图渲染 · 关", "禁用分集名获取 · 关", "我的"} {
@@ -267,11 +267,11 @@ func TestPhoneDisplayAndMenu(t *testing.T) {
 	if p := a.store.loadSettings(); !p.DisableBackdrop || !p.DisableEpisodeTitles {
 		t.Fatal(p)
 	}
-	if !tt.HasText("99+") || !tt.HasText("1.2.3") || !tt.HasText("离线下载") {
+	if !tt.HasText("99+") || !tt.HasText("设置提醒") || !tt.HasText("离线下载") {
 		t.Fatal(tt.Texts())
 	}
 	menu, ok := tt.Find("用户菜单")
-	if !ok || menu.W != 224 || menu.Y+menu.H > 700 || tt.HasText("账号与设置") || !tt.HasText("登出") {
+	if !ok || menu.W != 288 || menu.Y+menu.H > 700 || tt.HasText("账号与设置") || !tt.HasText("登出") {
 		t.Fatal(menu)
 	}
 	t.Log("menu", menu)

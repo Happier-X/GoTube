@@ -10,11 +10,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *app) detailExtras(detail *searchResult) {
+func (a *app) detailExtras(detail *searchResult, info *doubanInfo) {
 	if detail.DoubanID > 0 {
 		id := strconv.FormatInt(detail.DoubanID, 10)
 		if a.mobileConfig != nil {
-			a.doubanInfo(id)
+			a.doubanInfo(id, info)
 		} else {
 			a.optionalDetail("豆瓣短评", func(ctx context.Context, client *apiClient) ([]string, error) {
 				config, err := requestJSON[struct{ EnableComments bool }](ctx, client, "/api/server-config")

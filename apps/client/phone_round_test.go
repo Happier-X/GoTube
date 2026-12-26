@@ -199,10 +199,10 @@ func TestPhoneCatalogNarrow(t *testing.T) {
 			})
 		}, float32(w), float32(h))
 		tt.Advance(time.Second)
-		for label, expect := range map[string]float32{"搜索": 40, "首页": float32(w) / 5} {
+		for label, expect := range map[string]float32{"搜索": float32(w - 106), "推荐": float32(w) / float32(w/64)} {
 			r, ok := tt.Find(label)
 			t.Logf("%d %s %.1f %.1f %.1f %.1f", w, label, r.X, r.Y, r.W, r.H)
-			if !ok || r.W < expect-1 || r.W > expect+1 || label == "搜索" && r.X != float32(w-88) {
+			if !ok || r.W < expect-1 || r.W > expect+1 || label == "搜索" && r.X != 98 || label == "推荐" && r.Y != 52 {
 				t.Errorf("bounds %s %+v", label, r)
 			}
 		}

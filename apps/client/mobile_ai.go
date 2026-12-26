@@ -284,7 +284,10 @@ func (a *app) aiButton(detail *searchResult, episode int) {
 			scroll := ui.NewScrollState()
 			ui.Effect(func() { history.Get(); answer.Get(); steps.Get(); scroll.ScrollTo(0, math.MaxFloat32) })
 			link := ui.NewSignal("")
-			options := &markdown.Options{OnLink: func(dest string) { link.Set(dest) }}
+			options := &markdown.Options{OnLink: func(dest string) bool {
+				link.Set(dest)
+				return true
+			}}
 			ui.Dynamic(func() {
 				dest := link.Get()
 				if dest == "" {

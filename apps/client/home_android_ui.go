@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -81,50 +81,6 @@ func visibleHomeSections(modules []homeModule) []homeSection {
 	return sections
 }
 
-func (a *app) androidHomePreferences(status *ui.Signal[string]) {
-	save := func(modules []homeModule) {
-		saved := a.store.loadSettings()
-		saved.HomeModules = modules
-		if err := a.store.saveSettings(saved); err != nil {
-			status.Set(humanError(err))
-			return
-		}
-		a.homeModules.Set(modules)
-		status.Set("已保存本机首页布局")
-	}
-	ui.Text("首页模块 · 本机布局").Role(ui.RoleHeading).Level(3)
-	ui.Dynamic(func() {
-		modules := a.homeModules.Get()
-		for index, module := range modules {
-			ui.Row().Style(rowStyle, s.Wrap(true), s.Gap(4)).Children(func() {
-				state := "隐藏"
-				if module.Enabled {
-					state = "显示"
-				}
-				ui.Button(module.Name + " · " + state).Style(touchStyle).OnClick(func() {
-					next := slices.Clone(modules)
-					next[index].Enabled = !module.Enabled
-					save(next)
-				})
-				for _, move := range []struct {
-					label string
-					step  int
-				}{{"上移", -1}, {"下移", 1}} {
-					target := index + move.step
-					ui.Button(move.label).Label(move.label + module.Name).Style(touchStyle).
-						Disabled(target < 0 || target >= len(modules)).OnClick(func() {
-						next := slices.Clone(modules)
-						next[index], next[target] = next[target], next[index]
-						next[index].Order, next[target].Order = index, target
-						save(next)
-					})
-				}
-			})
-		}
-	})
-	ui.Button("恢复首页默认布局").Style(touchStyle).OnClick(func() { save(normalizeHomeModules(nil)) })
-}
-
 type androidHomeConfig struct {
 	TVModeEnabled                                                                                    bool
 	Version, HomeBackgroundImage, RateBadgeStyle, LoadingStyle                                       string
@@ -147,6 +103,11 @@ type androidHomeConfig struct {
 	}
 }
 
+type homeFeedCache struct {
+	entries []homeHotEntry
+	saved   time.Time
+}
+
 type homeHotEntry struct {
 	kind  string
 	rec   recommendation
@@ -161,17 +122,7 @@ func (a *app) homeHotCard(entry homeHotEntry) {
 	a.recommendationCard(entry.rec)
 }
 
-func (a *app) homeHotSections(ctx context.Context, client *apiClient, sections []homeSection) ([]homeHotEntry, map[string]error) {
-	buckets := make([][]homeHotEntry, len(sections))
-	problems := make([]error, len(sections))
-	var wg sync.WaitGroup
-	for index, section := range sections {
-		index, section := index, section
-		wg.Go(func() {
-			buckets[index], problems[index] = a.homeHotSectionFetch(ctx, client, section)
-		})
-	}
-	wg.Wait()
+func mergeHomeBuckets(buckets [][]homeHotEntry) []homeHotEntry {
 	seen := map[string]bool{}
 	var merged []homeHotEntry
 	maxLen := 0
@@ -194,13 +145,7 @@ func (a *app) homeHotSections(ctx context.Context, client *apiClient, sections [
 			merged = append(merged, entry)
 		}
 	}
-	errorsByCategory := map[string]error{}
-	for index, err := range problems {
-		if err != nil {
-			errorsByCategory[sections[index].id] = err
-		}
-	}
-	return merged, errorsByCategory
+	return merged
 }
 
 func (a *app) homeHotSectionFetch(ctx context.Context, client *apiClient, section homeSection) ([]homeHotEntry, error) {
@@ -223,9 +168,9 @@ func (a *app) homeHotSectionFetch(ctx context.Context, client *apiClient, sectio
 	case "hotVarietyShows":
 		category, region = "show", "show"
 	case "hotAnime":
-		category = "tv_animation"
+		region = "tv_animation"
 	case "hotDocumentary":
-		category = "tv_documentary"
+		region = "tv_documentary"
 	}
 	items, err := client.doubanRecommendations(ctx, kind, category, region, 0)
 	if err != nil {
@@ -239,8 +184,14 @@ func (a *app) homeHotSectionFetch(ctx context.Context, client *apiClient, sectio
 	return out, nil
 }
 
-func (a *app) homeHotWall() {
-	sections := visibleHomeSections(a.homeModules.Peek())
+func (a *app) homeHotWall(mobile bool) {
+	sections := androidHomeSections
+	if !mobile && a.homeModules != nil {
+		sections = visibleHomeSections(a.homeModules.Peek())
+	}
+	buckets := make([][]homeHotEntry, len(sections))
+	pending := len(sections)
+	var problem error
 	hot := ui.NewSignalFunc([]homeHotEntry(nil), nil)
 	status := ui.NewSignal("正在加载热播内容…")
 	ui.Column().Style(s.Width(s.Fill), s.Padding(12, 8), s.Gap(16)).Children(func() {
@@ -253,31 +204,59 @@ func (a *app) homeHotWall() {
 				})
 				return
 			}
-			mediaGrid(list, func(entry homeHotEntry) { a.homeHotCard(entry) })
+			if mobile {
+				mobileGrid(list, 8, a.homeHotCard)
+			} else {
+				mediaGrid(list, a.homeHotCard)
+			}
 		})
 	})
-	a.load(func(ctx context.Context, client *apiClient) func() {
-		entries, problems := a.homeHotSections(ctx, client, sections)
-		return func() {
-			if len(entries) > 0 {
-				hot.Set(entries)
-				status.Set("")
-				return
+	for i, section := range sections {
+		cached := a.api.homeFeeds[section.id]
+		if len(cached.entries) > 0 {
+			buckets[i] = cached.entries
+			if time.Since(cached.saved) < 10*time.Minute {
+				pending--
+				continue
 			}
-			for _, err := range problems {
-				status.Set("热播内容加载失败 · " + humanError(err))
-				return
-			}
-			status.Set("暂无热播内容，请稍后再试")
 		}
-	})
+		a.load(func(ctx context.Context, client *apiClient) func() {
+			entries, err := a.homeHotSectionFetch(ctx, client, section)
+			return func() {
+				pending--
+				if err != nil {
+					problem = err
+				}
+				if len(entries) > 0 {
+					if client.homeFeeds == nil {
+						client.homeFeeds = make(map[string]homeFeedCache)
+					}
+					client.homeFeeds[section.id] = homeFeedCache{entries, time.Now()}
+					buckets[i] = entries
+					hot.Set(mergeHomeBuckets(buckets))
+				}
+				if pending == 0 && len(hot.Peek()) == 0 {
+					if problem != nil {
+						status.Set("热播内容加载失败 · " + humanError(problem))
+					} else {
+						status.Set("暂无热播内容，请稍后再试")
+					}
+				}
+			}
+		})
+	}
+	if list := mergeHomeBuckets(buckets); len(list) > 0 {
+		hot.Set(list)
+	} else if pending == 0 {
+		status.Set("暂无热播内容，请稍后再试")
+	}
 }
 
 func (a *app) androidHomePage() {
 	a.mobileBrowseShell("首页", func() {
-		scroll := ui.NewScrollState()
-		ui.ScrollView().TrackScroll(scroll).Style(scrollBodyStyle).Children(func() {
-			a.homeHotWall()
+		ui.ScrollView().Style(scrollBodyStyle).Children(func() {
+			a.mobileHero()
+			a.homeHotWall(true)
 		})
 	})
 }

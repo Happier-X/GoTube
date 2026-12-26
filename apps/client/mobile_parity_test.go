@@ -15,7 +15,7 @@ import (
 func TestMobileMenuAccessAndBack(t *testing.T) {
 	cfg := ui.NewSignal(androidHomeConfig{SiteName: "站点", StorageType: "redis"})
 	a := &app{router: ui.NewRouter("/"), api: newAPIClient("https://site.example", ""), username: ui.NewSignal("用户"), notice: ui.NewSignal(""), mobileConfig: cfg}
-	tt := ui.NewTester(func() { a.mobileBrowseShell("首页", func() { ui.Text("首页内容") }) }, 390, 844)
+	tt := ui.NewTester(func() { testPhoneTabs(a, func() { ui.Text("首页内容") }) }, 390, 844)
 	defer tt.Close()
 	if err := tt.Click("我的"); err != nil {
 		t.Fatal(err)
@@ -38,7 +38,9 @@ func TestMobileMenuAccessAndBack(t *testing.T) {
 	if !tt.HasText("管理面板") || !tt.HasText("网络直播") || !tt.HasText("观影室") || tt.HasText("离线下载") {
 		t.Fatal(tt.Texts())
 	}
-	tt.Key(0, ui.KeyEscape)
+	if err := tt.Click("首页"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Advance(time.Second)
 	if tt.HasText("我的收藏") || a.router.Path() != "/" {
 		t.Fatal("返回未关闭菜单")
@@ -265,5 +267,52 @@ data: [DONE]
 	data, _ := json.Marshal(line)
 	if err != nil || line.Content != "推荐" || len(line.Tools) != 1 || line.Tools[0].OK == nil || !*line.Tools[0].OK || line.Tools[0].Result != "完成" || !strings.Contains(string(data), `"toolCalls"`) || !strings.Contains(string(data), `"compressedSummaries":["摘要"]`) {
 		t.Fatal(string(data), err)
+	}
+}
+
+func testPhoneTabs(a *app, home func()) {
+	ui.Dynamic(func() {
+		switch a.router.Path() {
+		case "/me":
+			a.phoneTabPage("/me", a.phoneProfile)
+		case "/settings":
+			a.phoneTabPage("/settings", func() { ui.Text("设置内容") })
+		default:
+			a.mobileBrowseShell("首页", home)
+		}
+	})
+}
+
+func TestBottomTabsAndFullscreen(t *testing.T) {
+	a := &app{router: ui.NewRouter("/"), mobileConfig: ui.NewSignal(androidHomeConfig{}), fullscreen: ui.NewSignal(false), username: ui.NewSignal("用户"), api: newAPIClient("https://site.example", "")}
+	tt := ui.NewTester(func() {
+		ui.Current().SetTheme(ui.DarkTheme())
+		a.androidBackShortcut()
+		testPhoneTabs(a, func() { ui.Text("首页内容") })
+	}, 390, 844)
+	defer tt.Close()
+	a.fullscreen.Set(true)
+	tt.Advance(time.Second)
+	if _, ok := tt.Find("底部导航"); ok {
+		t.Fatal("全屏没有隐藏底栏")
+	}
+	a.fullscreen.Set(false)
+	tt.Advance(time.Second)
+	for _, step := range []struct{ label, path string }{{"我的", "/me"}, {"设置", "/settings"}, {"首页", "/"}, {"我的", "/me"}} {
+		if err := tt.Click(step.label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
+		if a.router.Path() != step.path || a.router.CanGoBack() {
+			t.Fatal(step.label, a.router.Path())
+		}
+		if step.path == "/me" {
+			capturePhone(t, tt, "profile-dark-390")
+		}
+	}
+	tt.Key(0, ui.KeyBack)
+	tt.Advance(time.Second)
+	if a.router.Path() != "/" {
+		t.Fatal(a.router.Path())
 	}
 }

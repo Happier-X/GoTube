@@ -53,7 +53,7 @@ class MoonInboxJob : JobService() {
         }
 
         private fun token(c: Context, target: String, signature: String): String? {
-            val secret = Secrets.get(c, SecretGetCall(c.packageName, "moontv-session-token"))
+            val secret = Secrets.get(c, activity = null, call = SecretGetCall(c.packageName, "moontv-session-token"))
             if (!secret.found || secret.error.isNotEmpty()) return null
             val value = secret.value.toString(Charsets.UTF_8).trim()
             if (value.isEmpty() || value.any { it == '\r' || it == '\n' }) return null

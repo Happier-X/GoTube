@@ -131,9 +131,9 @@ func channelFilterRow(label string, options []string, selected *ui.Signal[string
 	})
 }
 
-func channelSortTabs(sort *ui.Signal[string]) {
+func channelHeader(title string, sort *ui.Signal[string]) {
 	ui.Row().Style(rowStyle, s.Justify(s.SpaceBetween)).Children(func() {
-		ui.Text("排序").Style(mutedStyle, s.FontSize(12))
+		ui.Text(title).Role(ui.RoleHeading).Level(1).Style(titleStyle, s.FontSize(24), s.SingleLine(true))
 		ui.Row().Style(s.Gap(6)).Children(func() {
 			for _, item := range []struct{ label, value string }{{"最热", "U"}, {"最新", "R"}, {"高分", "S"}} {
 				active := func() bool { return sort.Get() == item.value }
@@ -271,13 +271,11 @@ func (a *app) channelFeed(scroll *ui.ScrollState, mode, genre, region, year, sor
 
 func (a *app) phoneCatalog(category browseCategory, scroll *ui.ScrollState) {
 	mode := category.kind
-	ui.Text(category.label).Role(ui.RoleHeading).Level(1).Style(titleStyle, s.FontSize(24))
-	ui.Text("来自豆瓣的精选内容").Style(mutedStyle, s.FontSize(14))
 	sort := ui.NewSignal("U")
 	genre := ui.NewSignal("全部")
 	region := ui.NewSignal("全部")
 	year := ui.NewSignal("全部")
-	channelSortTabs(sort)
+	channelHeader(category.label, sort)
 	channelFilterRow("类型", channelGenres(mode), genre)
 	channelFilterRow("地区", channelRegions(mode), region)
 	channelFilterRow("年代", channelYears(), year)

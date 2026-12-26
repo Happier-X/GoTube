@@ -6,7 +6,9 @@
 
 `release/android-client-*` 分支上的 GitHub Actions 使用正式密钥构建，核验包名、版本、ABI 和证书并上传构建产物。以下预览构建使用独立包名和调试签名。
 
-Android 播放入口使用 MyGo v1.0.0-beta.8 官方 `github.com/egoist/mygo/plugins/videoplayer`。官方插件用 Android MediaPlayer 解码，并通过 `ui.WebView(player)` 挂载原生 TextureView。
+当前使用 MyGo v1.0.0-beta.15。`go tool mygo` 使用 `go.mod` 固定的同一版本。[上游发布说明](https://github.com/egoist/mygo/releases/tag/v1.0.0-beta.15)
+
+Android 播放入口使用 MyGo 官方 `github.com/egoist/mygo/plugins/videoplayer`。官方插件用 Android MediaPlayer 解码，并通过 `ui.WebView(player)` 挂载原生 TextureView。
 
 ## 预览功能
 
@@ -140,7 +142,7 @@ apps/client/
 ├── ACCEPTANCE.md     首轮验收说明：HTTPS-only、android/amd64、HLS/MP4 分开记录
 ├── DEPENDENCIES.md   依赖可复现方案：Go 版本、`go.sum` 生成命令、资源估算、当前阻塞
 ├── mygo.json         MyGo 应用配置（name/slug/identifier/version/android.minSdk）
-├── go.mod            Go module（`go 1.27.3`、依赖 mygo v1.0.0-beta.8、`tool` 方式锁 CLI）
+├── go.mod            Go module（`go 1.27.3`、依赖 MyGo、`tool` 方式锁 CLI）
 ├── .gitignore        构建产物与本地产物
 ├── main.go           应用状态、窗口、Router、四个页面、错误文案
 ├── urlcheck.go       HTTPS-only 校验（`normalizeSiteURL` / `playbackURLProblem`，纯函数）
@@ -228,7 +230,7 @@ apps/client/
 
 ---
 
-## 8. 工具链要求与 QA 构建步骤（本轮未执行）
+## 8. 初始预览版的工具链与 QA 构建记录
 
 本机现状（如实注明）：**Go 未安装、mygo CLI 未安装、本轮未安装任何工具、未编译、未出包**。已确认本机有 Android SDK（NDK `28.2.13676358` / `29.0.13846066`）与 JDK 17（`C:/Program Files/Eclipse Adoptium/jdk-17.0.19.10-hotspot`）。
 

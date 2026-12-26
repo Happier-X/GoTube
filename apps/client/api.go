@@ -123,6 +123,9 @@ func isSessionFailure(err error) bool {
 }
 
 type apiClient struct {
+	homeFeeds        map[string]homeFeedCache
+	homeBanners      []homeBanner
+	bannerTime       time.Time
 	scope            *sourceScope
 	base             string
 	http             *http.Client
