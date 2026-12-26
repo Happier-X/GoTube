@@ -9,8 +9,8 @@ import './cinema.css';
 
 import { parseAuthInfo } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
+import { activeLiveSources } from '@/lib/tvbox-policy';
 import { getUserFeatureAccess } from '@/lib/permissions';
-import { listEnabledSourceScripts } from '@/lib/source-script';
 
 import { StartupCacheCleanup } from '../components/DanmakuCacheCleanup';
 import { DownloadBubble } from '../components/DownloadBubble';
@@ -120,7 +120,6 @@ export default async function RootLayout({
   let aiDefaultMessageNoVideo = '';
   let aiDefaultMessageWithVideo = '';
   let liveEnabled = true;
-  let webLiveEnabled = false;
   let customAdFilterVersion = 0;
   let analyticsEnabled = false;
   let analyticsProvider: 'umami' | 'google' | 'clarity' | 'custom' = 'umami';
@@ -137,11 +136,8 @@ export default async function RootLayout({
   const username = local
     ? process.env.USERNAME || 'localstorage-owner'
     : parseAuthInfo((await cookies()).get('auth')?.value)?.username;
-  const [userFeatureAccess, enabledScripts] = await Promise.all([
-    getUserFeatureAccess(username),
-    local ? [] : listEnabledSourceScripts(),
-  ]);
-  const advancedRecommendationEnabled = enabledScripts.length > 0;
+  const userFeatureAccess = await getUserFeatureAccess(username);
+  const advancedRecommendationEnabled = false;
   let customCategories = [] as {
     name: string;
     type: 'movie' | 'tv';
@@ -221,9 +217,7 @@ export default async function RootLayout({
     aiEnableComments = config.AIConfig?.EnableAIComments || false;
     aiDefaultMessageNoVideo = config.AIConfig?.DefaultMessageNoVideo || '';
     aiDefaultMessageWithVideo = config.AIConfig?.DefaultMessageWithVideo || '';
-    // 网络直播功能配置
-    liveEnabled = (config.LiveConfig || []).some((source) => !source.disabled);
-    webLiveEnabled = config.WebLiveEnabled ?? false;
+    liveEnabled = activeLiveSources(config).length > 0;
     // 自定义去广告代码版本号
     customAdFilterVersion = config.SiteConfig?.CustomAdFilterVersion || 0;
     // 流量统计配置
@@ -298,7 +292,7 @@ export default async function RootLayout({
     AI_DEFAULT_MESSAGE_NO_VIDEO: aiDefaultMessageNoVideo,
     AI_DEFAULT_MESSAGE_WITH_VIDEO: aiDefaultMessageWithVideo,
     LIVE_ENABLED: liveEnabled && userFeatureAccess.live,
-    WEB_LIVE_ENABLED: webLiveEnabled && userFeatureAccess.web_live,
+    WEB_LIVE_ENABLED: false,
     ADVANCED_RECOMMENDATION_ENABLED: advancedRecommendationEnabled,
     CUSTOM_AD_FILTER_VERSION: customAdFilterVersion,
     FESTIVE_EFFECT_ENABLED: process.env.FESTIVE_EFFECT_ENABLED === 'true',

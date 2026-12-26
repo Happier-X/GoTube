@@ -34,7 +34,6 @@ import {
   ExternalLink,
   FileText,
   FolderOpen,
-  Globe,
   Mail,
   Monitor,
   Palette,
@@ -45,7 +44,6 @@ import {
   Settings,
   Smartphone,
   Tablet,
-  Tv,
   UserPlus,
   Users,
   Video,
@@ -66,6 +64,7 @@ import { createPortal } from 'react-dom';
 
 import { AdminConfig, AdminConfigResult } from '@/lib/admin.types';
 import { getAuthInfoFromBrowserCookie } from '@/lib/auth';
+import { subscriptionKeys } from '@/lib/tvbox-policy';
 import {
   ALL_FEATURE_PERMISSION_KEYS,
   FEATURE_PERMISSION_OPTIONS,
@@ -75,7 +74,7 @@ import DataMigration from '@/components/DataMigration';
 import PageLayout from '@/components/PageLayout';
 
 import { AdminItem, AdminSections, availableSections } from './AdminSections';
-import TVBoxPanel from './TVBoxPanel';
+import TVBoxManager, { sourceSection } from './TVBoxManager';
 
 // 统一按钮样式系统
 const buttonStyles = {
@@ -342,18 +341,6 @@ const useLoadingState = () => {
 
   return { loadingStates, setLoading, isLoading, withLoading };
 };
-
-interface StandaloneSourceScript {
-  id: string;
-  key: string;
-  name: string;
-  description?: string;
-  enabled: boolean;
-  version: string;
-  code: string;
-  createdAt: number;
-  updatedAt: number;
-}
 
 // 新增站点配置类型
 interface SiteConfig {
@@ -1634,7 +1621,7 @@ const UserConfig = ({
                     scope='col'
                     className='px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider'
                   >
-                    采集源权限
+                    TVBox 片源权限
                   </th>
                   <th
                     scope='col'
@@ -1810,7 +1797,7 @@ const UserConfig = ({
                                   ? `${user.enabledApis.length} 个源`
                                   : '无限制'}
                               </span>
-                              {/* 配置采集源权限按钮 */}
+                              {/* 配置 TVBox 片源权限按钮 */}
                               {(role === 'owner' ||
                                 (role === 'admin' &&
                                   (user.role === 'user' ||
@@ -2160,7 +2147,7 @@ const UserConfig = ({
           document.body
         )}
 
-      {/* 配置用户采集源权限弹窗 */}
+      {/* 配置用户 TVBox 片源权限弹窗 */}
       {showConfigureApisModal &&
         selectedUser &&
         createPortal(
@@ -2179,7 +2166,7 @@ const UserConfig = ({
               <div className='p-6'>
                 <div className='flex items-center justify-between mb-6'>
                   <h3 className='text-xl font-semibold text-gray-900 dark:text-gray-100'>
-                    配置用户采集源权限 - {selectedUser.username}
+                    配置用户 TVBox 片源权限 - {selectedUser.username}
                   </h3>
                   <button
                     onClick={() => {
@@ -2226,15 +2213,15 @@ const UserConfig = ({
                       </span>
                     </div>
                     <p className='text-sm text-blue-700 dark:text-blue-400 mt-1'>
-                      提示：全不选为无限制，选中的采集源将限制用户只能访问这些源
+                      提示：全不选为无限制，选中的 TVBox 片源将限制用户只能访问这些源
                     </p>
                   </div>
                 </div>
 
-                {/* 采集源选择 - 多列布局 */}
+                {/* TVBox 片源选择 - 多列布局 */}
                 <div className='mb-6'>
                   <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300 mb-4'>
-                    选择可用的采集源：
+                    选择可用的 TVBox 片源：
                   </h4>
                   <div className='grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4'>
                     {config?.SourceConfig?.map((source) => (
@@ -2918,7 +2905,7 @@ const UserConfig = ({
                       </span>
                     </div>
                     <p className='text-sm text-blue-700 dark:text-blue-400 mt-1'>
-                      提示：选择"无用户组"为无限制，选择特定用户组将限制用户只能访问该用户组允许的采集源
+                      提示：选择"无用户组"为无限制，选择特定用户组将限制用户只能访问该用户组允许的 TVBox 片源
                     </p>
                   </div>
                 </div>
@@ -2949,7 +2936,7 @@ const UserConfig = ({
                     ))}
                   </select>
                   <p className='mt-2 text-xs text-gray-500 dark:text-gray-400'>
-                    选择"无用户组"为无限制，选择特定用户组将限制用户只能访问该用户组允许的采集源
+                    选择"无用户组"为无限制，选择特定用户组将限制用户只能访问该用户组允许的 TVBox 片源
                   </p>
                 </div>
 
@@ -3334,7 +3321,7 @@ const UserConfig = ({
                       ))}
                     </select>
                     <p className='mt-2 text-xs text-gray-500 dark:text-gray-400'>
-                      选择"无用户组"为无限制，选择特定用户组将限制用户只能访问该用户组允许的采集源
+                      选择"无用户组"为无限制，选择特定用户组将限制用户只能访问该用户组允许的 TVBox 片源
                     </p>
                   </div>
                 </div>
@@ -3385,26 +3372,18 @@ const UserConfig = ({
 
 // 视频源配置组件
 const VideoSourceConfig = ({
+  subscribed,
   config,
   refreshConfig,
 }: {
+  subscribed: Set<string>;
   config: AdminConfig | null;
   refreshConfig: () => Promise<void>;
 }) => {
   const { alertModal, showAlert, hideAlert } = useAlertModal();
   const { isLoading, withLoading } = useLoadingState();
   const [sources, setSources] = useState<DataSource[]>([]);
-  const [showAddForm, setShowAddForm] = useState(false);
   const [editingSource, setEditingSource] = useState<DataSource | null>(null);
-  const [newSource, setNewSource] = useState<DataSource>({
-    name: '',
-    key: '',
-    api: '',
-    detail: '',
-    disabled: false,
-    from: 'config',
-  });
-
   // 批量操作相关状态
   const [selectedSources, setSelectedSources] = useState<Set<string>>(
     new Set()
@@ -3673,33 +3652,8 @@ const VideoSourceConfig = ({
     await doSaveSpecialSources();
   };
 
-  const handleAddSource = () => {
-    if (!newSource.name || !newSource.key || !newSource.api) return;
-    withLoading('addSource', async () => {
-      await callSourceApi({
-        action: 'add',
-        key: newSource.key,
-        name: newSource.name,
-        api: newSource.api,
-        detail: newSource.detail,
-      });
-      setNewSource({
-        name: '',
-        key: '',
-        api: '',
-        detail: '',
-        disabled: false,
-        from: 'custom',
-      });
-      setShowAddForm(false);
-    }).catch(() => {
-      console.error('操作失败', 'add', newSource);
-    });
-  };
-
   const handleEditSource = (source: DataSource) => {
     setEditingSource({ ...source });
-    setShowAddForm(false);
   };
 
   const handleUpdateSource = () => {
@@ -4244,7 +4198,7 @@ const VideoSourceConfig = ({
           >
             {!source.disabled ? '禁用' : '启用'}
           </button>
-          {source.from !== 'config' && (
+          {source.from !== 'config' && !subscribed.has(source.key) && (
             <>
               <button
                 onClick={() => handleEditSource(source)}
@@ -4298,7 +4252,7 @@ const VideoSourceConfig = ({
 
   // 批量操作
   const handleBatchOperation = async (
-    action: 'batch_enable' | 'batch_disable' | 'batch_delete'
+    action: 'batch_enable' | 'batch_disable'
   ) => {
     if (selectedSources.size === 0) {
       showAlert({
@@ -4322,10 +4276,6 @@ const VideoSourceConfig = ({
         confirmMessage = `确定要禁用选中的 ${keys.length} 个视频源吗？`;
         actionName = '批量禁用';
         break;
-      case 'batch_delete':
-        confirmMessage = `确定要删除选中的 ${keys.length} 个视频源吗？此操作不可恢复！`;
-        actionName = '批量删除';
-        break;
     }
 
     // 显示确认弹窗
@@ -4335,47 +4285,8 @@ const VideoSourceConfig = ({
       message: confirmMessage,
       onConfirm: async () => {
         try {
-          const result = await withLoading(`batchSource_${action}`, () =>
-            callSourceApi({ action, keys })
-          );
-
-          // 根据操作类型和结果显示不同的消息
-          if (
-            action === 'batch_delete' &&
-            result?.deleted !== undefined &&
-            result?.skipped !== undefined
-          ) {
-            const { deleted, skipped } = result;
-            if (skipped > 0) {
-              showAlert({
-                type: 'warning',
-                title: '批量删除完成',
-                message: `成功删除了 ${deleted} 个视频源，跳过了 ${skipped} 个配置文件中的源（不可删除）`,
-                timer: 3000,
-              });
-            } else if (deleted > 0) {
-              showAlert({
-                type: 'success',
-                title: '批量删除成功',
-                message: `成功删除了 ${deleted} 个视频源`,
-                timer: 2000,
-              });
-            } else {
-              showAlert({
-                type: 'warning',
-                title: '无法删除',
-                message: '所选视频源均为配置文件中的源，不可删除',
-                timer: 3000,
-              });
-            }
-          } else {
-            showAlert({
-              type: 'success',
-              title: `${actionName}成功`,
-              message: `${actionName}了 ${keys.length} 个视频源`,
-              timer: 2000,
-            });
-          }
+          await withLoading('batchSource_' + action, () => callSourceApi({ action, keys }));
+          showSuccess(actionName + '成功', showAlert);
 
           // 重置选择状态
           setSelectedSources(new Set());
@@ -4472,7 +4383,6 @@ const VideoSourceConfig = ({
 
   return (
     <div className='space-y-6'>
-      {/* 添加视频源表单 */}
       <div className='flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4'>
         <h4 className='shrink-0 whitespace-nowrap text-sm font-medium text-gray-700 dark:text-gray-300'>
           视频源列表
@@ -4513,19 +4423,6 @@ const VideoSourceConfig = ({
                   {isLoading('batchSource_batch_disable')
                     ? '禁用中...'
                     : '批量禁用'}
-                </button>
-                <button
-                  onClick={() => handleBatchOperation('batch_delete')}
-                  disabled={isLoading('batchSource_batch_delete')}
-                  className={`px-3 py-1 text-sm ${
-                    isLoading('batchSource_batch_delete')
-                      ? buttonStyles.disabled
-                      : buttonStyles.danger
-                  }`}
-                >
-                  {isLoading('batchSource_batch_delete')
-                    ? '删除中...'
-                    : '批量删除'}
                 </button>
               </div>
               <div className='hidden sm:block w-px h-6 bg-gray-300 dark:bg-gray-600 order-2'></div>
@@ -4668,83 +4565,11 @@ const VideoSourceConfig = ({
                     </span>
                   )}
                 </button>
-                <button
-                  onClick={() => setShowAddForm(!showAddForm)}
-                  className={`${
-                    showAddForm ? buttonStyles.secondary : buttonStyles.success
-                  } shrink-0 whitespace-nowrap`}
-                >
-                  {showAddForm ? '取消' : '添加视频源'}
-                </button>
               </div>
             </div>
           </div>
         </div>
       </div>
-
-      {showAddForm && (
-        <div className='p-4 bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 space-y-4'>
-          <div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
-            <input
-              type='text'
-              placeholder='名称'
-              value={newSource.name}
-              onChange={(e) =>
-                setNewSource((prev) => ({ ...prev, name: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-            <input
-              type='text'
-              placeholder='Key'
-              value={newSource.key}
-              onChange={(e) =>
-                setNewSource((prev) => ({ ...prev, key: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-            <input
-              type='text'
-              placeholder='API 地址'
-              value={newSource.api}
-              onChange={(e) =>
-                setNewSource((prev) => ({ ...prev, api: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-            <input
-              type='text'
-              placeholder='Detail 地址（选填）'
-              value={newSource.detail}
-              onChange={(e) =>
-                setNewSource((prev) => ({ ...prev, detail: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-          </div>
-          <div className='flex justify-end'>
-            <button
-              onClick={handleAddSource}
-              disabled={
-                !newSource.name ||
-                !newSource.key ||
-                !newSource.api ||
-                isLoading('addSource')
-              }
-              className={`w-full sm:w-auto px-4 py-2 ${
-                !newSource.name ||
-                !newSource.key ||
-                !newSource.api ||
-                isLoading('addSource')
-                  ? buttonStyles.disabled
-                  : buttonStyles.success
-              }`}
-            >
-              {isLoading('addSource') ? '添加中...' : '添加'}
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* 编辑视频源表单 */}
       {editingSource && (
@@ -5809,1006 +5634,6 @@ const CategoryConfig = ({
   );
 };
 
-const VideoSourceScriptLab = () => {
-  const { alertModal, showAlert, hideAlert } = useAlertModal();
-  const { isLoading, withLoading } = useLoadingState();
-  const [scripts, setScripts] = useState<StandaloneSourceScript[]>([]);
-  const [loadingScripts, setLoadingScripts] = useState(true);
-  const [template, setTemplate] = useState('');
-  const [selectedScriptId, setSelectedScriptId] = useState<string | null>(null);
-  const [editor, setEditor] = useState<{
-    id?: string;
-    key: string;
-    name: string;
-    description: string;
-    code: string;
-    enabled: boolean;
-    version?: string;
-    updatedAt?: number;
-  }>({
-    key: '',
-    name: '',
-    description: '',
-    code: '',
-    enabled: true,
-  });
-  const [testHook, setTestHook] = useState<
-    'getSources' | 'search' | 'recommend' | 'detail' | 'resolvePlayUrl'
-  >('getSources');
-  const [testPayload, setTestPayload] = useState(JSON.stringify({}, null, 2));
-  const [testOutput, setTestOutput] = useState('');
-  const importInputRef = useRef<HTMLInputElement | null>(null);
-
-  const applyEditorFromScript = (script: StandaloneSourceScript | null) => {
-    if (!script) {
-      setEditor({
-        key: '',
-        name: '',
-        description: '',
-        code: template,
-        enabled: true,
-      });
-      setSelectedScriptId(null);
-      return;
-    }
-
-    setEditor({
-      id: script.id,
-      key: script.key,
-      name: script.name,
-      description: script.description || '',
-      code: script.code,
-      enabled: script.enabled,
-      version: script.version,
-      updatedAt: script.updatedAt,
-    });
-    setSelectedScriptId(script.id);
-  };
-
-  const loadScripts = async (preferId?: string | null) => {
-    setLoadingScripts(true);
-    try {
-      const response = await fetch('/api/admin/source-script', {
-        cache: 'no-store',
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.error || '加载脚本失败');
-      }
-
-      const nextScripts = (data.items || []) as StandaloneSourceScript[];
-      setScripts(nextScripts);
-      setTemplate(data.template || '');
-
-      const targetId =
-        preferId !== undefined
-          ? preferId
-          : selectedScriptId || nextScripts[0]?.id || null;
-
-      const selected = nextScripts.find((item) => item.id === targetId) || null;
-      if (selected) {
-        applyEditorFromScript(selected);
-      } else {
-        setEditor({
-          key: '',
-          name: '',
-          description: '',
-          code: data.template || '',
-          enabled: true,
-        });
-        setSelectedScriptId(null);
-      }
-    } catch (error) {
-      showError(
-        error instanceof Error ? error.message : '加载脚本失败',
-        showAlert
-      );
-    } finally {
-      setLoadingScripts(false);
-    }
-  };
-
-  useEffect(() => {
-    loadScripts();
-  }, []);
-
-  const handleCreateNew = () => {
-    setSelectedScriptId(null);
-    setEditor({
-      key: '',
-      name: '',
-      description: '',
-      code: template,
-      enabled: true,
-    });
-    setTestOutput('');
-  };
-
-  const handleExportCurrent = () => {
-    if (!editor.key || !editor.name || !editor.code) {
-      showError('当前没有可导出的脚本', showAlert);
-      return;
-    }
-
-    const payload = {
-      key: editor.key,
-      name: editor.name,
-      description: editor.description,
-      code: editor.code,
-      enabled: editor.enabled,
-    };
-
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${editor.key}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleImportFile = async (
-    event: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
-    try {
-      const raw = await file.text();
-      const parsed = JSON.parse(raw);
-      const items = Array.isArray(parsed) ? parsed : [parsed];
-
-      await withLoading('importSourceScript', async () => {
-        const response = await fetch('/api/admin/source-script', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'import',
-            items,
-          }),
-        });
-
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          throw new Error(data.error || '导入失败');
-        }
-
-        showSuccess(`已导入 ${data.items?.length || 0} 个脚本`, showAlert);
-        await loadScripts(data.items?.[0]?.id || null);
-      });
-    } catch (error) {
-      showError(error instanceof Error ? error.message : '导入失败', showAlert);
-    } finally {
-      event.target.value = '';
-    }
-  };
-
-  const handleSave = async () => {
-    if (!editor.key || !editor.name || !editor.code) {
-      showError('请填写脚本 Key、名称和代码', showAlert);
-      return;
-    }
-
-    await withLoading('saveSourceScript', async () => {
-      const response = await fetch('/api/admin/source-script', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'save',
-          id: editor.id,
-          key: editor.key,
-          name: editor.name,
-          description: editor.description,
-          code: editor.code,
-          enabled: editor.enabled,
-        }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.error || '保存失败');
-      }
-
-      showSuccess('脚本已保存', showAlert);
-      await loadScripts(data.item?.id || editor.id || null);
-    }).catch((error) => {
-      showError(error instanceof Error ? error.message : '保存失败', showAlert);
-    });
-  };
-
-  const handleDelete = async () => {
-    if (!editor.id) {
-      handleCreateNew();
-      return;
-    }
-
-    showAlert({
-      type: 'warning',
-      title: '删除脚本',
-      message: `确定要删除脚本 "${editor.name}" 吗？`,
-      showConfirm: true,
-      onConfirm: async () => {
-        hideAlert();
-        await withLoading('deleteSourceScript', async () => {
-          const response = await fetch('/api/admin/source-script', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              action: 'delete',
-              id: editor.id,
-            }),
-          });
-          const data = await response.json().catch(() => ({}));
-          if (!response.ok) {
-            throw new Error(data.error || '删除失败');
-          }
-          showSuccess('脚本已删除', showAlert);
-          await loadScripts(null);
-        }).catch((error) => {
-          showError(
-            error instanceof Error ? error.message : '删除失败',
-            showAlert
-          );
-        });
-      },
-    });
-  };
-
-  const handleToggleEnabled = async (id: string) => {
-    await withLoading(`toggleSourceScript_${id}`, async () => {
-      const response = await fetch('/api/admin/source-script', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'toggle_enabled',
-          id,
-        }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(data.error || '更新失败');
-      }
-      await loadScripts(id);
-    }).catch((error) => {
-      showError(error instanceof Error ? error.message : '更新失败', showAlert);
-    });
-  };
-
-  const handleTest = async () => {
-    let payload = {};
-    try {
-      payload = testPayload.trim() ? JSON.parse(testPayload) : {};
-    } catch {
-      showError('测试输入必须是合法 JSON', showAlert);
-      return;
-    }
-
-    await withLoading('testSourceScript', async () => {
-      const response = await fetch('/api/admin/source-script', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'test',
-          key: editor.key || 'test-script',
-          name: editor.name || '测试脚本',
-          code: editor.code,
-          hook: testHook,
-          payload,
-        }),
-      });
-      const data = await response.json().catch(() => ({}));
-      setTestOutput(JSON.stringify(data, null, 2));
-      if (!response.ok) {
-        throw new Error(data.error || data.message || '测试失败');
-      }
-      showSuccess('测试执行完成', showAlert);
-    }).catch((error) => {
-      showError(error instanceof Error ? error.message : '测试失败', showAlert);
-    });
-  };
-
-  useEffect(() => {
-    setTestPayload(
-      testHook === 'getSources'
-        ? JSON.stringify({}, null, 2)
-        : testHook === 'search'
-        ? JSON.stringify(
-            { keyword: '凡人修仙传', page: 1, sourceId: 'main' },
-            null,
-            2
-          )
-        : testHook === 'recommend'
-        ? JSON.stringify({ page: 1 }, null, 2)
-        : testHook === 'detail'
-        ? JSON.stringify({ id: 'demo-id', sourceId: 'main' }, null, 2)
-        : JSON.stringify(
-            {
-              sourceId: 'main',
-              playUrl: 'https://example.com/video.m3u8',
-              episodeIndex: 0,
-            },
-            null,
-            2
-          )
-    );
-  }, [testHook]);
-
-  return (
-    <div className='space-y-6'>
-      <div className='flex flex-col lg:flex-row gap-6'>
-        <div className='lg:w-80 space-y-4'>
-          <div className='flex items-center justify-between'>
-            <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-              脚本列表
-            </h4>
-            <div className='flex items-center gap-2'>
-              <input
-                ref={importInputRef}
-                type='file'
-                accept='application/json,.json'
-                onChange={handleImportFile}
-                className='hidden'
-              />
-              <button
-                onClick={() => importInputRef.current?.click()}
-                disabled={isLoading('importSourceScript')}
-                className={
-                  isLoading('importSourceScript')
-                    ? buttonStyles.disabledSmall
-                    : buttonStyles.primarySmall
-                }
-              >
-                导入
-              </button>
-              <button
-                onClick={() => loadScripts(selectedScriptId)}
-                disabled={loadingScripts}
-                className={
-                  loadingScripts
-                    ? buttonStyles.disabledSmall
-                    : buttonStyles.secondarySmall
-                }
-              >
-                刷新
-              </button>
-              <button
-                onClick={handleCreateNew}
-                className={buttonStyles.successSmall}
-              >
-                新建
-              </button>
-            </div>
-          </div>
-
-          <div className='space-y-3 max-h-[38rem] overflow-y-auto pr-1'>
-            {loadingScripts ? (
-              <div className='text-sm text-gray-500 dark:text-gray-400'>
-                加载中...
-              </div>
-            ) : scripts.length === 0 ? (
-              <div className='p-4 rounded-lg border border-dashed border-gray-300 dark:border-gray-700 text-sm text-gray-500 dark:text-gray-400'>
-                还没有脚本，点右上角新建一个。
-              </div>
-            ) : (
-              scripts.map((script) => (
-                <button
-                  key={script.id}
-                  onClick={() => {
-                    applyEditorFromScript(script);
-                    setTestOutput('');
-                  }}
-                  className={`w-full text-left p-4 rounded-xl border transition-colors ${
-                    selectedScriptId === script.id
-                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
-                      : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900'
-                  }`}
-                >
-                  <div className='flex items-center justify-between gap-3'>
-                    <div className='min-w-0'>
-                      <div className='font-medium text-gray-900 dark:text-gray-100 truncate'>
-                        {script.name}
-                      </div>
-                      <div className='text-xs text-gray-500 dark:text-gray-400 truncate'>
-                        {script.key}
-                      </div>
-                    </div>
-                    <span
-                      className={`px-2 py-1 text-xs rounded-full ${
-                        script.enabled
-                          ? 'bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-300'
-                          : 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300'
-                      }`}
-                    >
-                      {script.enabled ? '启用' : '停用'}
-                    </span>
-                  </div>
-                  <div className='mt-3 flex items-center justify-between text-xs text-gray-500 dark:text-gray-400'>
-                    <span>
-                      {new Date(script.updatedAt).toLocaleString('zh-CN')}
-                    </span>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleToggleEnabled(script.id);
-                      }}
-                      disabled={isLoading(`toggleSourceScript_${script.id}`)}
-                      className={
-                        script.enabled
-                          ? buttonStyles.warningSmall
-                          : buttonStyles.successSmall
-                      }
-                    >
-                      {script.enabled ? '停用' : '启用'}
-                    </button>
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
-        </div>
-
-        <div className='flex-1 space-y-6'>
-          <div className='grid grid-cols-1 md:grid-cols-2 gap-4'>
-            <input
-              type='text'
-              placeholder='脚本名称'
-              value={editor.name}
-              onChange={(e) =>
-                setEditor((prev) => ({ ...prev, name: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-            <input
-              type='text'
-              placeholder='脚本 Key'
-              value={editor.key}
-              onChange={(e) =>
-                setEditor((prev) => ({ ...prev, key: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-          </div>
-
-          <textarea
-            placeholder='脚本描述（可选）'
-            value={editor.description}
-            onChange={(e) =>
-              setEditor((prev) => ({ ...prev, description: e.target.value }))
-            }
-            rows={2}
-            className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-          />
-
-          <div>
-            <div className='flex items-center justify-between mb-2'>
-              <label className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-                脚本代码
-              </label>
-              <div className='text-xs text-gray-500 dark:text-gray-400'>
-                {editor.version ? `当前版本: ${editor.version}` : '未保存'}
-              </div>
-            </div>
-            <textarea
-              value={editor.code}
-              onChange={(e) =>
-                setEditor((prev) => ({ ...prev, code: e.target.value }))
-              }
-              rows={24}
-              spellCheck={false}
-              className='w-full px-3 py-3 font-mono text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-gray-950 text-gray-100'
-            />
-          </div>
-
-          <div className='flex flex-wrap items-center gap-3'>
-            <button
-              onClick={handleSave}
-              disabled={isLoading('saveSourceScript')}
-              className={
-                isLoading('saveSourceScript')
-                  ? buttonStyles.disabled
-                  : buttonStyles.success
-              }
-            >
-              {isLoading('saveSourceScript') ? '保存中...' : '保存脚本'}
-            </button>
-            <button
-              onClick={handleTest}
-              disabled={isLoading('testSourceScript')}
-              className={
-                isLoading('testSourceScript')
-                  ? buttonStyles.disabled
-                  : buttonStyles.primary
-              }
-            >
-              {isLoading('testSourceScript') ? '测试中...' : '运行测试'}
-            </button>
-            <button
-              onClick={handleExportCurrent}
-              className={buttonStyles.secondary}
-            >
-              导出当前脚本
-            </button>
-            <button onClick={handleDelete} className={buttonStyles.danger}>
-              {editor.id ? '删除脚本' : '清空编辑器'}
-            </button>
-          </div>
-
-          <div className='grid grid-cols-1 xl:grid-cols-2 gap-6'>
-            <div className='space-y-3'>
-              <div className='flex items-center gap-3'>
-                <label className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-                  测试 Hook
-                </label>
-                <select
-                  value={testHook}
-                  onChange={(e) =>
-                    setTestHook(
-                      e.target.value as
-                        | 'getSources'
-                        | 'search'
-                        | 'recommend'
-                        | 'detail'
-                        | 'resolvePlayUrl'
-                    )
-                  }
-                  className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-                >
-                  <option value='getSources'>getSources</option>
-                  <option value='search'>search</option>
-                  <option value='recommend'>recommend</option>
-                  <option value='detail'>detail</option>
-                  <option value='resolvePlayUrl'>resolvePlayUrl</option>
-                </select>
-              </div>
-              <p className='text-xs text-gray-500 dark:text-gray-400'>
-                现在脚本可以自己管理多个源，测试入参可传 `sourceId`。
-              </p>
-              <textarea
-                value={testPayload}
-                onChange={(e) => setTestPayload(e.target.value)}
-                rows={10}
-                spellCheck={false}
-                className='w-full px-3 py-3 font-mono text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-              />
-            </div>
-
-            <div className='space-y-3'>
-              <div className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-                测试输出
-              </div>
-              <pre className='w-full min-h-[16rem] whitespace-pre-wrap break-all px-3 py-3 text-xs border border-gray-300 dark:border-gray-600 rounded-lg bg-gray-950 text-gray-100 overflow-auto'>
-                {testOutput || '运行测试后会显示结果、日志和错误信息'}
-              </pre>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <AlertModal
-        isOpen={alertModal.isOpen}
-        onClose={hideAlert}
-        type={alertModal.type}
-        title={alertModal.title}
-        message={alertModal.message}
-        timer={alertModal.timer}
-        showConfirm={alertModal.showConfirm}
-        onConfirm={alertModal.onConfirm}
-      />
-    </div>
-  );
-};
-
-// 新增配置文件组件
-const ConfigFileComponent = ({
-  config,
-  refreshConfig,
-}: {
-  config: AdminConfig | null;
-  refreshConfig: () => Promise<void>;
-}) => {
-  const { alertModal, showAlert, hideAlert } = useAlertModal();
-  const { isLoading, withLoading } = useLoadingState();
-  const [configContent, setConfigContent] = useState('');
-  const [subscriptionUrl, setSubscriptionUrl] = useState('');
-  const [autoUpdate, setAutoUpdate] = useState(false);
-  const [lastCheckTime, setLastCheckTime] = useState<string>('');
-  const [subscriptionProxy, setSubscriptionProxy] = useState('');
-
-  useEffect(() => {
-    if (config?.ConfigFile) {
-      setConfigContent(config.ConfigFile);
-    }
-    if (config?.ConfigSubscribtion) {
-      setSubscriptionUrl(config.ConfigSubscribtion.URL);
-      setAutoUpdate(config.ConfigSubscribtion.AutoUpdate);
-      setLastCheckTime(config.ConfigSubscribtion.LastCheck || '');
-      setSubscriptionProxy(config.ConfigSubscribtion.Proxy || '');
-    }
-  }, [config]);
-
-  // 拉取订阅配置
-  const handleFetchConfig = async () => {
-    if (!subscriptionUrl.trim()) {
-      showError('请输入订阅URL', showAlert);
-      return;
-    }
-
-    await withLoading('fetchConfig', async () => {
-      try {
-        const resp = await fetch('/api/admin/config_subscription/fetch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            url: subscriptionUrl,
-            proxy: subscriptionProxy,
-          }),
-        });
-
-        if (!resp.ok) {
-          const data = await resp.json().catch(() => ({}));
-          throw new Error(data.error || `拉取失败: ${resp.status}`);
-        }
-
-        const data = await resp.json();
-        if (data.configContent) {
-          setConfigContent(data.configContent);
-          // 更新本地配置的最后检查时间
-          const currentTime = new Date().toISOString();
-          setLastCheckTime(currentTime);
-          showSuccess('配置拉取成功', showAlert);
-        } else {
-          showError('拉取失败：未获取到配置内容', showAlert);
-        }
-      } catch (err) {
-        showError(err instanceof Error ? err.message : '拉取失败', showAlert);
-        throw err;
-      }
-    });
-  };
-
-  // 处理文件上传
-  const handleFileUpload = async (
-    event: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
-    // 检查文件类型
-    if (!file.name.toLowerCase().endsWith('.json')) {
-      showError('请上传JSON格式的文件', showAlert);
-      return;
-    }
-
-    await withLoading('uploadConfig', async () => {
-      try {
-        const fileContent = await file.text();
-
-        // 验证JSON格式
-        let parsedConfig;
-        try {
-          parsedConfig = JSON.parse(fileContent);
-        } catch (parseError) {
-          showError('JSON格式错误，请检查文件内容', showAlert);
-          return;
-        }
-
-        // 检查是否包含api_site字段
-        if (!parsedConfig.api_site) {
-          showError('配置文件必须包含api_site字段', showAlert);
-          return;
-        }
-
-        // 根据api字段进行去重
-        const existingConfig = configContent
-          ? JSON.parse(configContent)
-          : { api_site: {} };
-        const existingApis = new Set();
-
-        // 收集现有配置中的所有api
-        Object.values(existingConfig.api_site || {}).forEach((site: any) => {
-          if (site.api) {
-            existingApis.add(site.api);
-          }
-        });
-
-        // 合并新配置，去重处理
-        const mergedApiSite = { ...existingConfig.api_site };
-        let duplicateCount = 0;
-
-        Object.entries(parsedConfig.api_site || {}).forEach(
-          ([key, site]: [string, any]) => {
-            if (site.api && existingApis.has(site.api)) {
-              duplicateCount++;
-              // 跳过重复的api
-              return;
-            }
-            mergedApiSite[key] = site;
-          }
-        );
-
-        const mergedConfig = {
-          ...parsedConfig,
-          api_site: mergedApiSite,
-        };
-
-        // 更新配置内容
-        setConfigContent(JSON.stringify(mergedConfig, null, 2));
-
-        const message =
-          duplicateCount > 0
-            ? `配置上传成功，跳过了 ${duplicateCount} 个重复的API`
-            : '配置上传成功';
-        showSuccess(message, showAlert);
-      } catch (err) {
-        showError(
-          err instanceof Error ? err.message : '文件上传失败',
-          showAlert
-        );
-        throw err;
-      }
-    });
-
-    // 清空文件输入
-    event.target.value = '';
-  };
-
-  // 保存配置文件
-  const handleSave = async () => {
-    await withLoading('saveConfig', async () => {
-      try {
-        const resp = await fetch('/api/admin/config_file', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            configFile: configContent,
-            subscriptionUrl,
-            autoUpdate,
-            lastCheckTime: lastCheckTime || new Date().toISOString(),
-            proxy: subscriptionProxy,
-          }),
-        });
-
-        if (!resp.ok) {
-          const data = await resp.json().catch(() => ({}));
-          throw new Error(data.error || `保存失败: ${resp.status}`);
-        }
-
-        showSuccess('配置文件保存成功', showAlert);
-        await refreshConfig();
-      } catch (err) {
-        showError(err instanceof Error ? err.message : '保存失败', showAlert);
-        throw err;
-      }
-    });
-  };
-
-  if (!config) {
-    return (
-      <div className='text-center text-gray-500 dark:text-gray-400'>
-        加载中...
-      </div>
-    );
-  }
-
-  return (
-    <div className='space-y-4'>
-      {/* 配置订阅区域 */}
-      <div className='bg-white dark:bg-gray-800 rounded-lg p-6 border border-gray-200 dark:border-gray-700 shadow-sm'>
-        <div className='flex items-center justify-between mb-6'>
-          <h3 className='text-xl font-semibold text-gray-900 dark:text-gray-100'>
-            配置订阅
-          </h3>
-          <div className='text-sm text-gray-500 dark:text-gray-400 px-3 py-1.5 rounded-full'>
-            最后更新:{' '}
-            {lastCheckTime
-              ? new Date(lastCheckTime).toLocaleString('zh-CN')
-              : '从未更新'}
-          </div>
-        </div>
-
-        <div className='space-y-6'>
-          {/* 订阅URL输入 */}
-          <div>
-            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-3'>
-              订阅URL
-            </label>
-            <input
-              type='url'
-              value={subscriptionUrl}
-              onChange={(e) => setSubscriptionUrl(e.target.value)}
-              placeholder='https://example.com/config.json'
-              disabled={false}
-              className='w-full px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-red-500 focus:border-transparent transition-all duration-200 shadow-sm hover:border-gray-400 dark:hover:border-gray-500'
-            />
-            <p className='mt-2 text-xs text-gray-500 dark:text-gray-400'>
-              输入配置文件的订阅地址，要求 JSON 格式，且使用 Base58 编码
-            </p>
-          </div>
-
-          {/* 拉取配置代理 */}
-          <div>
-            <label className='block text-sm font-medium text-gray-700 dark:text-gray-300 mb-3'>
-              拉取配置代理
-            </label>
-            <input
-              type='text'
-              value={subscriptionProxy}
-              onChange={(e) => setSubscriptionProxy(e.target.value)}
-              placeholder='http://127.0.0.1:7890（可选）'
-              className='w-full px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-red-500 focus:border-transparent transition-all duration-200 shadow-sm hover:border-gray-400 dark:hover:border-gray-500'
-            />
-          </div>
-
-          {/* 拉取配置按钮 */}
-          <div className='pt-2'>
-            <button
-              onClick={handleFetchConfig}
-              disabled={isLoading('fetchConfig') || !subscriptionUrl.trim()}
-              className={`w-full px-6 py-3 rounded-lg font-medium transition-all duration-200 ${
-                isLoading('fetchConfig') || !subscriptionUrl.trim()
-                  ? buttonStyles.disabled
-                  : buttonStyles.success
-              }`}
-            >
-              {isLoading('fetchConfig') ? (
-                <div className='flex items-center justify-center gap-2'>
-                  <div className='w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin'></div>
-                  拉取中…
-                </div>
-              ) : (
-                '拉取配置'
-              )}
-            </button>
-          </div>
-
-          {/* 自动更新开关 */}
-          <div className='flex items-center justify-between'>
-            <div>
-              <label className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-                自动更新
-              </label>
-              <p className='text-xs text-gray-500 dark:text-gray-400 mt-1'>
-                启用后系统将定期自动拉取最新配置
-              </p>
-            </div>
-            <button
-              type='button'
-              onClick={() => setAutoUpdate(!autoUpdate)}
-              disabled={false}
-              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-red-500 focus:ring-offset-2 ${
-                autoUpdate ? buttonStyles.toggleOn : buttonStyles.toggleOff
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full ${
-                  buttonStyles.toggleThumb
-                } transition-transform ${
-                  autoUpdate
-                    ? buttonStyles.toggleThumbOn
-                    : buttonStyles.toggleThumbOff
-                }`}
-              />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* 配置文件编辑区域 */}
-      <div className='space-y-4'>
-        <div className='relative'>
-          <textarea
-            value={configContent}
-            onChange={(e) => setConfigContent(e.target.value)}
-            rows={20}
-            placeholder='请输入配置文件内容（JSON 格式）...'
-            disabled={false}
-            className='w-full px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 font-mono text-sm leading-relaxed resize-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all duration-200 hover:border-gray-400 dark:hover:border-gray-500'
-            style={{
-              fontFamily:
-                'ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace',
-            }}
-            spellCheck={false}
-            data-gramm={false}
-          />
-        </div>
-
-        {/* 文件上传区域 */}
-        <div className='border-t border-gray-200 dark:border-gray-700 pt-4'>
-          <div className='flex items-center justify-between mb-3'>
-            <label className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-              上传JSON配置文件
-            </label>
-            <div className='text-xs text-gray-500 dark:text-gray-400'>
-              支持根据API字段自动去重
-            </div>
-          </div>
-          <div className='relative'>
-            <input
-              type='file'
-              accept='.json'
-              onChange={handleFileUpload}
-              disabled={isLoading('uploadConfig')}
-              className='hidden'
-              id='json-file-upload'
-            />
-            <label
-              htmlFor='json-file-upload'
-              className={`flex items-center justify-center w-full px-4 py-3 border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg cursor-pointer transition-colors ${
-                isLoading('uploadConfig')
-                  ? 'bg-gray-100 dark:bg-gray-800 cursor-not-allowed opacity-50'
-                  : 'bg-white dark:bg-gray-800 hover:bg-gray-50 dark:hover:bg-gray-700 hover:border-gray-400 dark:hover:border-gray-500'
-              }`}
-            >
-              <div className='flex items-center space-x-2'>
-                {isLoading('uploadConfig') ? (
-                  <>
-                    <div className='w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin'></div>
-                    <span className='text-sm text-gray-600 dark:text-gray-400'>
-                      上传中...
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <svg
-                      className='w-5 h-5 text-gray-400'
-                      fill='none'
-                      stroke='currentColor'
-                      viewBox='0 0 24 24'
-                    >
-                      <path
-                        strokeLinecap='round'
-                        strokeLinejoin='round'
-                        strokeWidth={2}
-                        d='M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12'
-                      />
-                    </svg>
-                    <span className='text-sm text-gray-600 dark:text-gray-400'>
-                      点击选择JSON文件或拖拽到此处
-                    </span>
-                  </>
-                )}
-              </div>
-            </label>
-          </div>
-          <p className='mt-2 text-xs text-gray-500 dark:text-gray-400'>
-            上传的JSON配置将自动合并到当前配置，重复的API地址将被自动过滤
-          </p>
-        </div>
-
-        <div className='flex items-center justify-between'>
-          <div className='text-xs text-gray-500 dark:text-gray-400'>
-            支持 JSON 格式，用于配置视频源和自定义分类
-          </div>
-          <button
-            onClick={handleSave}
-            disabled={isLoading('saveConfig')}
-            className={`px-4 py-2 rounded-lg transition-colors ${
-              isLoading('saveConfig')
-                ? buttonStyles.disabled
-                : buttonStyles.success
-            }`}
-          >
-            {isLoading('saveConfig') ? '保存中…' : '保存'}
-          </button>
-        </div>
-      </div>
-
-      {/* 通用弹窗组件 */}
-      <AlertModal
-        isOpen={alertModal.isOpen}
-        onClose={hideAlert}
-        type={alertModal.type}
-        title={alertModal.title}
-        message={alertModal.message}
-        timer={alertModal.timer}
-        showConfirm={alertModal.showConfirm}
-      />
-    </div>
-  );
-};
-
-// 个性化配置组件
 const ThemeConfigComponent = ({
   config,
   refreshConfig,
@@ -12009,31 +10834,22 @@ const AIConfigComponent = ({
 
 // 电视直播源配置组件
 const LiveSourceConfig = ({
+  subscribed,
   config,
   refreshConfig,
 }: {
+  subscribed: Set<string>;
   config: AdminConfig | null;
   refreshConfig: () => Promise<void>;
 }) => {
   const { alertModal, showAlert, hideAlert } = useAlertModal();
   const { isLoading, withLoading } = useLoadingState();
   const [liveSources, setLiveSources] = useState<LiveDataSource[]>([]);
-  const [showAddForm, setShowAddForm] = useState(false);
   const [editingLiveSource, setEditingLiveSource] =
     useState<LiveDataSource | null>(null);
   const [orderChanged, setOrderChanged] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshIntervalHours, setRefreshIntervalHours] = useState(12);
-  const [newLiveSource, setNewLiveSource] = useState<LiveDataSource>({
-    name: '',
-    key: '',
-    url: '',
-    ua: '',
-    epg: '',
-    disabled: false,
-    from: 'custom',
-  });
-
   // dnd-kit 传感器
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -12210,32 +11026,6 @@ const LiveSourceConfig = ({
     });
   };
 
-  const handleAddLiveSource = () => {
-    if (!newLiveSource.name || !newLiveSource.key || !newLiveSource.url) return;
-    withLoading('addLiveSource', async () => {
-      await callLiveSourceApi({
-        action: 'add',
-        key: newLiveSource.key,
-        name: newLiveSource.name,
-        url: newLiveSource.url,
-        ua: newLiveSource.ua,
-        epg: newLiveSource.epg,
-      });
-      setNewLiveSource({
-        name: '',
-        key: '',
-        url: '',
-        epg: '',
-        ua: '',
-        disabled: false,
-        from: 'custom',
-      });
-      setShowAddForm(false);
-    }).catch(() => {
-      console.error('操作失败', 'add', newLiveSource);
-    });
-  };
-
   const handleEditLiveSource = () => {
     if (!editingLiveSource || !editingLiveSource.name || !editingLiveSource.url)
       return;
@@ -12381,7 +11171,7 @@ const LiveSourceConfig = ({
           >
             {!liveSource.disabled ? '禁用' : '启用'}
           </button>
-          {liveSource.from !== 'config' && (
+          {liveSource.from !== 'config' && !subscribed.has(liveSource.key) && (
             <>
               <button
                 onClick={() => setEditingLiveSource(liveSource)}
@@ -12422,7 +11212,6 @@ const LiveSourceConfig = ({
 
   return (
     <div className='space-y-6'>
-      {/* 添加直播源表单 */}
       <div className='space-y-4'>
         <div className='flex items-end justify-between gap-3'>
           <div className='flex items-end gap-2 flex-nowrap'>
@@ -12475,90 +11264,9 @@ const LiveSourceConfig = ({
                   : '刷新直播源'}
               </span>
             </button>
-            <button
-              onClick={() => setShowAddForm(!showAddForm)}
-              className={`${
-                showAddForm ? buttonStyles.secondary : buttonStyles.success
-              } shrink-0 whitespace-nowrap`}
-            >
-              {showAddForm ? '取消' : '添加直播源'}
-            </button>
           </div>
         </div>
       </div>
-
-      {showAddForm && (
-        <div className='p-4 bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 space-y-4'>
-          <div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
-            <input
-              type='text'
-              placeholder='名称'
-              value={newLiveSource.name}
-              onChange={(e) =>
-                setNewLiveSource((prev) => ({ ...prev, name: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-            <input
-              type='text'
-              placeholder='Key'
-              value={newLiveSource.key}
-              onChange={(e) =>
-                setNewLiveSource((prev) => ({ ...prev, key: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-            <input
-              type='text'
-              placeholder='M3U 地址'
-              value={newLiveSource.url}
-              onChange={(e) =>
-                setNewLiveSource((prev) => ({ ...prev, url: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-            <input
-              type='text'
-              placeholder='节目单地址（选填）'
-              value={newLiveSource.epg}
-              onChange={(e) =>
-                setNewLiveSource((prev) => ({ ...prev, epg: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-            <input
-              type='text'
-              placeholder='自定义 UA（选填）'
-              value={newLiveSource.ua}
-              onChange={(e) =>
-                setNewLiveSource((prev) => ({ ...prev, ua: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-          </div>
-          <div className='flex justify-end'>
-            <button
-              onClick={handleAddLiveSource}
-              disabled={
-                !newLiveSource.name ||
-                !newLiveSource.key ||
-                !newLiveSource.url ||
-                isLoading('addLiveSource')
-              }
-              className={`w-full sm:w-auto px-4 py-2 ${
-                !newLiveSource.name ||
-                !newLiveSource.key ||
-                !newLiveSource.url ||
-                isLoading('addLiveSource')
-                  ? buttonStyles.disabled
-                  : buttonStyles.success
-              }`}
-            >
-              {isLoading('addLiveSource') ? '添加中...' : '添加'}
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* 编辑直播源表单 */}
       {editingLiveSource && (
@@ -12768,520 +11476,6 @@ const LiveSourceConfig = ({
   );
 };
 
-// 网络直播配置组件
-const WebLiveConfig = ({
-  config,
-  refreshConfig,
-}: {
-  config: AdminConfig | null;
-  refreshConfig: () => Promise<void>;
-}) => {
-  const { alertModal, showAlert, hideAlert } = useAlertModal();
-  const { isLoading, withLoading } = useLoadingState();
-  const [webLiveSources, setWebLiveSources] = useState<any[]>([]);
-  const [showAddForm, setShowAddForm] = useState(false);
-  const [editingSource, setEditingSource] = useState<any | null>(null);
-  const [newSource, setNewSource] = useState({
-    name: '',
-    platform: 'huya',
-    roomId: '',
-  });
-  const [showDisclaimerModal, setShowDisclaimerModal] = useState(false);
-  const [countdown, setCountdown] = useState(10);
-  const [isEnabling, setIsEnabling] = useState(false);
-
-  useEffect(() => {
-    if (config?.WebLiveConfig) {
-      setWebLiveSources(config.WebLiveConfig);
-    }
-  }, [config]);
-
-  useEffect(() => {
-    let timer: NodeJS.Timeout;
-    if (showDisclaimerModal && countdown > 0) {
-      timer = setTimeout(() => setCountdown(countdown - 1), 1000);
-    }
-    return () => clearTimeout(timer);
-  }, [showDisclaimerModal, countdown]);
-
-  const callApi = async (body: Record<string, any>) => {
-    try {
-      const resp = await fetch('/api/admin/web-live', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      if (!resp.ok) {
-        const data = await resp.json().catch(() => ({}));
-        throw new Error(data.error || `操作失败: ${resp.status}`);
-      }
-      await refreshConfig();
-    } catch (err) {
-      showError(err instanceof Error ? err.message : '操作失败', showAlert);
-      throw err;
-    }
-  };
-
-  const handleAdd = () => {
-    if (!newSource.name || !newSource.platform || !newSource.roomId) return;
-    withLoading('addWebLive', async () => {
-      await callApi({
-        action: 'add',
-        name: newSource.name,
-        platform: newSource.platform,
-        roomId: newSource.roomId,
-      });
-      setNewSource({ name: '', platform: 'huya', roomId: '' });
-      setShowAddForm(false);
-    }).catch(() => {});
-  };
-
-  const handleEdit = () => {
-    if (!editingSource || !editingSource.name || !editingSource.roomId) return;
-    withLoading('editWebLive', async () => {
-      await callApi({
-        action: 'edit',
-        key: editingSource.key,
-        name: editingSource.name,
-        platform: editingSource.platform,
-        roomId: editingSource.roomId,
-      });
-      setEditingSource(null);
-    }).catch(() => {});
-  };
-
-  const handleToggle = (key: string) => {
-    const target = webLiveSources.find((s) => s.key === key);
-    if (!target) return;
-    const action = target.disabled ? 'enable' : 'disable';
-    withLoading(`toggleWebLive_${key}`, () => callApi({ action, key })).catch(
-      () => {}
-    );
-  };
-
-  const handleDelete = (key: string) => {
-    withLoading(`deleteWebLive_${key}`, () =>
-      callApi({ action: 'delete', key })
-    ).catch(() => {});
-  };
-
-  const handleToggleWebLiveEnabled = async () => {
-    const currentEnabled = config?.WebLiveEnabled ?? false;
-
-    if (!currentEnabled) {
-      setShowDisclaimerModal(true);
-      setCountdown(10);
-    } else {
-      await withLoading('toggleWebLiveEnabled', async () => {
-        await callApi({ action: 'toggleEnabled', enabled: false });
-      }).catch(() => {});
-    }
-  };
-
-  const handleConfirmEnable = async () => {
-    setIsEnabling(true);
-    try {
-      await callApi({ action: 'toggleEnabled', enabled: true });
-      setShowDisclaimerModal(false);
-      setCountdown(10);
-    } catch (err) {
-      // Error already handled by callApi
-    } finally {
-      setIsEnabling(false);
-    }
-  };
-
-  if (!config) {
-    return (
-      <div className='text-center text-gray-500 dark:text-gray-400'>
-        加载中...
-      </div>
-    );
-  }
-
-  return (
-    <div className='space-y-6'>
-      {/* 功能总开关 */}
-      <div className='p-4 bg-gradient-to-r from-orange-50 to-red-50 dark:from-orange-900/20 dark:to-red-900/20 rounded-lg border-2 border-orange-300 dark:border-orange-700'>
-        <div className='flex items-center justify-between'>
-          <div className='flex-1'>
-            <h4 className='text-sm font-semibold text-gray-900 dark:text-gray-100 mb-1'>
-              网络直播功能总开关
-            </h4>
-            <p className='text-xs text-gray-600 dark:text-gray-400'>
-              关闭后，侧边栏和底部导航栏的网络直播入口将被隐藏，用户无法访问网络直播页面
-            </p>
-          </div>
-          <button
-            onClick={handleToggleWebLiveEnabled}
-            disabled={isLoading('toggleWebLiveEnabled')}
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 ${
-              config.WebLiveEnabled
-                ? buttonStyles.toggleOn
-                : buttonStyles.toggleOff
-            } ${
-              isLoading('toggleWebLiveEnabled')
-                ? 'opacity-50 cursor-not-allowed'
-                : ''
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
-                buttonStyles.toggleThumb
-              } ${
-                config.WebLiveEnabled
-                  ? buttonStyles.toggleThumbOn
-                  : buttonStyles.toggleThumbOff
-              }`}
-            />
-          </button>
-        </div>
-      </div>
-
-      {/* 免责声明弹窗 */}
-      {showDisclaimerModal &&
-        createPortal(
-          <div className='fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4'>
-            <div className='bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-md w-full border border-red-200 dark:border-red-800'>
-              <div className='p-6'>
-                <div className='flex justify-center mb-4'>
-                  <AlertTriangle className='w-12 h-12 text-red-500' />
-                </div>
-
-                <h3 className='text-xl font-bold text-gray-900 dark:text-gray-100 mb-4 text-center'>
-                  免责声明
-                </h3>
-
-                <div className='bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4 mb-6'>
-                  <p className='text-sm text-gray-700 dark:text-gray-300 leading-relaxed'>
-                    本功能仅供个人学习和技术研究使用，请勿将其部署在公网环境中，更不得用于任何违法违规行为。
-                    使用本功能所产生的一切法律责任由使用者自行承担，与开发者无关。
-                    启用此功能即表示您已充分理解并同意承担相应风险。
-                  </p>
-                </div>
-
-                <div className='flex gap-3 justify-center'>
-                  <button
-                    onClick={() => {
-                      setShowDisclaimerModal(false);
-                      setCountdown(10);
-                    }}
-                    className={buttonStyles.secondary}
-                    disabled={isEnabling}
-                  >
-                    取消
-                  </button>
-                  <button
-                    onClick={handleConfirmEnable}
-                    disabled={countdown > 0 || isEnabling}
-                    className={
-                      countdown > 0 || isEnabling
-                        ? buttonStyles.disabled
-                        : buttonStyles.danger
-                    }
-                  >
-                    {isEnabling
-                      ? '启用中...'
-                      : countdown > 0
-                      ? `确认 (${countdown}s)`
-                      : '确认启用'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
-
-      <div className='flex items-center justify-between'>
-        <h4 className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-          网络直播列表
-        </h4>
-        <button
-          onClick={() => setShowAddForm(!showAddForm)}
-          className={
-            showAddForm ? buttonStyles.secondary : buttonStyles.success
-          }
-        >
-          {showAddForm ? '取消' : '添加网络直播'}
-        </button>
-      </div>
-
-      {showAddForm && (
-        <div className='p-4 bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 space-y-4'>
-          <div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
-            <input
-              type='text'
-              placeholder='名称'
-              value={newSource.name}
-              onChange={(e) =>
-                setNewSource((prev) => ({ ...prev, name: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-            <select
-              value={newSource.platform}
-              onChange={(e) =>
-                setNewSource((prev) => ({ ...prev, platform: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            >
-              <option value='huya'>虎牙</option>
-              <option value='bilibili'>哔哩哔哩</option>
-              <option value='douyin'>抖音</option>
-            </select>
-            <input
-              type='text'
-              placeholder='房间ID'
-              value={newSource.roomId}
-              onChange={(e) =>
-                setNewSource((prev) => ({ ...prev, roomId: e.target.value }))
-              }
-              className='px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-            />
-          </div>
-          <div className='flex justify-end'>
-            <button
-              onClick={handleAdd}
-              disabled={
-                !newSource.name ||
-                !newSource.platform ||
-                !newSource.roomId ||
-                isLoading('addWebLive')
-              }
-              className={`w-full sm:w-auto px-4 py-2 ${
-                !newSource.name ||
-                !newSource.platform ||
-                !newSource.roomId ||
-                isLoading('addWebLive')
-                  ? buttonStyles.disabled
-                  : buttonStyles.success
-              }`}
-            >
-              {isLoading('addWebLive') ? '添加中...' : '添加'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {editingSource && (
-        <div className='p-4 bg-gray-50 dark:bg-gray-900 rounded-lg border border-gray-200 dark:border-gray-700 space-y-4'>
-          <div className='flex items-center justify-between'>
-            <h5 className='text-sm font-medium text-gray-700 dark:text-gray-300'>
-              编辑: {editingSource.name}
-            </h5>
-            <button
-              onClick={() => setEditingSource(null)}
-              className='text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'
-            >
-              ✕
-            </button>
-          </div>
-          <div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
-            <div>
-              <label className='block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1'>
-                名称
-              </label>
-              <input
-                type='text'
-                value={editingSource.name}
-                onChange={(e) =>
-                  setEditingSource((prev: any) =>
-                    prev ? { ...prev, name: e.target.value } : null
-                  )
-                }
-                className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-              />
-            </div>
-            <div>
-              <label className='block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1'>
-                直播类型
-              </label>
-              <select
-                value={editingSource.platform}
-                onChange={(e) =>
-                  setEditingSource((prev: any) =>
-                    prev ? { ...prev, platform: e.target.value } : null
-                  )
-                }
-                className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-              >
-                <option value='huya'>虎牙</option>
-                <option value='bilibili'>哔哩哔哩</option>
-                <option value='douyin'>抖音</option>
-              </select>
-            </div>
-            <div>
-              <label className='block text-xs font-medium text-gray-700 dark:text-gray-300 mb-1'>
-                房间ID
-              </label>
-              <input
-                type='text'
-                value={editingSource.roomId}
-                onChange={(e) =>
-                  setEditingSource((prev: any) =>
-                    prev ? { ...prev, roomId: e.target.value } : null
-                  )
-                }
-                className='w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100'
-              />
-            </div>
-          </div>
-          <div className='flex justify-end space-x-2'>
-            <button
-              onClick={() => setEditingSource(null)}
-              className={buttonStyles.secondary}
-            >
-              取消
-            </button>
-            <button
-              onClick={handleEdit}
-              disabled={
-                !editingSource.name ||
-                !editingSource.roomId ||
-                isLoading('editWebLive')
-              }
-              className={`${
-                !editingSource.name ||
-                !editingSource.roomId ||
-                isLoading('editWebLive')
-                  ? buttonStyles.disabled
-                  : buttonStyles.success
-              }`}
-            >
-              {isLoading('editWebLive') ? '保存中...' : '保存'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      <div className='border border-gray-200 dark:border-gray-700 rounded-lg overflow-auto'>
-        <table className='min-w-full divide-y divide-gray-200 dark:divide-gray-700'>
-          <thead className='bg-gray-50 dark:bg-gray-900'>
-            <tr>
-              <th className='px-3 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase'>
-                名称
-              </th>
-              <th className='hidden sm:table-cell px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase'>
-                直播类型
-              </th>
-              <th className='hidden sm:table-cell px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase'>
-                房间ID
-              </th>
-              <th className='px-3 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase'>
-                状态
-              </th>
-              <th className='px-3 sm:px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase'>
-                操作
-              </th>
-            </tr>
-          </thead>
-          <tbody className='divide-y divide-gray-200 dark:divide-gray-700'>
-            {webLiveSources.map((source) => (
-              <tr
-                key={source.key}
-                className='hover:bg-gray-50 dark:hover:bg-gray-800'
-              >
-                <td className='px-3 sm:px-6 py-4 text-sm text-gray-900 dark:text-gray-100'>
-                  <div>{source.name}</div>
-                  <div className='sm:hidden text-xs text-gray-500 dark:text-gray-400 mt-1'>
-                    {source.platform === 'huya'
-                      ? '虎牙'
-                      : source.platform === 'bilibili'
-                      ? '哔哩哔哩'
-                      : source.platform === 'douyin'
-                      ? '抖音'
-                      : source.platform}{' '}
-                    · {source.roomId}
-                  </div>
-                </td>
-                <td className='hidden sm:table-cell px-6 py-4 text-sm text-gray-900 dark:text-gray-100'>
-                  {source.platform === 'huya'
-                    ? '虎牙'
-                    : source.platform === 'bilibili'
-                    ? '哔哩哔哩'
-                    : source.platform === 'douyin'
-                    ? '抖音'
-                    : source.platform}
-                </td>
-                <td className='hidden sm:table-cell px-6 py-4 text-sm text-gray-900 dark:text-gray-100'>
-                  {source.roomId}
-                </td>
-                <td className='px-3 sm:px-6 py-4 whitespace-nowrap'>
-                  <span
-                    className={`px-2 py-1 text-xs rounded-full whitespace-nowrap ${
-                      !source.disabled
-                        ? 'bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300'
-                        : 'bg-red-100 dark:bg-red-900/20 text-red-800 dark:text-red-300'
-                    }`}
-                  >
-                    {!source.disabled ? '启用中' : '已禁用'}
-                  </span>
-                </td>
-                <td className='px-3 sm:px-6 py-4 text-right text-sm whitespace-nowrap'>
-                  <div className='flex flex-col sm:flex-row gap-1 sm:gap-2 items-end sm:items-center justify-end'>
-                    <button
-                      onClick={() => handleToggle(source.key)}
-                      disabled={isLoading(`toggleWebLive_${source.key}`)}
-                      className={`inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium ${
-                        !source.disabled
-                          ? buttonStyles.roundedDanger
-                          : buttonStyles.roundedSuccess
-                      } ${
-                        isLoading(`toggleWebLive_${source.key}`)
-                          ? 'opacity-50 cursor-not-allowed'
-                          : ''
-                      }`}
-                    >
-                      {!source.disabled ? '禁用' : '启用'}
-                    </button>
-                    {source.from !== 'config' && (
-                      <>
-                        <button
-                          onClick={() => setEditingSource(source)}
-                          disabled={isLoading(`editWebLive_${source.key}`)}
-                          className={`${buttonStyles.roundedPrimary} ${
-                            isLoading(`editWebLive_${source.key}`)
-                              ? 'opacity-50 cursor-not-allowed'
-                              : ''
-                          }`}
-                        >
-                          编辑
-                        </button>
-                        <button
-                          onClick={() => handleDelete(source.key)}
-                          disabled={isLoading(`deleteWebLive_${source.key}`)}
-                          className={`${buttonStyles.roundedSecondary} ${
-                            isLoading(`deleteWebLive_${source.key}`)
-                              ? 'opacity-50 cursor-not-allowed'
-                              : ''
-                          }`}
-                        >
-                          删除
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      <AlertModal
-        isOpen={alertModal.isOpen}
-        onClose={hideAlert}
-        type={alertModal.type}
-        title={alertModal.title}
-        message={alertModal.message}
-        timer={alertModal.timer}
-        showConfirm={alertModal.showConfirm}
-      />
-    </div>
-  );
-};
-
 function AdminPageClient() {
   const { alertModal, showAlert, hideAlert } = useAlertModal();
   const { isLoading, withLoading } = useLoadingState();
@@ -13290,11 +11484,13 @@ function AdminPageClient() {
   const [error, setError] = useState<string | null>(null);
   const [role, setRole] = useState<'owner' | 'admin' | null>(null);
   const [showResetConfigModal, setShowResetConfigModal] = useState(false);
+  const [migrationConfig, setMigrationConfig] = useState<AdminConfig | null>(null);
+  const [tvboxKeys, setTVBoxKeys] = useState<Set<string>>(new Set());
   const [activeKey, setActiveKey] = useState<string>(() => {
     if (typeof window === 'undefined') return 'siteConfig';
-    if (new URLSearchParams(window.location.search).get('section') === 'tvbox')
-      return 'tvbox';
-    return localStorage.getItem('admin_active_section') || 'siteConfig';
+    const section = new URLSearchParams(window.location.search).get('section');
+    if (section && sourceSection(section) === 'tvbox') return 'tvbox';
+    return sourceSection(localStorage.getItem('admin_active_section') || 'siteConfig');
   });
   // PC 内容区滚动容器，切换区块时回到顶部
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
@@ -13314,7 +11510,14 @@ function AdminPageClient() {
       }
 
       const data = (await response.json()) as AdminConfigResult;
-      setConfig(data.Config);
+      const keys = data.Role === 'owner' ? subscriptionKeys(data.Config) : new Set(data.TVBoxKeys);
+      setMigrationConfig(data.Config);
+      setConfig({
+        ...data.Config,
+        SourceConfig: (data.Config.SourceConfig || []).filter((s) => keys.has(s.key)),
+        LiveConfig: (data.Config.LiveConfig || []).filter((s) => keys.has(s.key)),
+      });
+      setTVBoxKeys(keys);
       setRole(data.Role);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '获取配置失败';
@@ -13406,7 +11609,7 @@ function AdminPageClient() {
     if (typeof window !== 'undefined') {
       localStorage.setItem('admin_active_section', key);
       const url = new URL(window.location.href);
-      if (key === 'tvbox' || url.searchParams.get('section') === 'tvbox') {
+      if (key === 'tvbox' || sourceSection(url.searchParams.get('section') || '') === 'tvbox') {
         if (key === 'tvbox') url.searchParams.set('section', key);
         else url.searchParams.delete('section');
         window.history.replaceState(window.history.state, '', url);
@@ -13521,11 +11724,11 @@ function AdminPageClient() {
     {
       key: 'configFile',
       group: '系统维护',
-      title: '配置文件',
+      title: '配置维护',
       ownerOnly: true,
       icon: <FileText size={20} className={navIconClass} />,
       render: () => (
-        <ConfigFileComponent config={config} refreshConfig={fetchConfig} />
+        <p className='text-sm text-zinc-400'>请在「TVBox 片源」管理订阅。重置配置前请先备份站点数据。</p>
       ),
     },
     {
@@ -13580,47 +11783,19 @@ function AdminPageClient() {
       ),
     },
     {
-      key: 'videoSource',
-      group: '常用',
-      title: '视频源',
-      icon: <Video size={20} className={navIconClass} />,
-      render: () => (
-        <VideoSourceConfig config={config} refreshConfig={fetchConfig} />
-      ),
-    },
-    {
       key: 'tvbox',
       group: '常用',
-      title: 'TVBox 订阅',
-      ownerOnly: true,
+      title: 'TVBox 片源',
       icon: <Rss size={20} className={navIconClass} />,
-      render: () => (
-        <TVBoxPanel subs={config?.TVBoxSubscriptions} refresh={fetchConfig} />
-      ),
-    },
-    {
-      key: 'sourceScriptLab',
-      group: '内容与播放',
-      title: '视频源脚本',
-      icon: <Bot size={20} className={navIconClass} />,
-      render: () => <VideoSourceScriptLab />,
-    },
-    {
-      key: 'liveSource',
-      group: '常用',
-      title: '电视直播',
-      icon: <Tv size={20} className={navIconClass} />,
-      render: () => (
-        <LiveSourceConfig config={config} refreshConfig={fetchConfig} />
-      ),
-    },
-    {
-      key: 'webLive',
-      group: '内容与播放',
-      title: '网络直播',
-      icon: <Globe size={20} className={navIconClass} />,
-      render: () => (
-        <WebLiveConfig config={config} refreshConfig={fetchConfig} />
+      render: () => config && (
+        <TVBoxManager
+          config={migrationConfig ?? config}
+          owner={role === 'owner'}
+          keys={tvboxKeys}
+          refresh={fetchConfig}
+          video={<VideoSourceConfig subscribed={tvboxKeys} config={config} refreshConfig={fetchConfig} />}
+          live={<LiveSourceConfig subscribed={tvboxKeys} config={config} refreshConfig={fetchConfig} />}
+        />
       ),
     },
     {
@@ -13704,26 +11879,6 @@ function AdminPageClient() {
           <AdminSections {...sections} onSelect={selectSection} />
           <div ref={contentScrollRef} className='min-w-0 flex-1 pb-16 lg:overflow-y-auto lg:pr-3'>
             <h2 className='mb-5 hidden text-lg font-semibold text-white lg:block'>{active.title}</h2>
-            {active.key === 'videoSource' && (config?.SourceConfig?.length ?? 0) > 50 && (
-              <p className='mb-4 text-sm text-amber-300'>
-                视频源较多，精简后可加快搜索和优选速度。
-              </p>
-            )}
-            {active.key === 'videoSource' &&
-              (role === 'owner' ? (
-                <button
-                  type='button'
-                  className='mb-4 inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500'
-                  onClick={() => selectSection('tvbox')}
-                >
-                  <Plus size={16} aria-hidden='true' />
-                  添加 TVBox 源
-                </button>
-              ) : (
-                <p className='mb-4 text-sm text-zinc-400'>
-                  仅站长可添加和管理 TVBox 订阅。
-                </p>
-              ))}
             {active.render()}
             {config && role === 'owner' && active.key === 'configFile' && (
               <div className='mt-8 flex flex-wrap items-center gap-3 border-t border-white/10 pt-5'>

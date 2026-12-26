@@ -1,9 +1,10 @@
 /* eslint-disable no-constant-condition */
 
+import type { AdminConfig } from '@/lib/admin.types';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
-import { fetchLive } from '@/lib/live-http';
 import { boxResponse, publicHttp, readBox } from '@/lib/server/box-http';
+import { findActiveSource } from '@/lib/tvbox-policy';
 
 const defaultUA = 'AptvPlayer/1.4.10';
 
@@ -11,7 +12,9 @@ export const DEFAULT_LIVE_REFRESH_INTERVAL_HOURS = 12;
 
 let lastGlobalLiveRefreshTime = 0;
 
-export function getLiveRefreshIntervalHours(refreshIntervalHours?: number): number {
+export function getLiveRefreshIntervalHours(
+  refreshIntervalHours?: number
+): number {
   const normalizedInterval = Number(refreshIntervalHours);
 
   if (!Number.isFinite(normalizedInterval) || normalizedInterval <= 0) {
@@ -49,90 +52,83 @@ export interface LiveChannels {
   };
 }
 
-const cachedLiveChannels: { [key: string]: LiveChannels } = {};
+type LiveSource = NonNullable<AdminConfig['LiveConfig']>[number];
+const cachedLiveChannels = new Map<
+  string,
+  { identity: string; data: LiveChannels }
+>();
+
+// Migration preserves the user-facing key, but the channel list may now
+// require stricter parsing or a different EPG or feed URL.
+function liveIdentity(source: LiveSource) {
+  return JSON.stringify([source.tvboxKey, source.url, source.ua, source.epg]);
+}
 
 export function deleteCachedLiveChannels(key: string) {
-  delete cachedLiveChannels[key];
+  cachedLiveChannels.delete(key);
 }
 
 export async function getCachedLiveChannels(
   key: string
 ): Promise<LiveChannels | null> {
-  if (!cachedLiveChannels[key]) {
-    const config = await getConfig();
-    const liveInfo = config.LiveConfig?.find((live) => live.key === key);
-    if (!liveInfo) {
-      return null;
-    }
-    const channelNum = await refreshLiveChannels(liveInfo);
-    if (channelNum === 0) {
-      return null;
-    }
+  const config = await getConfig();
+  const liveInfo = findActiveSource(config, config.LiveConfig, key);
+  if (!liveInfo) return null;
+  const identity = liveIdentity(liveInfo);
+  const existing = cachedLiveChannels.get(key);
+  if (existing?.identity === identity)
+    return existing.data.channelNumber ? existing.data : null;
+  const channelNum = await refreshLiveChannels(liveInfo);
+  if (!channelNum) return null;
+  const current = await getConfig();
+  const active = findActiveSource(current, current.LiveConfig, key);
+  if (!active || liveIdentity(active) !== identity) return null;
+  if (current === config && liveInfo.channelNumber !== channelNum) {
     liveInfo.channelNumber = channelNum;
     await db.saveAdminConfig(config);
   }
-  return cachedLiveChannels[key] || null;
+  const updated = cachedLiveChannels.get(key);
+  return updated?.identity === identity ? updated.data : null;
 }
 
-export async function refreshLiveChannels(liveInfo: {
-  key: string;
-  name: string;
-  url: string;
-  ua?: string;
-  epg?: string;
-  from: 'config' | 'custom';
-  channelNumber?: number;
-  disabled?: boolean;
-}): Promise<number> {
-  if (cachedLiveChannels[liveInfo.key]) {
-    delete cachedLiveChannels[liveInfo.key];
-  }
+export async function refreshLiveChannels(
+  liveInfo: LiveSource
+): Promise<number> {
+  const identity = liveIdentity(liveInfo);
   const ua = liveInfo.ua || defaultUA;
-  const imported = liveInfo.key.startsWith('tb_live_');
-  let data: string;
-  if (imported) {
-    data = (await readBox(liveInfo.url, { ua, limit: 5 * 1024 * 1024 })).text;
-  } else {
-    const response = await fetchLive(liveInfo.url, ua);
-    if (!response.ok) {
-      const mitigated = response.headers.get('cf-mitigated');
-      throw new Error(
-        `直播源请求失败: HTTP ${response.status}${mitigated ? ' (Cloudflare challenge)' : ''}, ua=${ua}`
-      );
-    }
-    data = await response.text();
-  }
+  const { text: data } = await readBox(liveInfo.url, {
+    ua,
+    limit: 5 * 1024 * 1024,
+  });
   const result = isM3UContent(data)
     ? parseM3U(liveInfo.key, data)
     : parseTxtLive(liveInfo.key, data);
-  if (imported) {
-    result.channels = result.channels.filter((channel) => {
-      channel.url = publicHttp(channel.url, liveInfo.url);
-      channel.logo = publicHttp(channel.logo, liveInfo.url);
-      return Boolean(channel.url);
-    });
-  }
-  const epgUrl = imported
-    ? publicHttp(liveInfo.epg || result.tvgUrl, liveInfo.url)
-    : liveInfo.epg || result.tvgUrl;
+  result.channels = result.channels.filter((channel) => {
+    channel.url = publicHttp(channel.url, liveInfo.url);
+    channel.logo = publicHttp(channel.logo, liveInfo.url);
+    return Boolean(channel.url);
+  });
+  const epgUrl = publicHttp(liveInfo.epg || result.tvgUrl, liveInfo.url);
   const tvgIds = result.channels
     .map((channel) => channel.tvgId)
     .filter((tvgId) => tvgId);
-  const epgs = await parseEpg(epgUrl, liveInfo.ua || defaultUA, tvgIds, imported);
-  cachedLiveChannels[liveInfo.key] = {
-    channelNumber: result.channels.length,
-    channels: result.channels,
-    epgUrl: epgUrl,
-    epgs: epgs,
-  };
+  const epgs = await parseEpg(epgUrl, liveInfo.ua || defaultUA, tvgIds);
+  cachedLiveChannels.set(liveInfo.key, {
+    identity,
+    data: {
+      channelNumber: result.channels.length,
+      channels: result.channels,
+      epgUrl: epgUrl,
+      epgs: epgs,
+    },
+  });
   return result.channels.length;
 }
 
 async function parseEpg(
   epgUrl: string,
   ua: string,
-  tvgIds: string[],
-  imported = false
+  tvgIds: string[]
 ): Promise<{
   [key: string]: {
     start: string;
@@ -150,9 +146,7 @@ async function parseEpg(
   } = {};
 
   try {
-    const response = imported
-      ? (await boxResponse(epgUrl, { ua, timeout: 15000 })).res
-      : await fetchLive(epgUrl, ua);
+    const { res: response } = await boxResponse(epgUrl, { ua, timeout: 15000 });
     if (!response.ok) {
       return {};
     }

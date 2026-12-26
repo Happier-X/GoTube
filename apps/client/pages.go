@@ -333,9 +333,9 @@ func (a *app) openHistoryEntry(entry libraryEntry) {
 func (a *app) homeNav() {
 	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 		for _, link := range []struct{ title, path string }{
-			{"我的收藏", "/favorites"}, {"观看历史", "/history"}, {"电视直播", "/live"}, {"直链播放", "/direct"}, {"高级推荐", "/advanced"}, {"短剧", "/short-drama"},
+			{"我的收藏", "/favorites"}, {"观看历史", "/history"}, {"电视直播", "/live"}, {"短剧", "/short-drama"},
 		} {
-			if runtime.GOOS == "android" && (link.path == "/live" || link.path == "/advanced") {
+			if runtime.GOOS == "android" && link.path == "/live" {
 				continue
 			}
 			ui.Button(link.title).Style(touchStyle).OnClick(func() { a.router.Push(link.path) })
@@ -668,26 +668,6 @@ func (a *app) favoriteButton(detail *searchResult) {
 		})
 	})
 	ui.Show(func() bool { return problem.Get() != "" }, func() { ui.Text(problem).Style(dangerStyle) })
-}
-
-func (a *app) directPage() {
-	address, playing := ui.NewSignal(""), ui.NewSignal("")
-	ui.Column().Style(pageStyle, a.playPageStyle()).Children(func() {
-		ui.Show(func() bool { return !a.fullscreen.Get() }, func() {
-			a.backButton()
-			a.contentTitle("直链播放")
-			ui.TextInput(address).Placeholder("https://…").Autocorrect(false).
-				Label("视频地址").Style(s.Width(s.Fill), s.MinHeight(48))
-			ui.PrimaryButton("播放").Style(primaryStyle).OnClick(func() {
-				playing.Set(strings.TrimSpace(address.Get()))
-			})
-		})
-		ui.Dynamic(func() {
-			if video := playing.Get(); video != "" {
-				a.playVideo(video, false, "直链播放")
-			}
-		})
-	})
 }
 
 func (a *app) livePage(source string) {

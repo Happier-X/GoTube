@@ -34,7 +34,7 @@ interface DuanjuSource {
 }
 
 // 观影前保存的浏览快照，返回后恢复到上一步操作位置
-const DUANJU_STATE_KEY = 'duanju_state';
+const DUANJU_STATE_KEY = 'duanju_tvbox_state';
 
 interface DuanjuSnapshot {
   sources: DuanjuSource[];
@@ -185,7 +185,7 @@ function DuanjuPageClient() {
     }
   }, []);
 
-  // 加载包含短剧分类的采集源
+  // 加载包含短剧分类的 TVBox 片源
   useEffect(() => {
     if (!restoreChecked) return;
 
@@ -221,7 +221,7 @@ function DuanjuPageClient() {
     setSelectedSource(sourceKey);
     setCategories([]);
     setSelectedParentCategory('');
-    // 先用采集源标记的短剧分类直接拉列表，分类加载后再细化选择
+    // 先用 TVBox 片源标记的短剧分类直接拉列表，分类加载后再细化选择
     setSelectedCategory(source?.typeId || '');
     setCurrentPage(1);
     setVideos([]);
@@ -258,7 +258,7 @@ function DuanjuPageClient() {
             ? getParentCategories(list)
             : [];
           const multiParent = parents.length > 1;
-          // 默认选中采集源标记的短剧分类，没有时取列表默认项
+          // 默认选中 TVBox 片源标记的短剧分类，没有时取列表默认项
           const source = sources.find((item) => item.key === selectedSource);
           const preferred = source?.typeId || '';
 
@@ -285,7 +285,7 @@ function DuanjuPageClient() {
         }
       } catch (error) {
         console.error('Failed to load duanju categories:', error);
-        // 分类加载失败时回退到采集源标记的短剧分类，保证列表可用
+        // 分类加载失败时回退到 TVBox 片源标记的短剧分类，保证列表可用
         const source = sources.find((item) => item.key === selectedSource);
         if (source?.typeId) {
           setSelectedParentCategory('');
@@ -429,7 +429,7 @@ function DuanjuPageClient() {
               短剧
             </h1>
             <p className='text-sm text-gray-500 dark:text-gray-400 mt-1'>
-              浏览所有采集源中的短剧内容
+              浏览 TVBox 订阅中的短剧
             </p>
           </div>
           <Link
@@ -450,13 +450,13 @@ function DuanjuPageClient() {
               <div className='flex items-center justify-center h-12 bg-gray-50/80 rounded-lg border border-gray-200/50 dark:bg-gray-800 dark:border-gray-700'>
                 <Loader2 className='h-5 w-5 animate-spin text-gray-400' />
                 <span className='ml-2 text-sm text-gray-500 dark:text-gray-400'>
-                  加载采集源中...
+                  加载 TVBox 片源…
                 </span>
               </div>
             ) : sources.length === 0 ? (
               <div className='flex items-center justify-center h-12 bg-gray-50/80 rounded-lg border border-gray-200/50 dark:bg-gray-800 dark:border-gray-700'>
                 <span className='text-sm text-gray-500 dark:text-gray-400'>
-                  暂无包含短剧分类的采集源
+                  暂无包含短剧分类的 TVBox 片源
                 </span>
               </div>
             ) : (
@@ -571,7 +571,7 @@ function DuanjuPageClient() {
 
         {selectedSource && !selectedCategory && (
           <div className='text-center text-gray-500 py-8 dark:text-gray-400'>
-            当前采集源暂无短剧分类
+            当前 TVBox 片源暂无短剧分类
           </div>
         )}
 

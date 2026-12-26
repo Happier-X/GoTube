@@ -16,9 +16,12 @@ export type PhoneRule = {
 export type PhoneApproval = { sha256: string; hosts: string[] };
 export type PhoneSpider = PhoneRule & PhoneApproval;
 export const phoneApi = 'https://mobile.tvbox.invalid/';
+// Internal identifier only. This subscription never makes a network request.
+export const localBox = 'local:legacy';
 
 export type BoxRow = {
   key: string;
+  reuse?: { key: string; name: string; disabled: boolean };
   name: string;
   kind: BoxKind;
   url: string;
@@ -50,3 +53,16 @@ export const boxNames: Record<BoxKind, string> = {
   live: '直播',
   unknown: '未知',
 };
+
+// TVBox plugins and T4 return episode identifiers that must be resolved before playback.
+export function isDeferredTVBoxSource(source?: string) {
+  return /^tb_(t4|js|drpy|jar)_[a-f0-9]{20}$/.test(source || '');
+}
+
+// Android 1.9.64 expects the old path in episode lists. Both formats use the TVBox resolver.
+export function tvboxPlayPath(raw: string) {
+  if (!/^\/api\/(?:tvbox|source-script)\/play\?/.test(raw)) return null;
+  const query = new URLSearchParams(raw.slice(raw.indexOf('?') + 1));
+  query.set('format', 'json');
+  return '/api/tvbox/play?' + query;
+}

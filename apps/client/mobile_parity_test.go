@@ -35,7 +35,7 @@ func TestMobileMenuAccessAndBack(t *testing.T) {
 	c.WatchRoom.Enabled = true
 	cfg.Set(c)
 	tt.Advance(time.Second)
-	if !tt.HasText("管理面板") || !tt.HasText("网络直播") || !tt.HasText("观影室") || tt.HasText("离线下载") {
+	if !tt.HasText("管理面板") || tt.HasText("网络直播") || tt.HasText("高级推荐") || !tt.HasText("观影室") || tt.HasText("离线下载") {
 		t.Fatal(tt.Texts())
 	}
 	if err := tt.Click("首页"); err != nil {
@@ -181,21 +181,24 @@ func TestMobileQRBoundary(t *testing.T) {
 	}
 }
 
-func TestMobileScriptResolution(t *testing.T) {
+func TestMobileTVBoxResolution(t *testing.T) {
 	c := newAPIClient("https://site.example", "session")
 	calls := 0
 	c.http = &http.Client{Transport: updateRoundTrip(func(r *http.Request) (*http.Response, error) {
 		calls++
-		if r.URL.Host != "site.example" || r.URL.Path != "/api/source-script/play" || r.URL.Query().Get("format") != "json" || r.URL.Query().Get("key") != "a+b" || r.Header.Get("Authorization") != "Bearer session" {
+		if r.URL.Host != "site.example" || r.URL.Path != "/api/tvbox/play" || r.URL.Query().Get("format") != "json" || r.URL.Query().Get("key") != "tvbox:a+b" || r.Header.Get("Authorization") != "Bearer session" {
 			t.Fatal("request contract")
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"url":"https://cdn.example/index.m3u8","qualities":[{"name":"高","url":"https://cdn.example/h.m3u8"},{"name":"坏","url":"file:///test"}]}`))}, nil
 	})}
-	d := searchResult{Episodes: []string{"/api/source-script/play?key=a%2Bb", "https://other.example/api/source-script/play?key=b"}}
-	if err := c.resolveScript(context.Background(), &d, 0); err != nil || len(d.qualities) != 1 || d.Episodes[0] != "https://cdn.example/index.m3u8" {
+	d := searchResult{Source: "a+b", ID: "42", Episodes: []string{"/api/source-script/play?key=tvbox%3Aa%2Bb&sourceId=42&episodeIndex=0", "https://other.example/api/tvbox/play?key=tvbox%3Aa%2Bb&sourceId=42&episodeIndex=1", "/api/tvbox/play?key=tvbox%3Aother&sourceId=42&episodeIndex=2"}}
+	if c.resolveTVBoxEpisode(t.Context(), &d, 2) == nil || calls != 0 {
+		t.Fatal("cross-source TVBox resolution")
+	}
+	if err := c.resolveTVBoxEpisode(context.Background(), &d, 0); err != nil || len(d.qualities) != 1 || d.Episodes[0] != "https://cdn.example/index.m3u8" {
 		t.Fatalf("resolve = %v", err)
 	}
-	if c.resolveScript(context.Background(), &d, 1) == nil || calls != 1 {
+	if c.resolveTVBoxEpisode(context.Background(), &d, 1) == nil || calls != 1 {
 		t.Fatal("off-site request")
 	}
 }

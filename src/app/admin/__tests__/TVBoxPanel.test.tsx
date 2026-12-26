@@ -1,6 +1,56 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import TVBoxPanel from '../TVBoxPanel';
+import { localBox } from '@/lib/tvbox';
+
+it('previews local sources without auto-selecting anything or leaking their addresses', async () => {
+  const original = global.fetch;
+  const refresh = jest.fn().mockResolvedValue(undefined);
+  const eligible = {
+    name: '原片库',
+    key: 'tb_cms_test',
+    kind: 'cms',
+    url: 'https://example.org/vod?token=hidden',
+    reuse: { key: 'old', name: '原片库', disabled: true },
+  };
+  const fetchMock = jest
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        version: 'snapshot',
+        folders: [],
+        rows: [
+          eligible,
+          { key: 'conflict', kind: 'live', name: '冲突源', reason: '地址冲突' },
+        ],
+      }),
+    })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true }) });
+  global.fetch = fetchMock;
+  try {
+    render(<TVBoxPanel hasLegacy refresh={refresh} />);
+    fireEvent.click(screen.getByRole('button', { name: '迁移旧源' }));
+    const box = await screen.findByLabelText(/原片库/);
+    expect(box).not.toBeChecked();
+    expect(screen.getByLabelText(/冲突源/)).toBeDisabled();
+    expect(screen.getByText(/保持停用/)).toBeVisible();
+    expect(screen.queryByText('定时更新')).toBeNull();
+    expect(screen.queryByText(/token=hidden/)).toBeNull();
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole('button', { name: '迁移所选 (1)' }));
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({
+      action: 'import',
+      keys: [eligible.key],
+      url: localBox,
+      auto: false,
+      version: 'snapshot',
+    });
+  } finally {
+    global.fetch = original;
+  }
+});
 
 it('requires a reviewed plugin pin before a phone-only source can be imported', async () => {
   const original = global.fetch;

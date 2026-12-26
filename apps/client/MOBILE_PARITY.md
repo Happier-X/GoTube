@@ -36,7 +36,7 @@
 |07|脚本清晰度、/api/danmaku/match 和 comment 的定时文字、文档选择器导入 UTF-8 SRT/VTT/ASS 文本、系统投屏设置。mobile_manage.go 提供站点 HLS 离线任务的创建、查看、重试与删除|测试字幕时间轴和弹幕定位。无 ASS 排版、滚动弹幕、完整弹幕搜索与过滤、音轨选择、DLNA 控制、本机离线播放。系统投屏能力取决于 ROM|
 |08|mobile_login.go 与 mobile_account.go 按 server-config 展示注册、邀请码和 Telegram。官方 camera 识别同源 HTTPS /qr-login，人工确认或拒绝|测试二维码跨站、重复参数、Telegram 会话解码。需相机权限，未做扫码或 Bot 联调。OIDC 与 Turnstile 仍需网页|
 |09|账号密码、邮件通知、/api/auth/devices 登录设备及撤销。保留 TVBox、主题和云端布尔设置|未接入全部订阅选项、绑定服务与主题高级设置|
-|10|保留源站来源、关键字、分类及页码，脚本地址经同源 /api/source-script/play?format=json 解析|测试拒绝跨站解析、保留查询参数与过滤非法清晰度。未接入所有脚本自定义选项|
+|10|保留 TVBox 站点、关键字、分类及页码，按需经同源 /api/tvbox/play 解析|校验站点、片源、影片与集数，兼容旧版 TVBox 分集链接|
 |11|mobile_ai.go 按首页、视频和播放权限接 /api/ai/chat，支持普通、流式文本与取消|测试 SSE 和 JSON 解析。未渲染工具调用卡片或持久对话|
 |12|mobile_short.go 独立竖屏布局、切集、换源、自动续集、更多推荐和历史 is_duanju 标记|测试小数秒与历史标记。未实现纵向滑动切集或预加载|
 |13|pages.go、mobile_live.go 增加分组、按 tvgId 获取 /api/live/epg、退出释放播放|未做直播预检、全量台标和收藏体验对齐|

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -64,7 +63,7 @@ func TestPhoneIntegrationIsolation(t *testing.T) {
 		})
 	}, 320, 700)
 	defer tt.Close()
-	if tt.HasText("数据迁移 · 站长") || !tt.HasText("来源脚本管理") || tt.Click("邮件配置") != nil {
+	if tt.HasText("数据迁移 · 站长") || tt.HasText("来源脚本管理") || tt.Click("邮件配置") != nil {
 		t.Fatal("admin sections")
 	}
 	tt.Advance(time.Second)
@@ -101,11 +100,7 @@ func TestPhoneMigrationBoundaries(t *testing.T) {
 				t.Fatal("bad payload")
 			}
 			return updateResponse(200, `{"importedUsers":2}`), nil
-		case "/api/admin/source-script":
-			if r.Method != "GET" {
-				t.Fatal("script execution requested")
-			}
-			return updateResponse(200, `{"items":[{"id":"one","name":"name","code":"should-never-reach-ui","enabled":true}]}`), nil
+
 		}
 		t.Fatal("unexpected path")
 		return nil, nil
@@ -136,10 +131,5 @@ func TestPhoneMigrationBoundaries(t *testing.T) {
 	cleanPickedBackup(dir, dest)
 	if _, err := os.Stat(dest); err != nil {
 		t.Fatal("original file removed")
-	}
-	list, err := c.scriptSummaries(t.Context())
-	raw, _ := json.Marshal(list)
-	if err != nil || len(list) != 1 || strings.Contains(string(raw), "should-never-reach-ui") {
-		t.Fatal("metadata only")
 	}
 }

@@ -2,7 +2,7 @@
 
 'use client';
 
-import { ArrowLeft, FileText, Keyboard, Link2, Loader2, Play, RefreshCw, Search, Sparkles, Star, Users, X } from 'lucide-react';
+import { ArrowLeft, FileText, Keyboard, Loader2, Play, RefreshCw, Search, Sparkles, Star, Users, X } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Suspense,
@@ -103,8 +103,10 @@ import {
   convertSubtitleFileToVttObjectUrl,
   CUSTOM_SUBTITLE_ACCEPT,
 } from '@/lib/subtitle-converter';
+import { resolveBoxMedia } from '@/lib/tvbox-play.client';
+import { isDeferredTVBoxSource as isLazyDetailSource, tvboxPlayPath } from '@/lib/tvbox';
 import { DanmakuFilterConfig, EpisodeFilterConfig, SearchResult } from '@/lib/types';
-import { base58Decode, getVideoResolutionFromM3u8 } from '@/lib/utils';
+import { getVideoResolutionFromM3u8 } from '@/lib/utils';
 import { useEnableAIComments } from '@/hooks/useEnableAIComments';
 import { useEnableComments } from '@/hooks/useEnableComments';
 import {
@@ -268,19 +270,17 @@ function shortenUrlForLog(url?: string): string {
  * 初始化加载动画（后台「个性化配置 → 初始化加载样式」可切换旧版/方格/魔法阵）
  *
  * 步骤按真实入口生成，不是固定四步：
- *   directplay 入口 → 直链 → 就绪（两步，不经优选）
  *   其余入口       → 搜索/详情 → 优选 → 就绪（优选会被优选开关整个跳过）
  * 「搜索」用于没带 source/id 的入口，「详情」用于带 source+id 的入口，
  * 两者是第一步的两副面孔，不是先后两步。
  *
  * 款式本身见 components/LoadingStyle。
  * -------------------------------------------------------------------------- */
-type LoadingStepKey = 'search' | 'detail' | 'direct' | 'prefer' | 'ready';
+type LoadingStepKey = 'search' | 'detail' | 'prefer' | 'ready';
 
 const LOADING_STEP_META: Record<LoadingStepKey, LoadingStep> = {
   search: { label: '搜索', icon: <Search /> },
   detail: { label: '详情', icon: <FileText /> },
-  direct: { label: '直链', icon: <Link2 /> },
   prefer: { label: '优选', icon: <Star /> },
   ready: { label: '就绪', icon: <Play /> },
 };
@@ -316,8 +316,6 @@ function PlayPageClient() {
   // 状态变量（State）
   // -----------------------------------------------------------------------------
   const [loading, setLoading] = useState(true);
-  // 初始阶段/文案按入口定：带 source+id 是「获取详情」，directplay 是「准备直链」，
-  // 都不该在首帧闪一下「搜索」（详见 initAll 里对应的赋值点）。
   const [loadingStage, setLoadingStage] = useState<
     'searching' | 'preferring' | 'fetching' | 'ready'
   >(() =>
@@ -326,9 +324,7 @@ function PlayPageClient() {
       : 'searching'
   );
   const [loadingMessage, setLoadingMessage] = useState(() =>
-    searchParams.get('source') === 'directplay'
-      ? '🎬 正在准备直链播放...'
-      : searchParams.get('source') && searchParams.get('id')
+    searchParams.get('source') && searchParams.get('id')
         ? '🎬 正在获取视频详情...'
         : '🔍 正在搜索播放源...'
   );
@@ -728,10 +724,6 @@ function PlayPageClient() {
   // 当前源和ID - source 直接存储完整格式
   const [currentSource, setCurrentSource] = useState(searchParams.get('source') || '');
   const [currentId, setCurrentId] = useState(searchParams.get('id') || '');
-  const isDirectPlay = currentSource === 'directplay';
-
-  const isLazyDetailSource = (source?: string) =>
-    Boolean(source && source.startsWith('script:'));
 
   // 搜索所需信息
   const [searchTitle] = useState(searchParams.get('stitle') || '');
@@ -905,7 +897,6 @@ function PlayPageClient() {
   // 自动加载指定集数弹幕的统一入口（剧集切换与播放器插件就绪共用，内部去重）
   // 返回 'done' 表示该集已处理（含已弹出选择弹窗）；'retry' 表示因弹幕插件未就绪等原因放弃，待插件就绪后可重新触发
   const loadDanmakuForEpisode = async (episodeIndex: number, retryCount = 0): Promise<'done' | 'retry'> => {
-    if (isDirectPlay) return 'done';
 
     // 检查是否禁用了自动加载弹幕
     if (isDanmakuAutoLoadDisabled()) {
@@ -965,10 +956,6 @@ function PlayPageClient() {
   useEffect(() => {
     // 等待初始化完成（播放记录恢复完成）
     if (loading) {
-      return;
-    }
-
-    if (isDirectPlay) {
       return;
     }
 
@@ -1321,17 +1308,11 @@ function PlayPageClient() {
     danmakuEpisodeLoaderRef.current = loadDanmakuForCurrentEpisode;
 
     loadDanmakuForEpisode(currentEpisodeIndex);
-  }, [currentEpisodeIndex, videoTitle, loading, isDirectPlay]);
+  }, [currentEpisodeIndex, videoTitle, loading]);
 
   // 获取 TMDB 分集映射
   useEffect(() => {
     const resolveTmdbSeries = async () => {
-      if (isDirectPlay) {
-        setTmdbEpisodeNames([]);
-        setResolvedTmdbIdStr(null);
-        return;
-      }
-
       // 检查是否禁用背景图
       if (typeof window !== 'undefined') {
         const disabled = localStorage.getItem('tmdb_backdrop_disabled');
@@ -1387,7 +1368,7 @@ function PlayPageClient() {
     };
 
     resolveTmdbSeries();
-  }, [videoTitle, isDirectPlay]);
+  }, [videoTitle]);
 
   // 复用背景请求解析出的 tmdbId，拉取该剧集当前季的分集名称（懒加载，按需触发）
   const loadTmdbEpisodeNames = useCallback(
@@ -1542,7 +1523,6 @@ function PlayPageClient() {
   // 弹幕优先（单季动漫）：先等弹幕自动装填「尘埃落定」，且仅在弹幕未产出可用标题时才降级拉 TMDB。
   // 手动「弹幕优先」时完全不搜 TMDB；手动指定 TMDB 时用指定的 id/季。
   useEffect(() => {
-    if (isDirectPlay) return;
     if (episodeTitleFetchDisabled) return;
     if (titleCorrection.preferDanmaku) return; // 弹幕优先：不搜 TMDB
     if (!detail) return; // 等类型判定就绪，避免误判非动漫而抢先拉 TMDB
@@ -1553,7 +1533,6 @@ function PlayPageClient() {
     }
     loadTmdbEpisodeNames(effectiveTmdbIdStr, titleCorrection.season);
   }, [
-    isDirectPlay,
     episodeTitleFetchDisabled,
     titleCorrection.preferDanmaku,
     titleCorrection.season,
@@ -1642,14 +1621,9 @@ function PlayPageClient() {
     }
     return [];
   }, [preferTmdbNames, danmakuRichNames, tmdbRichNames]);
-  const directEpisodeLabel = detail?.episodes_titles?.[currentEpisodeIndex] || '直链';
-  const shouldShowEpisodeLabel = totalEpisodes > 1 || isDirectPlay;
-  const episodeLabel = isDirectPlay
-    ? directEpisodeLabel
-    : detail?.episodes_titles?.[currentEpisodeIndex] || `第 ${currentEpisodeIndex + 1} 集`;
-  const playerEpisodeLabel = isDirectPlay
-    ? directEpisodeLabel
-    : `第${currentEpisodeIndex + 1}集`;
+  const shouldShowEpisodeLabel = totalEpisodes > 1;
+  const episodeLabel = detail?.episodes_titles?.[currentEpisodeIndex] || `第 ${currentEpisodeIndex + 1} 集`;
+  const playerEpisodeLabel = `第${currentEpisodeIndex + 1}集`;
 
   const loadSavedPlaybackRate = () => {
     if (typeof window === 'undefined') {
@@ -1923,32 +1897,10 @@ function PlayPageClient() {
       ) => Promise<boolean>)
     | null
   >(null);
-  // 直链播放时 CORS 失败的原始 URL，用于显示"使用代理播放"按钮
-  const [corsFailedUrl, setCorsFailedUrl] = useState<string | null>(null);
   // 标记当前视频是否已经尝试过代理（防止 415→直连→失败→代理 的无限循环）
   const proxyAttemptedRef = useRef(false);
   const videoUrlRequestSeqRef = useRef(0);
   const lastVideoRequestKeyRef = useRef<string | null>(null);
-
-  // 直链代理域名记忆：检查某个域名是否需要代理
-  const isDirectplayDomainProxied = (url: string): boolean => {
-    try {
-      const domain = new URL(url).hostname;
-      const domains: string[] = JSON.parse(localStorage.getItem('directplay_proxy_domains') || '[]');
-      return domains.includes(domain);
-    } catch { return false; }
-  };
-  // 将域名记录到代理列表
-  const addDirectplayProxyDomain = (url: string) => {
-    try {
-      const domain = new URL(url).hostname;
-      const domains: string[] = JSON.parse(localStorage.getItem('directplay_proxy_domains') || '[]');
-      if (!domains.includes(domain)) {
-        domains.push(domain);
-        localStorage.setItem('directplay_proxy_domains', JSON.stringify(domains));
-      }
-    } catch { /* ignore */ }
-  };
 
   // 同步自动容错需要的实时数据，避免播放器事件闭包读到旧值。
   useEffect(() => {
@@ -2006,8 +1958,7 @@ function PlayPageClient() {
     autoFallbackArmedRef.current &&
     !autoFallbackSuppressedRef.current &&
     !hasStartedPlaybackRef.current &&
-    !playSync.shouldDisableControls &&
-    currentSourceRef.current !== 'directplay';
+    !playSync.shouldDisableControls;
 
   const getAutoFallbackCandidates = () => {
     const currentKey = `${currentSourceRef.current}-${currentIdRef.current}`;
@@ -2153,7 +2104,6 @@ function PlayPageClient() {
     autoFallbackInFlightRef.current = true;
     clearAutoFallbackTimer();
     setVideoError(null);
-    setCorsFailedUrl(null);
     setAutoFallbackNotice({
       kind: 'switching',
       message: '当前播放源不可用，正在寻找其他播放源…',
@@ -2271,7 +2221,6 @@ function PlayPageClient() {
     setAutoFallbackFailure(null);
     setAutoFallbackNotice(null);
     setVideoError(null);
-    setCorsFailedUrl(null);
     setIsVideoLoading(true);
     if (!videoUrl) {
       // 还没拿到可播放地址（例如直链解析失败），整页重来一次最稳妥。
@@ -3087,13 +3036,8 @@ function PlayPageClient() {
     const results = await runSourceProbes<SourceTestResult>(
       sortedByWeight, preferStrategy, timeoutMs, signal,
       async (source, probeSignal) => {
-        let episodeUrl = episodeProbeUrl(source, episodeIndex);
+        const episodeUrl = episodeProbeUrl(source, episodeIndex);
         if (!episodeUrl) return null;
-        if (source.source === 'directplay' && !source.proxyMode &&
-          isDirectplayDomainProxied(episodeUrl)) {
-          const tokenParam = proxyToken ? `&token=${encodeURIComponent(proxyToken)}` : '';
-          episodeUrl = `/api/proxy-m3u8?url=${encodeURIComponent(episodeUrl)}&source=directplay${tokenParam}`;
-        }
         const testResult = await getVideoResolutionFromM3u8(episodeUrl, timeoutMs, probeSignal);
         return { source, testResult };
       }
@@ -3376,32 +3320,15 @@ function PlayPageClient() {
 
     let newUrl = detailData?.episodes[episodeIndex] || '';
     let nextPlaybackSourceBadge: PlaybackSourceBadge = null;
-    // 脚本源懒加载播放地址需要先请求真实 URL
-    const isSpecialLazyPlayUrl = newUrl.startsWith('/api/source-script/play');
-    if (isSpecialLazyPlayUrl) {
+    const resolvePath = tvboxPlayPath(newUrl);
+    if (resolvePath) {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), AUTO_FALLBACK_SOURCE_TIMEOUT_MS);
       try {
-        // 添加 format=json 参数
-        const separator = newUrl.includes('?') ? '&' : '?';
-        const fetchUrl = `${newUrl}${separator}format=json`;
-
-        const response = await fetch(fetchUrl, { signal: controller.signal });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = await response.json();
-        if (requestSeq !== videoUrlRequestSeqRef.current) {
-          return;
-        }
-        if (data.url) {
-          newUrl = data.url;
-          // 保存清晰度列表
-          if (data.qualities && data.qualities.length > 0) {
-            setVideoQualities(data.qualities);
-          } else {
-            setVideoQualities([]);
-          }
-
-        }
+        const resolved = await resolveBoxMedia(newUrl, detailData?.source || currentSource, controller.signal);
+        if (requestSeq !== videoUrlRequestSeqRef.current) return;
+        newUrl = resolved;
+        setVideoQualities([]);
       } catch (error) {
         if (requestSeq !== videoUrlRequestSeqRef.current) {
           return;
@@ -3549,15 +3476,6 @@ function PlayPageClient() {
           // 如果视频源启用了代理模式,且不是本地下载,则通过代理播放
           newUrl = `/api/proxy/vod/m3u8?url=${encodeURIComponent(newUrl)}&source=${encodeURIComponent(currentSource)}`;
           console.log('使用代理模式播放:', newUrl);
-        } else if (currentSource === 'directplay' && newUrl && isM3u8) {
-          // 直链播放模式：检查 localStorage 是否记录了该域名需要代理
-          if (isDirectplayDomainProxied(newUrl)) {
-            const tokenParam = proxyToken ? `&token=${encodeURIComponent(proxyToken)}` : '';
-            newUrl = `/api/proxy-m3u8?url=${encodeURIComponent(newUrl)}&source=directplay${tokenParam}`;
-            console.log('直链播放（域名已记忆）使用代理模式:', newUrl);
-          } else {
-            console.log('直链播放默认直连模式，不使用代理:', newUrl);
-          }
         } else if (!isM3u8) {
           console.log('非 m3u8 格式，豁免代理框架，直接播放原始URL:', newUrl);
         }
@@ -3759,7 +3677,6 @@ function PlayPageClient() {
     }
 
     setVideoError(null);
-    setCorsFailedUrl(null);
     setVideoLoadingStage('sourceChanging');
     setIsVideoLoading(true);
     setPlayerReady(false);
@@ -4522,65 +4439,8 @@ function PlayPageClient() {
     };
 
     const initAll = async () => {
-      if (currentSource === 'directplay') {
-        if (!currentId) {
-          setError('缺少直链地址');
-          setLoading(false);
-          return;
-        }
-
-        setLoading(true);
-        setLoadingStage('fetching');
-        setLoadingMessage('🎬 正在准备直链播放...');
-
-        let directUrl = '';
-        try {
-          directUrl = base58Decode(currentId);
-        } catch (decodeError) {
-          console.error('直链地址解析失败:', decodeError);
-          setError('直链地址解析失败');
-          setLoading(false);
-          return;
-        }
-
-        const directDetail: SearchResult = {
-          id: currentId,
-          title: '直链播放',
-          poster: '',
-          episodes: [directUrl],
-          episodes_titles: ['直链'],
-          source: 'directplay',
-          source_name: '直链',
-          class: '',
-          year: '',
-          desc: '',
-          type_name: '',
-          douban_id: 0,
-        };
-
-        setNeedPrefer(false);
-        setCurrentSource('directplay');
-        setCurrentId(currentId);
-        setVideoTitle('直链播放');
-        setVideoYear('');
-        setVideoCover('');
-        setVideoDoubanId(0);
-        setDetail(directDetail);
-        setSourceProxyMode(false);
-        setAvailableSources([directDetail]);
-        setCurrentEpisodeIndex(0);
-        setSourceSearchError(null);
-        setSourceSearchLoading(false);
-        setBackgroundSourcesLoading(false);
-
-        const newUrl = new URL(window.location.href);
-        newUrl.searchParams.set('source', 'directplay');
-        newUrl.searchParams.set('id', currentId);
-        newUrl.searchParams.delete('prefer');
-        window.history.replaceState({}, '', newUrl.toString());
-
-        setLoadingStage('ready');
-        setLoadingMessage('✨ 准备就绪，即将开始播放...');
+      if (currentSource === 'directplay' || currentSource === 'short-drama' || currentSource.startsWith('script:')) {
+        setError('原片源已停用，请从 TVBox 订阅中重新搜索');
         setLoading(false);
         return;
       }
@@ -4739,13 +4599,13 @@ function PlayPageClient() {
         setLoadingStage('preferring');
         setLoadingMessage('⚡ 正在优选最佳播放源...');
 
-        // 脚本源详情懒加载，不参与测速
+        // TVBox 待解析的分集标识不能直接测速
         const sourcesToTest = sourcesInfo.filter(
-          (s) => !s.source.startsWith('script:')
+          (s) => !isLazyDetailSource(s.source)
         );
 
         const excludedSources = sourcesInfo.filter((s) =>
-          s.source.startsWith('script:')
+          isLazyDetailSource(s.source)
         );
 
         if (sourcesToTest.length > 0) {
@@ -5029,7 +4889,6 @@ function PlayPageClient() {
       setIsVideoLoading(true);
       setVideoError(null);
       setAutoFallbackFailure(null);
-      setCorsFailedUrl(null);
       proxyAttemptedRef.current = false;
 
       // 记录当前播放进度（仅在同一集数切换时恢复）
@@ -5071,7 +4930,7 @@ function PlayPageClient() {
             AUTO_FALLBACK_TOTAL_TIMEOUT_MS - (Date.now() - autoFallbackStartedAtRef.current)))
           : AUTO_FALLBACK_SOURCE_TIMEOUT_MS);
         try {
-          const detailResponse = await fetch(appendSpecialSourceParam(`/api/source-detail?source=${newSource}&id=${newId}&title=${encodeURIComponent(newTitle)}`), { signal: controller.signal });
+          const detailResponse = await fetch(appendSpecialSourceParam('/api/source-detail?' + new URLSearchParams({ source: newSource, id: String(newId), title: newTitle })), { signal: controller.signal });
           if (detailResponse.ok) {
             const detailData = await detailResponse.json();
             if (!detailData) {
@@ -5637,7 +5496,6 @@ function PlayPageClient() {
   // 预加载下一集弹幕（完全复制 loadDanmakuForCurrentEpisode 的逻辑）
   const preloadNextEpisodeDanmaku = async (nextEpisodeIndex: number) => {
     try {
-      if (isDirectPlay) return;
       if (isDanmakuAutoLoadDisabled()) return;
 
       const title = videoTitleRef.current;
@@ -6827,10 +6685,6 @@ function PlayPageClient() {
                           setVideoError(`HTTP ${statusCode} 错误`);
                         } else {
                           // CORS 错误或其他网络错误
-                          // 如果是直链直连模式（URL 不含代理前缀），记录原始 URL 以便用户一键启用代理
-                          if (currentSourceRef.current === 'directplay' && !url.includes('/api/proxy-m3u8') && !url.includes('/api/proxy/vod/m3u8')) {
-                            setCorsFailedUrl(url);
-                          }
                           setVideoError('无法访问视频源（可能是跨域限制或访问被拒绝）');
                         }
                         return;
@@ -8785,7 +8639,6 @@ function PlayPageClient() {
           // 隐藏换源加载状态
           setIsVideoLoading(false);
           setVideoError(null);
-          setCorsFailedUrl(null);
         });
 
         // 监听视频播放事件，检查是否需要显示播放记录跳转按钮
@@ -9058,9 +8911,6 @@ function PlayPageClient() {
             if (proxyAttemptedRef.current) {
               // 代理已经尝试过（走了 415→直连 的路径），直连也失败了，不再提供代理按钮
               setVideoError('视频无法在浏览器中播放（已尝试代理，格式不兼容）');
-            } else if (currentSourceRef.current === 'directplay' && !currentUrl.includes('/api/proxy-m3u8')) {
-              setCorsFailedUrl(currentUrl);
-              setVideoError('视频播放失败');
             } else {
               setVideoError('视频播放失败');
             }
@@ -9208,9 +9058,7 @@ function PlayPageClient() {
   // 初始化加载样式的步骤模型（说明见文件顶部 LOADING_STEP_META 上方注释）
   // 入口参数用首帧定格的 initialLoadParams，不读 searchParams：详见其声明处注释。
   const loadEntry: LoadingStepKey =
-    initialLoadParams.source === 'directplay'
-      ? 'direct'
-      : initialLoadParams.source && initialLoadParams.id
+    initialLoadParams.source && initialLoadParams.id
         ? 'detail'
         : 'search';
   // 优选是否真的会跑：只有开了优选开关，且是搜索入口或带 prefer 标记时才有这一格
@@ -9218,12 +9066,9 @@ function PlayPageClient() {
   // 于是只剩「获取详情 → 就绪」两格，首格进度条正好落在正中。
   const willPrefer =
     optimizationEnabled &&
-    loadEntry !== 'direct' &&
     (loadEntry === 'search' || initialLoadParams.prefer === 'true');
   const loadSteps: LoadingStepKey[] =
-    loadEntry === 'direct'
-      ? ['direct', 'ready']
-      : willPrefer
+    willPrefer
         ? [loadEntry, 'prefer', 'ready']
         : [loadEntry, 'ready'];
   const activeStepKey: LoadingStepKey =
@@ -9605,34 +9450,6 @@ function PlayPageClient() {
                     >
                       手动选源
                     </button>
-                    {/* 直链播放 CORS 失败时，显示"使用代理播放"按钮 */}
-                    {!proxyAttemptedRef.current &&
-                      (corsFailedUrl ||
-                        (isDirectPlay && videoUrl && !videoUrl.includes('/api/proxy-m3u8'))) && (
-                        <button
-                          onClick={() => {
-                            const originalUrl = corsFailedUrl || videoUrl;
-                            // 记忆域名到 localStorage
-                            addDirectplayProxyDomain(originalUrl);
-                            // 构建代理 URL
-                            const tokenParam = proxyToken
-                              ? `&token=${encodeURIComponent(proxyToken)}`
-                              : '';
-                            const proxyUrl = `/api/proxy-m3u8?url=${encodeURIComponent(
-                              originalUrl
-                            )}&source=directplay${tokenParam}`;
-                            // 清除错误状态并重新播放
-                            setVideoError(null);
-                            setCorsFailedUrl(null);
-                            setIsVideoLoading(true);
-                            proxyAttemptedRef.current = true;
-                            setVideoUrl(proxyUrl);
-                          }}
-                          className='min-w-[6.5rem] flex-1 px-4 py-2 bg-gradient-to-r from-blue-500 to-indigo-600 text-white rounded-lg hover:from-blue-600 hover:to-indigo-700 transition-all duration-200 sm:flex-none sm:px-6'
-                        >
-                          使用代理播放
-                        </button>
-                      )}
                   </div>
                 </div>
               </>
@@ -9826,7 +9643,7 @@ function PlayPageClient() {
                   if (artPlayerRef.current) artPlayerRef.current.fullscreenWeb = !isWebFullscreen;
                 }}>{isWebFullscreen ? '退出网页全屏' : '网页全屏'}</button>
               )}
-              {!isDirectPlay && <button onClick={() => setPlayerPanel('danmaku')}>弹幕源</button>}
+              <button onClick={() => setPlayerPanel('danmaku')}>弹幕源</button>
             </div>
             {/* 第三方应用打开按钮 - 观影室同步状态下隐藏 */}
             {videoUrl && !playSync.isInRoom && (
@@ -10390,62 +10207,58 @@ function PlayPageClient() {
                 </div>
               </div>
             )}
-            {!isDirectPlay && (
-              <>
-                {/* 推荐区域 */}
-                <SmartRecommendations
-                  doubanId={videoDoubanId !== 0 ? videoDoubanId : undefined}
-                  videoTitle={videoTitle}
-                />
+            {/* 推荐区域 */}
+            <SmartRecommendations
+              doubanId={videoDoubanId !== 0 ? videoDoubanId : undefined}
+              videoTitle={videoTitle}
+            />
 
-                {/* 豆瓣评论区域 */}
-                {videoDoubanId !== 0 && enableComments && (
-                  <div className='mt-6 -mx-3 md:mx-0 md:px-4'>
-                    <div className='bg-white/50 dark:bg-gray-800/50 backdrop-blur-sm rounded-xl border border-gray-200/50 dark:border-gray-700/50 overflow-hidden'>
-                      {/* 标题 */}
-                      <div className='px-3 md:px-6 py-4 border-b border-gray-200 dark:border-gray-700'>
-                        <h3 className='text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2'>
-                          <svg className='w-5 h-5' fill='currentColor' viewBox='0 0 24 24'>
-                            <path d='M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z' />
-                          </svg>
-                          豆瓣评论
-                        </h3>
-                      </div>
-
-                      {/* 评论内容 */}
-                      <div className='p-3 md:p-6'>
-                        <DoubanComments doubanId={videoDoubanId} />
-                      </div>
-                    </div>
+            {/* 豆瓣评论区域 */}
+            {videoDoubanId !== 0 && enableComments && (
+              <div className='mt-6 -mx-3 md:mx-0 md:px-4'>
+                <div className='bg-white/50 dark:bg-gray-800/50 backdrop-blur-sm rounded-xl border border-gray-200/50 dark:border-gray-700/50 overflow-hidden'>
+                  {/* 标题 */}
+                  <div className='px-3 md:px-6 py-4 border-b border-gray-200 dark:border-gray-700'>
+                    <h3 className='text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2'>
+                      <svg className='w-5 h-5' fill='currentColor' viewBox='0 0 24 24'>
+                        <path d='M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z' />
+                      </svg>
+                      豆瓣评论
+                    </h3>
                   </div>
-                )}
 
-                {/* AI评论区域 */}
-                {videoTitle && enableAIComments && (
-                  <div className='mt-6 -mx-3 md:mx-0 md:px-4'>
-                    <div className='bg-white/50 dark:bg-gray-800/50 backdrop-blur-sm rounded-xl border border-blue-200/50 dark:border-blue-700/50 overflow-hidden'>
-                      {/* 标题 */}
-                      <div className='px-3 md:px-6 py-4 border-b border-blue-200 dark:border-blue-700'>
-                        <h3 className='text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2'>
-                          <svg
-                            className='w-5 h-5 text-blue-600 dark:text-blue-400'
-                            fill='currentColor'
-                            viewBox='0 0 24 24'
-                          >
-                            <path d='M13 10V3L4 14h7v7l9-11h-7z' />
-                          </svg>
-                          AI生成评论
-                        </h3>
-                      </div>
-
-                      {/* 评论内容 */}
-                      <div className='p-3 md:p-6'>
-                        <AIComments movieName={videoTitle} />
-                      </div>
-                    </div>
+                  {/* 评论内容 */}
+                  <div className='p-3 md:p-6'>
+                    <DoubanComments doubanId={videoDoubanId} />
                   </div>
-                )}
-              </>
+                </div>
+              </div>
+            )}
+
+            {/* AI评论区域 */}
+            {videoTitle && enableAIComments && (
+              <div className='mt-6 -mx-3 md:mx-0 md:px-4'>
+                <div className='bg-white/50 dark:bg-gray-800/50 backdrop-blur-sm rounded-xl border border-blue-200/50 dark:border-blue-700/50 overflow-hidden'>
+                  {/* 标题 */}
+                  <div className='px-3 md:px-6 py-4 border-b border-blue-200 dark:border-blue-700'>
+                    <h3 className='text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2'>
+                      <svg
+                        className='w-5 h-5 text-blue-600 dark:text-blue-400'
+                        fill='currentColor'
+                        viewBox='0 0 24 24'
+                      >
+                        <path d='M13 10V3L4 14h7v7l9-11h-7z' />
+                      </svg>
+                      AI生成评论
+                    </h3>
+                  </div>
+
+                  {/* 评论内容 */}
+                  <div className='p-3 md:p-6'>
+                    <AIComments movieName={videoTitle} />
+                  </div>
+                </div>
+              </div>
             )}
           </div>
         )}
@@ -10598,7 +10411,7 @@ function PlayPageClient() {
       <div className='cinema-player-stage' data-has-next={!playSync.shouldDisableControls && currentEpisodeIndex + 1 < totalEpisodes}>
         {controlHost && createPortal(
           <div className='cinema-player-actions'>
-            {!isDirectPlay && totalEpisodes > 1 && !playSync.shouldDisableControls && (
+            {totalEpisodes > 1 && !playSync.shouldDisableControls && (
               <button type='button' onClick={() => setPlayerPanel('episodes')}>选集</button>
             )}
             {!playSync.shouldDisableControls && (
@@ -10611,7 +10424,7 @@ function PlayPageClient() {
                 </select>
               </label>
             )}
-            {!isDirectPlay && !playSync.shouldDisableControls && (
+            {!playSync.shouldDisableControls && (
               <button type='button' onClick={openSourcePicker}>线路</button>
             )}
             <button type='button' aria-label='更多' title='更多' onClick={() => setPlayerPanel('more')}>•••</button>

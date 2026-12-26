@@ -3,7 +3,6 @@
 import {
   LayoutGrid,
   List as ListIcon,
-  Link as LinkIcon,
   MoreVertical,
   Settings,
   Wand2,
@@ -1154,9 +1153,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                       >
                         {/* 封面 */}
                         <div className='flex-shrink-0 w-12 h-20 bg-gray-300 dark:bg-gray-600 rounded overflow-hidden flex items-center justify-center'>
-                          {source.source === 'directplay' ? (
-                            <LinkIcon className='w-6 h-6 text-blue-500' />
-                          ) : source.poster ? (
+                          {source.poster ? (
                             <ProxyImage
                               originalSrc={source.poster}
                               alt={source.title}

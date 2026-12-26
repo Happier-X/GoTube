@@ -22,34 +22,24 @@ export function useCinemaNavigation() {
   const search = useSearchParams();
   const specialSearch = pathname === SPECIAL_SOURCE_PATH;
   const specialPlaylist = specialSearch || search.get('special') === '1';
-  const [features, setFeatures] = useState({ tv: false, web: false });
-
+  const [hasLive, setHasLive] = useState(false);
   useEffect(() => {
-    const config = window.RUNTIME_CONFIG;
-    setFeatures({
-      tv: Boolean(config?.LIVE_ENABLED),
-      web: Boolean(config?.WEB_LIVE_ENABLED),
-    });
+    setHasLive(Boolean(window.RUNTIME_CONFIG?.LIVE_ENABLED));
   }, []);
 
-  const live = [
-    ...(features.tv ? [{ label: '电视直播', href: '/live' }] : []),
-    ...(features.web ? [{ label: '网络直播', href: '/web-live' }] : []),
-  ];
-
   const shortDramaActive = pathname === '/duanju' || pathname.startsWith('/duanju/');
-  const catalogActive = shortDramaActive || ['/catalog', '/douban', '/advanced-recommendation'].includes(pathname);
-  const liveActive = ['/live', '/web-live'].includes(pathname);
+  const catalogActive = shortDramaActive || ['/catalog', '/douban'].includes(pathname);
+  const liveActive = pathname === '/live';
   const searchActive = ['/search', '/source-search', SPECIAL_SOURCE_PATH, '/sp'].includes(pathname);
   const entries = [
     { label: '推荐', icon: Home, href: '/', active: pathname === '/' },
     { label: '片库', icon: Grid2X2, href: catalog[0].href, active: catalogActive },
     { label: '搜索', icon: Search, href: specialSearch ? SPECIAL_SOURCE_PATH : '/search', active: searchActive },
     { label: '片单', icon: BookMarked, href: specialPlaylist ? '/playlist?special=1' : '/playlist', active: pathname === '/playlist' },
-    { label: '直播', icon: Radio, href: live[0]?.href, active: liveActive, disabled: live.length === 0 },
+    { label: '直播', icon: Radio, href: hasLive ? '/live' : undefined, active: liveActive, disabled: !hasLive },
     { label: '设置', icon: Settings, href: null, active: false },
   ];
-  const tabs = catalogActive ? catalog : liveActive && live.length > 1 ? live : [];
+  const tabs = catalogActive ? catalog : [];
 
   return {
     entries,

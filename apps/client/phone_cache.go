@@ -15,8 +15,8 @@ const maxPhoneCache = 512 << 10
 // Keep only presentation metadata, never the per-episode media URLs.
 type cachedCard struct {
 	recommendation
-	SourceName, Remarks string
-	Episodes            int
+	Source, SourceName, Remarks string
+	Episodes                    int
 }
 type cachedShelf struct {
 	Saved time.Time
@@ -89,11 +89,16 @@ func (c *apiClient) restorePhoneCache(store sessionStore, user string) {
 			}
 			entry := homeHotEntry{kind: section.id, rec: v.recommendation}
 			if section.id == "hotDuanju" {
-				entry = homeHotEntry{kind: "duanju", short: searchResult{short: true, Source: shortDramaSource, SourceName: v.SourceName, ID: v.ID, Title: v.Title, Year: v.Year, Poster: v.Poster, Remarks: v.Remarks, Episodes: make([]string, min(1000, max(0, v.Episodes)))}}
+				if v.Source == "" || v.Source == shortDramaSource {
+					continue
+				}
+				entry = homeHotEntry{kind: "duanju", short: searchResult{short: true, Source: v.Source, SourceName: v.SourceName, ID: v.ID, Title: v.Title, Year: v.Year, Poster: v.Poster, Remarks: v.Remarks, Episodes: make([]string, min(1000, max(0, v.Episodes)))}}
 			}
 			feed.entries = append(feed.entries, entry)
 		}
-		c.homeFeeds[section.id] = feed
+		if len(feed.entries) > 0 {
+			c.homeFeeds[section.id] = feed
+		}
 	}
 }
 
@@ -125,7 +130,7 @@ func (c *apiClient) savePhoneCache() {
 			card := cachedCard{recommendation: v.rec}
 			if v.kind == "duanju" {
 				d := v.short
-				card = cachedCard{recommendation: recommendation{ID: d.ID, Title: d.Title, Poster: d.Poster, Year: d.Year}, SourceName: d.SourceName, Remarks: d.Remarks, Episodes: len(d.Episodes)}
+				card = cachedCard{recommendation: recommendation{ID: d.ID, Title: d.Title, Poster: d.Poster, Year: d.Year}, Source: d.Source, SourceName: d.SourceName, Remarks: d.Remarks, Episodes: len(d.Episodes)}
 			}
 			shelf.Cards = append(shelf.Cards, card)
 		}

@@ -36,7 +36,6 @@ import {
 import { getBangumiSubjectUrl } from '@/lib/bangumi.client';
 import { appendSpecialSourceParam } from '@/lib/special-source.client';
 import {
-  base58Decode,
   clearBangumiImageFallbackCacheIfFailed,
   ensureBangumiImagePrimaryProbed,
   getBangumiImageFallbackUrl,
@@ -265,15 +264,6 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
     const actualYear = year;
     const actualQuery = query || '';
     const actualSearchType = type;
-    const isDirectPlaySource = actualSource === 'directplay';
-    const directLinkUrl = useMemo(() => {
-      if (!isDirectPlaySource || !actualId) return '';
-      try {
-        return base58Decode(actualId);
-      } catch {
-        return '';
-      }
-    }, [isDirectPlaySource, actualId]);
     const displayYear = useMemo(() => {
       if (!actualYear) return '';
       const normalized = actualYear.trim();
@@ -382,17 +372,12 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
     );
 
     const buildDetailUrl = useCallback(() => {
-      if (isDirectPlaySource) return null;
       if (
         (from === 'favorite' || from === 'playrecord') &&
-        actualSource === 'short-drama' &&
+        (actualSource === 'short-drama' || actualSource === 'directplay' || actualSource?.startsWith('script:')) &&
         actualId
       ) {
-        const [provider, ...rest] = actualId.split(':');
-        const seriesId = rest.join(':');
-        if (provider && seriesId) {
-          return `/short-drama/detail?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(seriesId)}`;
-        }
+        return '/search?q=' + encodeURIComponent(title);
       }
       const params = new URLSearchParams();
       if (from === 'favorite' && (actualSource === 'douban' || actualSource === 'tmdb') && actualId) {
@@ -419,7 +404,6 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
       if (actualQuery) params.set('stitle', actualQuery.trim());
       return appendSpecialSourceParam(`/detail?${params.toString()}`);
     }, [
-      isDirectPlaySource,
       from,
       actualSource,
       actualId,
@@ -1011,7 +995,7 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
             {/* 仅图片层做圆角裁剪 */}
             <div className='absolute inset-0 overflow-hidden rounded-2xl'>
               {/* 骨架屏 */}
-              {!isLoading && !isDirectPlaySource && (
+              {!isLoading && (
                 <ImagePlaceholder
                   aspectRatio={
                     orientation === 'horizontal'
@@ -1020,84 +1004,78 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
                   }
                 />
               )}
-              {isDirectPlaySource ? (
-                <div className='absolute inset-0 flex items-center justify-center bg-gray-200/80 dark:bg-gray-700/80'>
-                  <Link className='w-8 h-8 text-blue-500' />
-                </div>
-              ) : (
-                <Image
-                  src={displayPoster}
-                  alt={actualTitle}
-                  fill
-                  className={
-                    origin === 'live'
-                      ? 'object-contain transition-transform duration-500 ease-out group-hover:scale-[1.03]'
-                      : orientation === 'horizontal'
-                      ? 'object-cover object-center transition-transform duration-500 ease-out group-hover:scale-[1.05]'
-                      : 'object-cover transition-transform duration-500 ease-out group-hover:scale-[1.05]'
+              <Image
+                src={displayPoster}
+                alt={actualTitle}
+                fill
+                className={
+                  origin === 'live'
+                    ? 'object-contain transition-transform duration-500 ease-out group-hover:scale-[1.03]'
+                    : orientation === 'horizontal'
+                    ? 'object-cover object-center transition-transform duration-500 ease-out group-hover:scale-[1.05]'
+                    : 'object-cover transition-transform duration-500 ease-out group-hover:scale-[1.05]'
+                }
+                referrerPolicy='no-referrer'
+                loading='lazy'
+                onLoadingComplete={() => {
+                  setIsLoading(true);
+                }}
+                onError={(e) => {
+                  const img = e.currentTarget as HTMLImageElement;
+                  const doubanFallbackPoster =
+                    getDoubanImageFallbackUrl(actualPoster);
+                  if (
+                    doubanFallbackPoster &&
+                    tryApplyDoubanImageFallback(img, actualPoster)
+                  ) {
+                    setDisplayPoster(doubanFallbackPoster);
+                    return;
                   }
-                  referrerPolicy='no-referrer'
-                  loading='lazy'
-                  onLoadingComplete={() => {
-                    setIsLoading(true);
-                  }}
-                  onError={(e) => {
-                    const img = e.currentTarget as HTMLImageElement;
-                    const doubanFallbackPoster =
-                      getDoubanImageFallbackUrl(actualPoster);
-                    if (
-                      doubanFallbackPoster &&
-                      tryApplyDoubanImageFallback(img, actualPoster)
-                    ) {
-                      setDisplayPoster(doubanFallbackPoster);
-                      return;
-                    }
 
-                    const bangumiFallbackPoster =
-                      getBangumiImageFallbackUrl(actualPoster);
-                    if (
-                      bangumiFallbackPoster &&
-                      tryApplyBangumiImageFallback(img, actualPoster)
-                    ) {
-                      setDisplayPoster(bangumiFallbackPoster);
-                      return;
-                    }
+                  const bangumiFallbackPoster =
+                    getBangumiImageFallbackUrl(actualPoster);
+                  if (
+                    bangumiFallbackPoster &&
+                    tryApplyBangumiImageFallback(img, actualPoster)
+                  ) {
+                    setDisplayPoster(bangumiFallbackPoster);
+                    return;
+                  }
 
-                    if (
-                      clearBangumiImageFallbackCacheIfFailed(img, actualPoster)
-                    ) {
+                  if (
+                    clearBangumiImageFallbackCacheIfFailed(img, actualPoster)
+                  ) {
+                    setDisplayPoster(processedPoster);
+                    return;
+                  }
+
+                  // 图片加载失败时的重试机制
+                  if (!img.dataset.retried) {
+                    img.dataset.retried = 'true';
+                    setTimeout(() => {
                       setDisplayPoster(processedPoster);
-                      return;
-                    }
-
-                    // 图片加载失败时的重试机制
-                    if (!img.dataset.retried) {
-                      img.dataset.retried = 'true';
-                      setTimeout(() => {
-                        setDisplayPoster(processedPoster);
-                        img.src = processedPoster;
-                      }, 2000);
-                    }
-                  }}
-                  style={
-                    {
-                      // 禁用图片的默认长按效果
-                      WebkitUserSelect: 'none',
-                      userSelect: 'none',
-                      WebkitTouchCallout: 'none',
-                      pointerEvents: 'none', // 海报点击交给卡片外层处理，确保点击播放
-                    } as React.CSSProperties
+                      img.src = processedPoster;
+                    }, 2000);
                   }
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    return false;
-                  }}
-                  onDragStart={(e) => {
-                    e.preventDefault();
-                    return false;
-                  }}
-                />
-              )}
+                }}
+                style={
+                  {
+                    // 禁用图片的默认长按效果
+                    WebkitUserSelect: 'none',
+                    userSelect: 'none',
+                    WebkitTouchCallout: 'none',
+                    pointerEvents: 'none', // 海报点击交给卡片外层处理，确保点击播放
+                  } as React.CSSProperties
+                }
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  return false;
+                }}
+                onDragStart={(e) => {
+                  e.preventDefault();
+                  return false;
+                }}
+              />
 
               {/* 悬浮遮罩 */}
               <div
@@ -1346,43 +1324,6 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
                 </div>
               ))}
 
-            {/* 竖向模式：顶部直链地址显示 */}
-            {orientation === 'vertical' &&
-              isDirectPlaySource &&
-              directLinkUrl && (
-                <div
-                  className='absolute top-1 left-1 right-1 sm:top-2 sm:left-2 sm:right-2 pt-1 px-1 sm:pt-2 sm:px-2'
-                  style={
-                    {
-                      WebkitUserSelect: 'none',
-                      userSelect: 'none',
-                      WebkitTouchCallout: 'none',
-                    } as React.CSSProperties
-                  }
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    return false;
-                  }}
-                >
-                  <div
-                    className='text-[9px] sm:text-[10px] text-yellow-400 line-clamp-2 break-all'
-                    style={
-                      {
-                        WebkitUserSelect: 'none',
-                        userSelect: 'none',
-                        WebkitTouchCallout: 'none',
-                      } as React.CSSProperties
-                    }
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      return false;
-                    }}
-                    title={directLinkUrl}
-                  >
-                    {directLinkUrl}
-                  </div>
-                </div>
-              )}
 
             {actualEpisodes &&
               actualEpisodes > 1 &&
@@ -1788,26 +1729,6 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
                     </div>
                   )}
 
-                  {/* 直链地址 */}
-                  {isDirectPlaySource && directLinkUrl && (
-                    <div
-                      className='text-[10px] text-white/75 truncate'
-                      style={
-                        {
-                          WebkitUserSelect: 'none',
-                          userSelect: 'none',
-                          WebkitTouchCallout: 'none',
-                        } as React.CSSProperties
-                      }
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        return false;
-                      }}
-                      title={directLinkUrl}
-                    >
-                      {directLinkUrl}
-                    </div>
-                  )}
                 </div>
 
                 {/* 底部渐变遮罩 - 用于进度条背景 */}
@@ -2091,7 +2012,6 @@ const VideoCard = forwardRef<VideoCardHandle, VideoCardProps>(
             }
             isAggregate={isAggregate}
             sourceName={cmsData ? undefined : source_name}
-            directLinkUrl={directLinkUrl || undefined}
             currentEpisode={currentEpisode}
             totalEpisodes={actualEpisodes}
             origin={origin}

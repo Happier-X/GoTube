@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
+import { subscriptionKeys } from '@/lib/tvbox-policy';
 
 export const runtime = 'nodejs';
 
@@ -85,52 +86,24 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const subscribed = subscriptionKeys(adminConfig);
+    if (
+      ['add', 'update', 'delete', 'batch_delete'].includes(action) ||
+      (body.key && !subscribed.has(body.key))
+    ) {
+      return NextResponse.json(
+        { error: '请在 TVBox 片源中管理订阅' },
+        { status: 409 }
+      );
+    }
+    if (
+      ['batch_enable', 'batch_disable'].includes(action) &&
+      Array.isArray(body.keys) &&
+      body.keys.some((key: string) => !subscribed.has(key))
+    ) {
+      return NextResponse.json({ error: '请先迁移旧源' }, { status: 409 });
+    }
     switch (action) {
-      case 'add': {
-        const { key, name, api, detail } = body as {
-          key?: string;
-          name?: string;
-          api?: string;
-          detail?: string;
-        };
-        if (!key || !name || !api) {
-          return NextResponse.json({ error: '缺少必要参数' }, { status: 400 });
-        }
-        if (adminConfig.SourceConfig.some((s) => s.key === key)) {
-          return NextResponse.json({ error: '该源已存在' }, { status: 400 });
-        }
-        adminConfig.SourceConfig.push({
-          key,
-          name,
-          api,
-          detail,
-          from: 'custom',
-          disabled: false,
-        });
-        break;
-      }
-      case 'update': {
-        const { key, name, api, detail } = body as {
-          key?: string;
-          name?: string;
-          api?: string;
-          detail?: string;
-        };
-        if (!key || !name || !api) {
-          return NextResponse.json({ error: '缺少必要参数' }, { status: 400 });
-        }
-        const entry = adminConfig.SourceConfig.find((s) => s.key === key);
-        if (!entry)
-          return NextResponse.json({ error: '源不存在' }, { status: 404 });
-        // 配置文件中的源由配置合并逻辑覆盖，不允许编辑
-        if (entry.from === 'config') {
-          return NextResponse.json({ error: '该源不可编辑' }, { status: 400 });
-        }
-        entry.name = name;
-        entry.api = api;
-        entry.detail = detail;
-        break;
-      }
       case 'disable': {
         const { key } = body as { key?: string };
         if (!key)
@@ -149,43 +122,6 @@ export async function POST(request: NextRequest) {
         if (!entry)
           return NextResponse.json({ error: '源不存在' }, { status: 404 });
         entry.disabled = false;
-        break;
-      }
-      case 'delete': {
-        const { key } = body as { key?: string };
-        if (!key)
-          return NextResponse.json({ error: '缺少 key 参数' }, { status: 400 });
-        const idx = adminConfig.SourceConfig.findIndex((s) => s.key === key);
-        if (idx === -1)
-          return NextResponse.json({ error: '源不存在' }, { status: 404 });
-        const entry = adminConfig.SourceConfig[idx];
-        if (entry.from === 'config') {
-          return NextResponse.json({ error: '该源不可删除' }, { status: 400 });
-        }
-        adminConfig.SourceConfig.splice(idx, 1);
-        adminConfig.SpecialSourceApis = (adminConfig.SpecialSourceApis || []).filter(
-          (api) => api !== key
-        );
-        adminConfig.ClientAdSourceApis = (adminConfig.ClientAdSourceApis || []).filter(
-          (api) => api !== key
-        );
-
-        // 检查并清理用户组和用户的权限数组
-        // 清理用户组权限
-        if (adminConfig.UserConfig.Tags) {
-          adminConfig.UserConfig.Tags.forEach((tag) => {
-            if (tag.enabledApis) {
-              tag.enabledApis = tag.enabledApis.filter((api) => api !== key);
-            }
-          });
-        }
-
-        // 清理用户权限
-        adminConfig.UserConfig.Users.forEach((user) => {
-          if (user.enabledApis) {
-            user.enabledApis = user.enabledApis.filter((api) => api !== key);
-          }
-        });
         break;
       }
       case 'batch_disable': {
@@ -218,72 +154,6 @@ export async function POST(request: NextRequest) {
             entry.disabled = false;
           }
         });
-        break;
-      }
-      case 'batch_delete': {
-        const { keys } = body as { keys?: string[] };
-        if (!Array.isArray(keys) || keys.length === 0) {
-          return NextResponse.json(
-            { error: '缺少 keys 参数或为空' },
-            { status: 400 }
-          );
-        }
-        // 过滤掉 from=config 的源，记录跳过的数量
-        const keysToDelete: string[] = [];
-        const skippedKeys: string[] = [];
-
-        keys.forEach((key) => {
-          const entry = adminConfig.SourceConfig.find((s) => s.key === key);
-          if (entry && entry.from === 'config') {
-            skippedKeys.push(key);
-          } else if (entry) {
-            keysToDelete.push(key);
-          }
-        });
-
-        // 批量删除
-        keysToDelete.forEach((key) => {
-          const idx = adminConfig.SourceConfig.findIndex((s) => s.key === key);
-          if (idx !== -1) {
-            adminConfig.SourceConfig.splice(idx, 1);
-          }
-        });
-
-        adminConfig.SpecialSourceApis = (adminConfig.SpecialSourceApis || []).filter(
-          (api) => !keysToDelete.includes(api)
-        );
-        adminConfig.ClientAdSourceApis = (adminConfig.ClientAdSourceApis || []).filter(
-          (api) => !keysToDelete.includes(api)
-        );
-
-        // 检查并清理用户组和用户的权限数组
-        if (keysToDelete.length > 0) {
-          // 清理用户组权限
-          if (adminConfig.UserConfig.Tags) {
-            adminConfig.UserConfig.Tags.forEach((tag) => {
-              if (tag.enabledApis) {
-                tag.enabledApis = tag.enabledApis.filter(
-                  (api) => !keysToDelete.includes(api)
-                );
-              }
-            });
-          }
-
-          // 清理用户权限
-          adminConfig.UserConfig.Users.forEach((user) => {
-            if (user.enabledApis) {
-              user.enabledApis = user.enabledApis.filter(
-                (api) => !keysToDelete.includes(api)
-              );
-            }
-          });
-        }
-
-        // 保存批量删除的统计信息，稍后返回
-        (body as any)._batchDeleteResult = {
-          deleted: keysToDelete.length,
-          skipped: skippedKeys.length,
-        };
         break;
       }
       case 'sort': {
@@ -344,26 +214,48 @@ export async function POST(request: NextRequest) {
       case 'set_special_sources': {
         const { keys } = body as { keys?: string[] };
         if (!Array.isArray(keys)) {
-          return NextResponse.json({ error: 'keys 参数格式错误' }, { status: 400 });
+          return NextResponse.json(
+            { error: 'keys 参数格式错误' },
+            { status: 400 }
+          );
         }
 
-        const sourceKeySet = new Set(adminConfig.SourceConfig.map((source) => source.key));
-        adminConfig.SpecialSourceApis = Array.from(new Set(keys)).filter((key) =>
-          sourceKeySet.has(key)
+        const sourceKeySet = new Set(
+          adminConfig.SourceConfig.map((source) => source.key)
         );
+        const archived = (adminConfig.SpecialSourceApis || []).filter(
+          (key) => !subscribed.has(key)
+        );
+        adminConfig.SpecialSourceApis = [
+          ...archived,
+          ...Array.from(new Set(keys)).filter(
+            (key) => subscribed.has(key) && sourceKeySet.has(key)
+          ),
+        ];
         break;
       }
 
       case 'set_client_ad_sources': {
         const { keys } = body as { keys?: string[] };
         if (!Array.isArray(keys)) {
-          return NextResponse.json({ error: 'keys 参数格式错误' }, { status: 400 });
+          return NextResponse.json(
+            { error: 'keys 参数格式错误' },
+            { status: 400 }
+          );
         }
 
-        const sourceKeySet = new Set(adminConfig.SourceConfig.map((source) => source.key));
-        adminConfig.ClientAdSourceApis = Array.from(new Set(keys)).filter((key) =>
-          sourceKeySet.has(key)
+        const sourceKeySet = new Set(
+          adminConfig.SourceConfig.map((source) => source.key)
         );
+        const archived = (adminConfig.ClientAdSourceApis || []).filter(
+          (key) => !subscribed.has(key)
+        );
+        adminConfig.ClientAdSourceApis = [
+          ...archived,
+          ...Array.from(new Set(keys)).filter(
+            (key) => subscribed.has(key) && sourceKeySet.has(key)
+          ),
+        ];
         break;
       }
       case 'batch_update_weights': {
@@ -378,6 +270,9 @@ export async function POST(request: NextRequest) {
           );
         }
 
+        if (weights.some((item) => !item?.key || !subscribed.has(item.key))) {
+          return NextResponse.json({ error: '请先迁移旧源' }, { status: 409 });
+        }
         for (const item of weights) {
           if (!item?.key) {
             return NextResponse.json(
@@ -464,12 +359,6 @@ export async function POST(request: NextRequest) {
 
     // 构建响应数据
     const responseData: Record<string, any> = { ok: true };
-
-    // 如果是批量删除操作，包含统计信息
-    if (action === 'batch_delete' && (body as any)._batchDeleteResult) {
-      responseData.deleted = (body as any)._batchDeleteResult.deleted;
-      responseData.skipped = (body as any)._batchDeleteResult.skipped;
-    }
 
     return NextResponse.json(responseData, {
       headers: {

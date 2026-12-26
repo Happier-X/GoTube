@@ -84,7 +84,7 @@ func (a *app) playbackOptions(phone bool) {
 				adBlock.Set(next)
 			}
 		})
-		ui.Text("适用于管理员启用去广告的点播源和支持 HLS 的脚本源，下次打开播放时生效。").Style(mutedStyle)
+		ui.Text("适用于管理员启用去广告的 TVBox 点播源，下次打开播放时生效。").Style(mutedStyle)
 		cache := ui.NewSignal(prefs.NextEpisodePreCache)
 		ui.Button(func() string {
 			if cache.Get() {

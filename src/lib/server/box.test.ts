@@ -5,7 +5,15 @@ import type { AdminConfig } from '@/lib/admin.types';
 import { approvePhoneRows, mergeBox, parseBox } from './box-config';
 import { mobileSources } from './search-plan';
 import { publicHttp, readBox } from './box-http';
-import { boxDetail, boxPlay, boxResults } from './box-vod';
+import { tvboxPlayPath } from '@/lib/tvbox';
+import {
+  boxCategories,
+  boxPage,
+  boxVideos,
+  boxDetail,
+  boxPlay,
+  boxResults,
+} from './box-vod';
 
 jest.mock('@/lib/server/ssrf', () => ({
   ...jest.requireActual('@/lib/server/ssrf'),
@@ -236,6 +244,34 @@ it('supports JSON search without episodes, signed media URLs and XML details', a
   expect((await boxDetail(xml, '2')).episodes_titles).toEqual(['正片']);
   expect((global.fetch as jest.Mock).mock.calls[0][0]).toContain('token=abc&');
 });
+it('keeps the historical CMS source and unencoded video ID when using a TVBox row', async () => {
+  const site = {
+    key: 'legacy',
+    name: '旧点播',
+    api: 'https://media.example/vod',
+    tvboxKey: 'tb_cms_12345678901234567890',
+  };
+  const rawId = 'tb64_old/abc+1';
+  const body = JSON.stringify({
+    list: [
+      {
+        vod_id: rawId,
+        vod_name: '节目',
+        vod_play_url: '第1集$https://media.example/test.m3u8',
+      },
+    ],
+  });
+  mock(body);
+  expect((await boxResults(site, 'search', '节目'))[0]).toMatchObject({
+    source: 'legacy',
+    id: rawId,
+  });
+  mock(body);
+  expect((await boxDetail(site, rawId)).id).toBe(rawId);
+  const detail = new URL((global.fetch as jest.Mock).mock.calls[1][0]);
+  expect(detail.searchParams.get('ids')).toBe(rawId);
+  expect(detail.searchParams.get('ac')).toBe('videolist');
+});
 it.each(['js', 'drpy', 'jar', 't4'])(
   'routes %s through its own detail and player protocol',
   async (kind) => {
@@ -257,6 +293,9 @@ it.each(['js', 'drpy', 'jar', 't4'])(
       })
     );
     const detail = await boxDetail(site, 'vid');
+    const path = tvboxPlayPath(detail.episodes[0]);
+    expect(path).toMatch(/^\/api\/tvbox\/play\?/);
+    expect(tvboxPlayPath(path!)).toBe(path);
     expect(detail.episodes[0]).toMatch(/^\/api\/source-script\/play\?/);
     mock(JSON.stringify({ parse: 0, url: 'https://cdn.example/watch.m3u8' }));
     expect((await boxPlay(site, 'vid', 0)).type).toBe('hls');
@@ -305,4 +344,45 @@ it('requires review for a replacement host', () => {
   );
   expect(() => mergeBox(cfg, base, changed, keys, true, true)).toThrow();
   expect(cfg.SourceConfig[0].api).toMatch(/^https:\/\/site.example/);
+});
+
+it('uses TVBox XML categories, distinct pages and existing query parameters', async () => {
+  const site = {
+    key: 'tb_xml_0123456789abcdefabcd',
+    name: 'xml',
+    api: 'https://site.example/vod?token=fixture',
+  };
+  mock('<rss><class><ty id="7">短剧</ty></class></rss>');
+  expect(await boxCategories(site)).toEqual([
+    { id: '7', name: '短剧', pid: '0' },
+  ]);
+  mock(
+    '<rss><list pagecount="3" recordcount="50"><video><id>2</id><name>XML</name><dl><dd flag="hls">正片$https://cdn.example/b.m3u8</dd></dl></video></list></rss>'
+  );
+  const data = await boxPage(site, 'category', '7', 2);
+  expect(data).toMatchObject({ total: 50, pageCount: 3 });
+  expect(boxVideos(site, data.list)[0]).toMatchObject({
+    id: '2',
+    episodes: ['https://cdn.example/b.m3u8'],
+  });
+  const url = new URL((global.fetch as jest.Mock).mock.calls[1][0]);
+  expect(Object.fromEntries(url.searchParams)).toMatchObject({
+    ac: 'videolist',
+    pg: '2',
+    t: '7',
+    token: 'fixture',
+  });
+  mock('<rss><list><video><id>1</id><name>One</name></video></list></rss>');
+  expect((await boxPage(site, 'category', '7', 1)).list[0].vod_id).toBe('1');
+  expect(await boxPage(site, 'category', '7', 2)).toEqual(data);
+  expect(global.fetch).toHaveBeenCalledTimes(3);
+});
+it('rejects standalone APIs and invalid pagination before contacting an upstream', async () => {
+  const site = { key: 'old', name: 'Old', api: base };
+  await expect(boxPage(site, 'search', 'test')).rejects.toThrow();
+  await expect(boxCategories(site)).rejects.toThrow();
+  await expect(
+    boxPage({ ...site, key: 'tb_xml_0123456789abcdefabcd' }, 'category', '7', 0)
+  ).rejects.toThrow();
+  expect(global.fetch).not.toHaveBeenCalled();
 });

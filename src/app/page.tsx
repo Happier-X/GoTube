@@ -7,14 +7,12 @@ import { Suspense, useEffect, useState } from 'react';
 import { getDoubanCategories } from '@/lib/douban.client';
 import { loadHomeFeed } from '@/lib/home-feed';
 import { getGenreNames, getTMDBImageUrl, TMDBItem } from '@/lib/tmdb.client';
-import type { ShortDramaItem } from '@/lib/short-drama/types';
-import { DoubanItem } from '@/lib/types';
+import { DoubanItem, SearchResult } from '@/lib/types';
 
 import CinemaHero, { CinemaFeature } from '@/components/CinemaHero';
 import FireworksCanvas from '@/components/FireworksCanvas';
 import HttpWarningDialog from '@/components/HttpWarningDialog';
 import PageLayout from '@/components/PageLayout';
-import ShortDramaCard from '@/components/ShortDramaCard';
 import { useSite } from '@/components/SiteProvider';
 import VideoCard from '@/components/VideoCard';
 
@@ -32,12 +30,12 @@ const HOT_CATEGORIES: HotCategoryDef[] = [
   { id: 'variety', label: '综艺', href: '/douban?type=show' },
   { id: 'anime', label: '动漫', href: '/douban?type=anime' },
   { id: 'documentary', label: '纪录片', href: '/douban?type=tv&category=tv_documentary' },
-  { id: 'duanju', label: '短剧', href: '/short-drama' },
+  { id: 'duanju', label: '短剧', href: '/duanju' },
 ];
 
 type HotWallItem =
   | { key: string; category: Exclude<HotCategoryId, 'duanju'>; data: DoubanItem }
-  | { key: string; category: 'duanju'; data: ShortDramaItem };
+  | { key: string; category: 'duanju'; data: SearchResult };
 
 function HomeClient() {
   // 移除了 activeTab 状态，收藏夹功能已移到 UserMenu
@@ -46,7 +44,7 @@ function HomeClient() {
   const [hotVarietyShows, setHotVarietyShows] = useState<DoubanItem[]>([]);
   const [hotAnime, setHotAnime] = useState<DoubanItem[]>([]);
   const [hotDocumentary, setHotDocumentary] = useState<DoubanItem[]>([]);
-  const [hotDuanju, setHotDuanju] = useState<ShortDramaItem[]>([]);
+  const [hotDuanju, setHotDuanju] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(true);
   const { announcement, announcementDisplayMode, siteName } = useSite();
   const [features, setFeatures] = useState<CinemaFeature[]>([]);
@@ -152,13 +150,10 @@ function HomeClient() {
       category('homepage_variety', 'tv', 'show', 'show', setHotVarietyShows),
       category('homepage_anime', 'tv', 'tv', 'tv_animation', setHotAnime),
       category('homepage_documentary', 'tv', 'tv', 'tv_documentary', setHotDocumentary),
-      loadHomeFeed<ShortDramaItem>('homepage_short_drama_v2', async () => {
-        const response = await fetch('/api/short-drama?action=feed&provider=dongpian&sort=hot');
-        if (!response.ok) return [];
-        const result = await response.json();
-        return result.code === 200 && Array.isArray(result.data?.items)
-          ? result.data.items.slice(0, 12) : [];
-      }, show(setHotDuanju)),
+      fetch('/api/duanju/recommends', { cache: 'no-store' })
+        .then((res) => res.ok ? res.json() : null)
+        .then((data) => show(setHotDuanju)(Array.isArray(data?.data) ? data.data.slice(0, 12) : []))
+        .catch(() => show(setHotDuanju)([])),
     ];
     void Promise.allSettled(feeds).then(() => {
       if (active) setLoading(false);
@@ -235,7 +230,18 @@ function HomeClient() {
     if (item.category === 'duanju') {
       return (
         <div key={item.key} className='cinema-home-card cinema-hot-card'>
-          <ShortDramaCard item={item.data} />
+          <VideoCard
+            id={item.data.id}
+            title={item.data.title}
+            poster={item.data.poster}
+            year={item.data.year}
+            source={item.data.source}
+            source_name={item.data.source_name}
+            episodes={item.data.episodes?.length}
+            from='source-search'
+            type='tv'
+            isDuanju
+          />
         </div>
       );
     }

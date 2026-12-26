@@ -97,14 +97,14 @@ func TestSelectedEpisodeProxyRequest(t *testing.T) {
 	}
 }
 
-func TestScriptPlaybackAdBlockKeepsResolvedOriginal(t *testing.T) {
+func TestTVBoxPlaybackAdBlockKeepsResolvedOriginal(t *testing.T) {
 	const original = "https://cdn.example/index.m3u8"
-	path := "/api/proxy-m3u8?" + url.Values{"url": {original}, "source": {"script:demo:default"}}.Encode()
+	path := "/api/proxy-m3u8?" + url.Values{"url": {original}, "source": {"tb_t4_0123456789abcdefabcd"}}.Encode()
 	client := newAPIClient("https://site.example/base", "login-session")
 	client.playbackSettings = &deviceStore{dir: t.TempDir()}
 	client.http = &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path != "/base/api/source-script/play" || req.URL.Query().Get("adblock") != "true" {
-			t.Fatalf("unexpected script request: %s", req.URL.Path)
+		if req.URL.Path != "/base/api/tvbox/play" || req.URL.Query().Get("adblock") != "true" {
+			t.Fatalf("unexpected TVBox request: %s", req.URL.Path)
 		}
 		out, err := json.Marshal(map[string]string{"url": original, "playbackUrl": path})
 		if err != nil {
@@ -112,12 +112,12 @@ func TestScriptPlaybackAdBlockKeepsResolvedOriginal(t *testing.T) {
 		}
 		return updateResponse(200, string(out)), nil
 	})}
-	detail := searchResult{Source: "script:demo:default", Episodes: []string{"/api/source-script/play?key=demo"}}
-	if err := client.resolveScript(context.Background(), &detail, 0); err != nil {
+	detail := searchResult{Source: "tb_t4_0123456789abcdefabcd", ID: "1", Episodes: []string{"/api/tvbox/play?key=tvbox%3Atb_t4_0123456789abcdefabcd&sourceId=1&episodeIndex=0"}}
+	if err := client.resolveTVBoxEpisode(context.Background(), &detail, 0); err != nil {
 		t.Fatal(err)
 	}
 	if detail.Episodes[0] != original || client.vodURL(&detail, 0) != client.base+path {
-		t.Fatalf("unexpected script result: %+v", detail)
+		t.Fatalf("unexpected TVBox result: %+v", detail)
 	}
 }
 

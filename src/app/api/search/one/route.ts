@@ -4,12 +4,6 @@ import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import { EPISODE_RESPONSE_HEADERS } from '@/lib/episode-freshness';
-import {
-  executeSavedSourceScript,
-  listEnabledSourceScripts,
-  normalizeScriptSearchResults,
-  normalizeScriptSources,
-} from '@/lib/source-script';
 import { yellowWords } from '@/lib/yellow';
 
 export const runtime = 'nodejs';
@@ -41,67 +35,6 @@ export async function GET(request: NextRequest) {
   const apiSites = await getAvailableApiSites(authInfo.username);
 
   try {
-    const enabledScripts = await listEnabledSourceScripts();
-    const matchedScript = enabledScripts.find((item) => item.key === resourceId);
-    if (matchedScript) {
-      const sourcesExecution = await executeSavedSourceScript({
-        key: matchedScript.key,
-        hook: 'getSources',
-        payload: {},
-      });
-      const sources = normalizeScriptSources(sourcesExecution.result);
-      const scriptResults = await Promise.all(
-        sources.map(async (source) => {
-          const execution = await executeSavedSourceScript({
-            key: matchedScript.key,
-            hook: 'search',
-            payload: {
-              keyword: query,
-              page: 1,
-              sourceId: source.id,
-            },
-          });
-
-          return normalizeScriptSearchResults({
-            scriptKey: matchedScript.key,
-            scriptName: matchedScript.name,
-            sourceId: source.id,
-            sourceName: source.name,
-            result: execution.result,
-          });
-        })
-      );
-
-      let result = scriptResults.flat().filter((r) => r.title === query);
-      if (!config.SiteConfig.DisableYellowFilter) {
-        result = result.filter((item) => {
-          const typeName = item.type_name || '';
-          return !yellowWords.some((word: string) => typeName.includes(word));
-        });
-      }
-
-      // Freshness is controlled by the downstream application cache.
-      if (result.length === 0) {
-        return NextResponse.json(
-          {
-            error: '未找到结果',
-            result: null,
-          },
-          { status: 404 }
-        );
-      }
-
-      return NextResponse.json(
-        { results: result },
-        {
-          headers: {
-            ...EPISODE_RESPONSE_HEADERS,
-          },
-        }
-      );
-    }
-
-    // 根据 resourceId 查找对应的 API 站点
     const targetSite = apiSites.find((site) => site.key === resourceId);
     if (!targetSite) {
       return NextResponse.json(

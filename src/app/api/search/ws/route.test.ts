@@ -17,11 +17,9 @@ jest.mock('@/lib/config', () => ({
 }));
 jest.mock('@/lib/downstream', () => ({ searchFromApi: jest.fn() }));
 jest.mock('@/lib/server/search-plan', () => ({
-  remoteSearch: (sites: unknown[]) => ({ sites, scripts: false }),
+  remoteSearch: (sites: unknown[]) => ({ sites }),
   searchDeadline: (request: Promise<unknown>) => request,
 }));
-jest.mock('@/lib/source-script', () => ({}));
-jest.mock('@/lib/server/search-scripts', () => ({}));
 jest.mock('@/lib/yellow', () => ({ yellowWords: ['excluded'] }));
 
 const request = () => GET({ url: 'https://site.example/api/search/ws?q=series' } as NextRequest);

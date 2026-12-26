@@ -3,6 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getConfig } from '@/lib/config';
+import { activeLiveSources } from '@/lib/tvbox-policy';
 import { requireFeaturePermission } from '@/lib/permissions';
 
 export const runtime = 'nodejs';
@@ -19,7 +20,7 @@ export async function GET(request: NextRequest) {
     }
 
     // 过滤出所有非 disabled 的直播源
-    const liveSources = (config.LiveConfig || []).filter(source => !source.disabled);
+    const liveSources = activeLiveSources(config);
 
     return NextResponse.json({
       success: true,

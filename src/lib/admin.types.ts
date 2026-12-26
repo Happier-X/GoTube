@@ -1,14 +1,6 @@
 import type { BoxSubscription } from './tvbox';
 export interface AdminConfig {
   TVBoxSubscriptions?: BoxSubscription[];
-  ConfigSubscribtion: {
-    URL: string;
-    AutoUpdate: boolean;
-    LastCheck: string;
-    // 拉取配置代理：拉取配置订阅时使用的 HTTP 代理，留空则回退到环境变量
-    // CONFIG_SUBSCRIPTION_PROXY
-    Proxy?: string;
-  };
   ConfigFile: string;
   SiteConfig: {
     SiteName: string;
@@ -98,6 +90,7 @@ export interface AdminConfig {
   ClientAdSourceApis?: string[]; // 客户端去广告源 key 列表：GoTube APP / OrionTV 请求 source-detail 时 m3u8 套 proxy-m3u8
   SourceConfig: {
     key: string;
+    tvboxKey?: string;
     name: string;
     api: string;
     detail?: string;
@@ -116,6 +109,7 @@ export interface AdminConfig {
   LiveRefreshIntervalHours?: number; // 电视直播全局刷新间隔（小时），默认12小时
   LiveConfig?: {
     key: string;
+    tvboxKey?: string;
     name: string;
     url: string; // m3u 地址
     ua?: string;
@@ -239,6 +233,7 @@ export interface AdminConfig {
 }
 
 export interface AdminConfigResult {
+  TVBoxKeys?: string[];
   Role: 'owner' | 'admin';
   Config: AdminConfig;
 }

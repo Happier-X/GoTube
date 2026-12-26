@@ -30,17 +30,29 @@ func themeSection() siteSection {
 	}}
 }
 func (d adminSnapshot) entries(kind string) []adminSource {
-	switch kind {
-	case "source":
-		return d.Config.SourceConfig
-	case "live":
-		return d.Config.LiveConfig
-	case "web-live":
-		return d.Config.WebLiveConfig
-	case "category":
+	if kind == "category" {
 		return d.Config.CustomCategories
 	}
-	return nil
+	var sites []adminSource
+	switch kind {
+	case "source":
+		sites = d.Config.SourceConfig
+	case "live":
+		sites = d.Config.LiveConfig
+	default:
+		return nil
+	}
+	allowed := make(map[string]bool, len(d.TVBoxKeys))
+	for _, key := range d.TVBoxKeys {
+		allowed[key] = true
+	}
+	var rows []adminSource
+	for _, site := range sites {
+		if allowed[site.Key] {
+			rows = append(rows, site)
+		}
+	}
+	return rows
 }
 func adminPatch(data, current adminSnapshot, kind string, values map[string]any) (any, error) {
 	if data.Role != current.Role || (data.Role != "admin" && data.Role != "owner") {
@@ -73,8 +85,8 @@ func adminPatch(data, current adminSnapshot, kind string, values map[string]any)
 			}
 		}
 		return patch, nil
-	case "category", "live", "web-live", "source":
-		if !reflect.DeepEqual(data.entries(kind), current.entries(kind)) || kind == "web-live" && data.Config.WebLiveEnabled != current.Config.WebLiveEnabled {
+	case "category", "live", "source":
+		if !reflect.DeepEqual(data.entries(kind), current.entries(kind)) {
 			return nil, errors.New("配置已变更，请刷新后重试")
 		}
 		return values, nil
@@ -132,21 +144,24 @@ func (item adminSource) action(kind, action string) map[string]any {
 	return map[string]any{"action": action, "key": item.Key}
 }
 func (a *app) sourceSections(data adminSnapshot, t mobileTask, refresh func()) {
-	for _, section := range []struct{ kind, title string }{{"source", "视频源配置"}, {"live", "电视直播源配置"}, {"web-live", "网络直播配置"}, {"category", "分类配置"}} {
+	view := ui.Current()
+	ui.Button("管理 TVBox 订阅").Style(touchStyle, s.Width(s.Fill)).OnClick(func() {
+		view.OpenURLThen(strings.TrimRight(a.api.base, "/")+"/admin?section=tvbox", func(err error) {
+			if err != nil {
+				t.status.Set("请在网页管理员设置中打开 TVBox 片源")
+			}
+		})
+	})
+	for _, section := range []struct{ kind, title string }{{"source", "TVBox 点播"}, {"live", "TVBox 直播"}, {"category", "分类配置"}} {
 		kind := section.kind
 		items := data.entries(kind)
 		visible := ui.NewSignal(false)
 		ui.Button(fmt.Sprintf("%s · %d", section.title, len(items))).Style(touchStyle, s.Width(s.Fill)).Disabled(t.busy).OnClick(func() { visible.Set(!visible.Peek()) })
 		ui.Show(visible, func() {
 			submit := func(values map[string]any) { a.applyAdminChange(data, t, refresh, kind, values) }
-			if kind == "web-live" {
-				label := "开启网络直播"
-				if data.Config.WebLiveEnabled {
-					label = "关闭网络直播"
-				}
-				confirmedAdminAction(t, label, "确认"+label+"？此操作影响全站。", func() { submit(map[string]any{"action": "toggleEnabled", "enabled": !data.Config.WebLiveEnabled}) })
+			if kind == "category" {
+				categoryEditor(t, submit)
 			}
-			sourceEditor(kind, adminSource{}, true, t, submit)
 			search := ui.NewSignal("")
 			ui.TextInput(search).Placeholder("按名称或标识查找").Label(section.title+"搜索").Style(s.Width(s.Fill), s.MinHeight(44))
 			ui.Dynamic(func() {
@@ -170,7 +185,7 @@ func (a *app) sourceSections(data adminSnapshot, t mobileTask, refresh func()) {
 								op, text = "enable", "启用"
 							}
 							confirmedAdminAction(t, text, "确认"+text+"「"+label+"」？", func() { submit(item.action(kind, op)) })
-							if item.From == "custom" {
+							if kind == "category" && item.From == "custom" {
 								confirmedAdminAction(t, "删除", "确认删除「"+label+"」？此操作不可撤销。", func() { submit(item.action(kind, "delete")) })
 							}
 							for _, dir := range []int{-1, 1} {
@@ -195,11 +210,7 @@ func (a *app) sourceSections(data adminSnapshot, t mobileTask, refresh func()) {
 										order = append(order, id)
 									}
 									order[i], order[j] = order[j], order[i]
-									field := "order"
-									if kind == "web-live" {
-										field = "keys"
-									}
-									submit(map[string]any{"action": "sort", field: order})
+									submit(map[string]any{"action": "sort", "order": order})
 								})
 							}
 						})
@@ -232,71 +243,28 @@ func (a *app) sourceSections(data adminSnapshot, t mobileTask, refresh func()) {
 								}
 							})
 						}
-						if item.From == "custom" && kind != "category" {
-							sourceEditor(kind, item, false, t, submit)
-						}
+
 					})
 				}
 			})
 		})
 	}
 }
-func sourceEditor(kind string, item adminSource, adding bool, t mobileTask, submit func(map[string]any)) {
-	label, op := "编辑", "edit"
-	if adding {
-		label, op = "新增", "add"
-	} else if kind == "source" {
-		op = "update"
-	}
+func categoryEditor(t mobileTask, submit func(map[string]any)) {
 	show := ui.NewSignal(false)
-	ui.Button(label).Style(touchStyle).Disabled(t.busy).OnClick(func() { show.Set(!show.Peek()) })
+	ui.Button("新增分类").Style(touchStyle).Disabled(t.busy).OnClick(func() { show.Set(!show.Peek()) })
 	ui.Show(show, func() {
-		fields := map[string]*ui.Signal[string]{}
-		field := func(key, text, raw string) {
-			ui.Text(text).Style(mutedStyle)
-			value := ui.NewSignal(raw)
-			fields[key] = value
-			ui.TextInput(value).Autocorrect(false).ReadOnly(t.busy).Label(text).Style(s.Width(s.Fill), s.MinHeight(44))
-		}
-		if adding && (kind == "source" || kind == "live") {
-			field("key", "唯一标识", "")
-		}
-		field("name", "名称", item.Name)
-		switch kind {
-		case "source":
-			field("api", "接口地址", item.API)
-			field("detail", "详情地址（可选）", item.Detail)
-		case "live":
-			field("url", "直播清单", item.URL)
-			field("ua", "User-Agent（可选）", item.UA)
-			field("epg", "节目单（可选）", item.EPG)
-		case "category":
-			fields["type"] = ui.NewSignal("movie")
-			ui.Select(fields["type"], []string{"movie", "tv"}).Label("分类类型").Style(touchStyle)
-			field("query", "查询词", item.Query)
-		case "web-live":
-			fields["platform"] = ui.NewSignal(firstNonempty(item.Platform, "huya"))
-			ui.Select(fields["platform"], []string{"huya", "bilibili", "douyin"}).Label("平台").Style(touchStyle)
-			field("roomId", "房间号", item.RoomID)
-		}
-		confirmedAdminAction(t, "保存"+label, "确认提交当前配置？此操作影响全站。", func() {
-			body := map[string]any{"action": op}
-			if !adding {
-				body["key"] = item.Key
+		name, kind, query := ui.NewSignal(""), ui.NewSignal("movie"), ui.NewSignal("")
+		ui.TextInput(name).Label("名称").Placeholder("分类名称").Style(s.Width(s.Fill), s.MinHeight(44))
+		ui.Select(kind, []string{"movie", "tv"}).Label("分类类型").Style(touchStyle)
+		ui.TextInput(query).Label("查询词").Placeholder("查询词").Style(s.Width(s.Fill), s.MinHeight(44))
+		confirmedAdminAction(t, "保存分类", "确认添加当前分类？", func() {
+			title, q := strings.TrimSpace(name.Peek()), strings.TrimSpace(query.Peek())
+			if title == "" || q == "" {
+				t.status.Set("请填写名称和查询词")
+				return
 			}
-			for key, signal := range fields {
-				value := strings.TrimSpace(signal.Peek())
-				if value == "" && key != "detail" && key != "ua" && key != "epg" {
-					t.status.Set("请填写必填项")
-					return
-				}
-				if value != "" && (key == "api" || key == "detail" || key == "url" || key == "epg") && !sourceAddress(value) {
-					t.status.Set("请输入有效的 HTTP 或 HTTPS 地址")
-					return
-				}
-				body[key] = value
-			}
-			submit(body)
+			submit(map[string]any{"action": "add", "name": title, "type": kind.Peek(), "query": q})
 		})
 	})
 }

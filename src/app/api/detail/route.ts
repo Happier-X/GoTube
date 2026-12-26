@@ -3,12 +3,6 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getAvailableApiSites, getCacheTime } from '@/lib/config';
 import { getDetailFromApi } from '@/lib/downstream';
-import {
-  executeSavedSourceScript,
-  normalizeScriptDetailResult,
-  normalizeScriptSources,
-  parseScriptSourceValue,
-} from '@/lib/source-script';
 
 export const runtime = 'nodejs';
 
@@ -27,52 +21,6 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: '缺少必要参数' }, { status: 400 });
   }
 
-  const parsedScriptSource = parseScriptSourceValue(sourceCode);
-  if (parsedScriptSource) {
-    try {
-      const sourcesExecution = await executeSavedSourceScript({
-        key: parsedScriptSource.scriptKey,
-        hook: 'getSources',
-        payload: {},
-      });
-      const sources = normalizeScriptSources(sourcesExecution.result);
-      const sourceInfo =
-        sources.find((item) => item.id === parsedScriptSource.sourceId) || {
-          id: parsedScriptSource.sourceId,
-          name: parsedScriptSource.sourceId,
-        };
-
-      const detailExecution = await executeSavedSourceScript({
-        key: parsedScriptSource.scriptKey,
-        hook: 'detail',
-        payload: {
-          id,
-          sourceId: parsedScriptSource.sourceId,
-        },
-      });
-
-      const normalized = normalizeScriptDetailResult({
-        source: sourceCode,
-        scriptKey: parsedScriptSource.scriptKey,
-        scriptName: detailExecution.meta?.name || parsedScriptSource.scriptKey,
-        sourceId: parsedScriptSource.sourceId,
-        sourceName: sourceInfo.name,
-        detailId: id,
-        result: detailExecution.result,
-      });
-
-      return NextResponse.json(normalized);
-    } catch (error) {
-      return NextResponse.json(
-        { error: (error as Error).message },
-        { status: 500 }
-      );
-    }
-  }
-
-  if (!/^[\w-]+$/.test(id)) {
-    return NextResponse.json({ error: '无效的视频ID格式' }, { status: 400 });
-  }
 
   try {
     const apiSites = await getAvailableApiSites(authInfo.username, specialOnly);
@@ -82,6 +30,10 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: '无效的API来源' }, { status: 400 });
     }
 
+    // Linked CMS sources retain the raw catalogue ID used by existing history.
+    if (id.length > 8192 || (!apiSite.tvboxKey && !/^[\w-]+$/.test(id))) {
+      return NextResponse.json({ error: '无效的视频ID格式' }, { status: 400 });
+    }
     const result = await getDetailFromApi(apiSite, id);
 
     // 添加 proxyMode 到返回结果

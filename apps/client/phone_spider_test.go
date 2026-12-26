@@ -67,14 +67,14 @@ func TestPhoneSpiderFlow(t *testing.T) {
 	c.direct.runSpider = func(context.Context, phoneSpider, string, string, string) (string, error) {
 		return `{"parse":1,"url":"https://media.example/page"}`, nil
 	}
-	if c.resolveScript(t.Context(), &detail, 1) == nil {
+	if c.resolveTVBoxEpisode(t.Context(), &detail, 1) == nil {
 		t.Fatal("accepted secondary parsing")
 	}
 	if err := store.saveSettings(settings{}); err != nil {
 		t.Fatal(err)
 	}
 	c.resetSpiderPlan()
-	if c.resolveScript(t.Context(), &detail, 1) == nil {
+	if c.resolveTVBoxEpisode(t.Context(), &detail, 1) == nil {
 		t.Fatal("used after revocation")
 	}
 }

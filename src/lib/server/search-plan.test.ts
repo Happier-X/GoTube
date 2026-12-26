@@ -1,13 +1,6 @@
 import type { AdminConfig } from '@/lib/admin.types';
-import { executeSavedSourceScript } from '@/lib/source-script';
 import { mobileSources, remoteSearch } from './search-plan';
-import { searchScript } from './search-scripts';
 
-jest.mock('@/lib/source-script', () => ({
-  executeSavedSourceScript: jest.fn(async () => ({ result: [] })),
-  normalizeScriptSources: () => [{ id: 'one', name: 'One' }],
-  normalizeScriptSearchResults: () => [],
-}));
 const standard = {
   key: 'plain',
   name: 'public',
@@ -33,31 +26,14 @@ it('only delegates public CMS endpoints and preserves source policy', () => {
   expect(plan.blocked.length).toBeGreaterThan(0);
   expect(plan.pages).toBe(2);
 });
-it('partitions without granting new access or retrying scripts', () => {
+it('partitions without granting new access', () => {
   expect(remoteSearch(sites, new URLSearchParams('local=plain'))).toEqual({
     sites: sites.slice(1),
-    scripts: true,
   });
   expect(
     remoteSearch(sites, new URLSearchParams('retryLocal=plain,restricted'))
-  ).toEqual({ sites: [standard], scripts: false });
+  ).toEqual({ sites: [standard] });
   expect(
     remoteSearch(sites, new URLSearchParams('special=1&local=plain'))
-  ).toEqual({ sites, scripts: true });
-});
-it('coalesces concurrent searches but does not retain script links', async () => {
-  const script = {
-    id: '1',
-    key: 'demo',
-    name: 'demo',
-    updatedAt: 1,
-    version: '1',
-  };
-  await Promise.all([
-    searchScript(script, '剧', false),
-    searchScript(script, '剧', false),
-  ]);
-  expect(executeSavedSourceScript).toHaveBeenCalledTimes(2);
-  await searchScript(script, '剧', false);
-  expect(executeSavedSourceScript).toHaveBeenCalledTimes(4);
+  ).toEqual({ sites });
 });

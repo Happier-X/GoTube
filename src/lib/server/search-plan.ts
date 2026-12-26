@@ -92,11 +92,10 @@ export function remoteSearch(sites: ApiSite[], params: URLSearchParams) {
   const only = params.get('retryLocal');
   const omit = params.get('local');
   if (params.get('special') === '1' || (!only && !omit))
-    return { sites, scripts: true };
+    return { sites };
   const keys = new Set((only || omit || '').split(',').slice(0, 24));
   return {
     sites: sites.filter((site) => keys.has(site.key) === Boolean(only)),
-    scripts: !only,
   };
 }
 

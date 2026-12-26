@@ -6,8 +6,6 @@ import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import { remoteSearch, searchDeadline } from '@/lib/server/search-plan';
-import { searchScript } from '@/lib/server/search-scripts';
-import { listEnabledSourceScripts } from '@/lib/source-script';
 import { yellowWords } from '@/lib/yellow';
 
 export const runtime = 'nodejs';
@@ -35,7 +33,7 @@ export async function GET(request: NextRequest) {
   }
 
   const config = await getConfig();
-  const { sites: apiSites, scripts } = remoteSearch(
+  const { sites: apiSites } = remoteSearch(
     await getAvailableApiSites(authInfo.username, specialOnly),
     searchParams
   );
@@ -53,7 +51,6 @@ export async function GET(request: NextRequest) {
     return weightB - weightA;
   });
 
-  const enabledScripts = scripts ? await listEnabledSourceScripts() : [];
 
   // 共享状态
   let streamClosed = false;
@@ -80,7 +77,7 @@ export async function GET(request: NextRequest) {
         }
       };
 
-      const totalSourceCount = sortedApiSites.length + enabledScripts.length;
+      const totalSourceCount = sortedApiSites.length;
 
       // 发送开始事件
       const startEvent = `data: ${JSON.stringify({
@@ -192,60 +189,7 @@ export async function GET(request: NextRequest) {
         maybeComplete();
       });
 
-      const scriptPromises = enabledScripts.map(async (script) => {
-        try {
-          let filteredResults = await searchScript(script, query, specialOnly);
-          if (!config.SiteConfig.DisableYellowFilter) {
-            filteredResults = filteredResults.filter((result) => {
-              const typeName = result.type_name || '';
-              return !yellowWords.some((word: string) => typeName.includes(word));
-            });
-          }
-
-          completedSources++;
-
-          if (!streamClosed) {
-            const sourceEvent = `data: ${JSON.stringify({
-              type: 'source_result',
-              source: `script:${script.key}`,
-              sourceName: script.name,
-              results: filteredResults,
-              timestamp: Date.now()
-            })}\n\n`;
-
-            if (!safeEnqueue(encoder.encode(sourceEvent))) {
-              streamClosed = true;
-              return;
-            }
-          }
-
-          totalResults += filteredResults.length;
-        } catch (error) {
-          console.warn(`搜索脚本失败 ${script.name}:`, error);
-
-          completedSources++;
-
-          if (!streamClosed) {
-            const errorEvent = `data: ${JSON.stringify({
-              type: 'source_error',
-              source: `script:${script.key}`,
-              sourceName: script.name,
-              error: error instanceof Error ? error.message : '搜索失败',
-              timestamp: Date.now()
-            })}\n\n`;
-
-            if (!safeEnqueue(encoder.encode(errorEvent))) {
-              streamClosed = true;
-              return;
-            }
-          }
-        }
-
-        maybeComplete();
-      });
-
-      // 等待所有搜索完成
-      await Promise.allSettled([...searchPromises, ...scriptPromises]);
+      await Promise.allSettled(searchPromises);
     },
 
     cancel() {

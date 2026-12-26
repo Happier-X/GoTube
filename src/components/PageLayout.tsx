@@ -32,7 +32,7 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
   const isDouban = pathname === '/douban';
   const activeType = searchParams.get('type') || 'movie';
   const activeCategory = searchParams.get('category');
-  const isLivePath = pathname === '/live' || pathname === '/web-live';
+  const isLivePath = pathname === '/live';
   const isPlayOrLive = ['/play', '/live'].includes(activePath);
   const mainNavItems = [
     { label: '推荐', href: '/', active: pathname === '/' },
@@ -41,7 +41,7 @@ const PageLayout = ({ children, activePath = '/', hideNavigation = false, homeLa
     { label: '综艺', href: '/douban?type=show', active: isDouban && activeType === 'show' },
     { label: '动漫', href: '/douban?type=anime', active: isDouban && activeType === 'anime' },
     { label: '纪录片', href: '/douban?type=tv&category=tv_documentary', active: isDouban && activeType === 'tv' && activeCategory === 'tv_documentary' },
-    { label: '短剧', href: '/short-drama', active: pathname === '/short-drama' || pathname.startsWith('/short-drama/') || pathname === '/duanju' || pathname.startsWith('/duanju/') },
+    { label: '短剧', href: '/duanju', active: pathname === '/duanju' || pathname.startsWith('/duanju/') },
   ];
 
   useEffect(() => {

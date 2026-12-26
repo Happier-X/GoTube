@@ -10,20 +10,37 @@ import { readBox, publicHttp } from './box-http';
 
 type Video = Record<string, unknown>;
 type Episode = { title: string; flag: string; value: string };
-const cached = new EpisodeCache<Video[]>();
+type BoxPage = { list: Video[]; total: number; pageCount: number };
+const cached = new EpisodeCache<BoxPage>();
 const str = (value: unknown) => String(value ?? '').trim();
 
-async function videos(text: string): Promise<Video[]> {
-  if (!text.trimStart().startsWith('<')) {
-    const result = parseJsonLosslessIntegers<{ list: Video[] }>(text);
-    if (!Array.isArray(result?.list)) throw new Error('接口未返回视频列表');
-    return result.list;
-  }
+function count(value: unknown) {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : 0;
+}
+
+async function xmlRoot(text: string) {
   if (/<!DOCTYPE/i.test(text)) throw new Error('不支持的 XML');
-  const data = await parseStringPromise(text, { trim: true });
-  const list = data?.rss?.list?.[0];
+  return (await parseStringPromise(text, { trim: true }))?.rss;
+}
+
+async function videos(text: string): Promise<BoxPage> {
+  if (!text.trimStart().startsWith('<')) {
+    const result = parseJsonLosslessIntegers<{
+      list: Video[];
+      total?: unknown;
+      pagecount?: unknown;
+    }>(text);
+    if (!Array.isArray(result?.list)) throw new Error('接口未返回视频列表');
+    return {
+      list: result.list,
+      total: count(result.total),
+      pageCount: count(result.pagecount),
+    };
+  }
+  const list = (await xmlRoot(text))?.list?.[0];
   if (list === undefined) throw new Error('无效的 XML 视频列表');
-  return (list.video || []).map(
+  const rows = (list.video || []).map(
     (v: {
       id?: string[];
       name?: string[];
@@ -49,14 +66,19 @@ async function videos(text: string): Promise<Video[]> {
       };
     }
   );
+  return {
+    list: rows,
+    total: count(list.$?.recordcount),
+    pageCount: count(list.$?.pagecount),
+  };
 }
 
-async function query(
+export async function boxQuery(
   site: ApiSite,
   params: Record<string, string>,
   timeout?: number
 ) {
-  const kind = kindOf(site.key);
+  const kind = kindOf(site);
   const runtime = kind === 'js' || kind === 'drpy' || kind === 'jar';
   const api = runtime ? runtimeEndpoint(site.key) : site.api;
   if (!api || !kind) throw new Error('源未绑定运行服务');
@@ -66,6 +88,94 @@ async function query(
   return text;
 }
 
+const categoryCache = new EpisodeCache<
+  { id: string; name: string; pid: string }[]
+>();
+
+function siteIdentity(site: ApiSite) {
+  return [
+    site.key,
+    site.tvboxKey,
+    site.api,
+    lazySite(site) ? runtimeEndpoint(site.key) : '',
+  ];
+}
+
+export function boxCategories(site: ApiSite, timeout = 10000) {
+  return categoryCache.get(JSON.stringify(siteIdentity(site)), () =>
+    loadCategories(site, timeout)
+  );
+}
+
+async function loadCategories(site: ApiSite, timeout: number) {
+  const kind = kindOf(site);
+  const text = await boxQuery(
+    site,
+    kind === 'jar'
+      ? { do: 'home' }
+      : kind === 'cms' || kind === 'xml'
+      ? { ac: 'list' }
+      : {},
+    timeout
+  );
+  if (text.trimStart().startsWith('<')) {
+    const classes = (await xmlRoot(text))?.class?.[0]?.ty || [];
+    return classes
+      .map((c: { $?: { id?: string; pid?: string }; _?: string }) => ({
+        id: str(c.$?.id),
+        name: str(c._),
+        pid: str(c.$?.pid) || '0',
+      }))
+      .filter((c: { id: string; name: string }) => c.id && c.name) as {
+      id: string;
+      name: string;
+      pid: string;
+    }[];
+  }
+  const classes = parseJsonLosslessIntegers<{ class?: Video[] }>(text)?.class;
+  return (Array.isArray(classes) ? classes : [])
+    .map((c) => ({
+      id: str(c.type_id),
+      name: str(c.type_name),
+      pid: str(c.type_pid) || '0',
+    }))
+    .filter((c) => c.id && c.name);
+}
+
+export async function boxPage(
+  site: ApiSite,
+  mode: 'search' | 'detail' | 'category',
+  value: string,
+  page = 1,
+  refresh = false,
+  timeout?: number
+) {
+  const kind = kindOf(site);
+  if (!kind || !Number.isSafeInteger(page) || page < 1)
+    throw new Error('无效的 TVBox 片源或页码');
+  const pg = String(page);
+  const params: Record<string, string> =
+    mode === 'category'
+      ? kind === 'jar'
+        ? { do: 'category', tid: value, pg }
+        : { ac: 'detail', t: value, pg }
+      : mode === 'search'
+      ? kind === 'jar'
+        ? { do: 'search', key: value, pg, quick: 'false' }
+        : { wd: value, pg }
+      : kind === 'jar'
+      ? { do: 'detail', ids: value }
+      : { ac: 'detail', ids: value };
+  if (kind === 'cms' || kind === 'xml') params.ac = 'videolist';
+  const load = async () => videos(await boxQuery(site, params, timeout));
+  if (timeout !== undefined) return load();
+  return cached.get(
+    JSON.stringify([siteIdentity(site), mode, value, page]),
+    load,
+    refresh
+  );
+}
+
 export async function boxList(
   site: ApiSite,
   mode: 'search' | 'detail',
@@ -73,23 +183,7 @@ export async function boxList(
   refresh = false,
   timeout?: number
 ) {
-  const kind = kindOf(site.key);
-  const params: Record<string, string> =
-    mode === 'search'
-      ? kind === 'jar'
-        ? { do: 'search', key: value, pg: '1', quick: 'false' }
-        : { wd: value, pg: '1' }
-      : kind === 'jar'
-      ? { do: 'detail', ids: value }
-      : { ac: 'detail', ids: value };
-  if (kind === 'cms' || kind === 'xml') params.ac = 'videolist';
-  const load = async () => videos(await query(site, params, timeout));
-  if (timeout !== undefined) return load();
-  return cached.get(
-    JSON.stringify([site.key, site.api, mode, value]),
-    load,
-    refresh
-  );
+  return (await boxPage(site, mode, value, 1, refresh, timeout)).list;
 }
 
 function episodes(v: Video, lazy: boolean) {
@@ -115,7 +209,7 @@ function episodes(v: Video, lazy: boolean) {
 }
 
 function lazySite(site: ApiSite) {
-  return !['cms', 'xml'].includes(kindOf(site.key) || '');
+  return !['cms', 'xml'].includes(kindOf(site) || '');
 }
 
 function videoId(raw: string) {
@@ -137,11 +231,15 @@ export async function boxResults(
   value: string,
   refresh = false
 ) {
-  const list = await boxList(site, mode, value, refresh);
+  return boxVideos(site, await boxList(site, mode, value, refresh));
+}
+
+export function boxVideos(site: ApiSite, list: Video[]) {
   const results: SearchResult[] = [];
   for (const v of list) {
     if (!v || !str(v.vod_id) || !str(v.vod_name)) continue;
-    const id = videoId(str(v.vod_id));
+    // Existing CMS catalogues and mobile history already use the raw ID.
+    const id = site.tvboxKey ? str(v.vod_id) : videoId(str(v.vod_id));
     const lazy = lazySite(site);
     const parts = episodes(v, lazy);
     const urls = parts.map((ep, index) => {
@@ -152,6 +250,7 @@ export async function boxResults(
         sourceId: id,
         episodeIndex: String(index),
       });
+      // Keep the wire format recognized by Android 1.9.64. Only TVBox keys are accepted.
       return '/api/source-script/play?' + query;
     });
     results.push({
@@ -174,7 +273,11 @@ export async function boxResults(
 }
 
 export async function boxDetail(site: ApiSite, id: string) {
-  const matches = await boxResults(site, 'detail', rawId(id));
+  const matches = await boxResults(
+    site,
+    'detail',
+    site.tvboxKey ? id : rawId(id)
+  );
   const result =
     matches.find((r) => r.id === id) ??
     (matches.length === 1 ? matches[0] : undefined);
@@ -183,16 +286,16 @@ export async function boxDetail(site: ApiSite, id: string) {
 }
 
 export async function boxPlay(site: ApiSite, id: string, index: number) {
-  if (!kindOf(site.key) || !lazySite(site)) throw new Error('无效播放源');
+  if (!kindOf(site) || !lazySite(site)) throw new Error('无效播放源');
   const list = await boxList(site, 'detail', rawId(id));
   const v =
     list.find((v) => videoId(str(v.vod_id)) === id) ??
     (list.length === 1 ? list[0] : undefined);
   const ep = v && episodes(v, true)[index];
   if (!ep) throw new Error('该集不可用');
-  const raw = await query(
+  const raw = await boxQuery(
     site,
-    kindOf(site.key) === 'jar'
+    kindOf(site) === 'jar'
       ? { do: 'player', flag: ep.flag, id: ep.value }
       : { flag: ep.flag, play: ep.value }
   );

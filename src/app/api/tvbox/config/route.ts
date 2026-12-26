@@ -11,9 +11,13 @@ export async function GET(request: NextRequest) {
   // 验证用户登录
   const authInfo = getAuthInfoFromCookie(request);
   if (!authInfo || !authInfo.username) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  if (authInfo.username !== process.env.USERNAME) {
     return NextResponse.json(
-      { error: 'Unauthorized' },
-      { status: 401 }
+      { error: '仅站长可获取全局订阅' },
+      { status: 403 }
     );
   }
 
@@ -36,16 +40,16 @@ export async function GET(request: NextRequest) {
   }
 
   // 构建订阅链接
-  // 优先使用 SITE_BASE 环境变量，如果没有则使用前端传来的 origin
-  const siteBase = process.env.SITE_BASE;
   const searchParams = request.nextUrl.searchParams;
-  const clientOrigin = searchParams.get('origin');
   const adFilter = searchParams.get('adFilter') === 'true'; // 获取去广告参数
 
-  const baseUrl = siteBase || clientOrigin || request.nextUrl.origin;
+  const baseUrl = new URL(process.env.SITE_BASE || request.nextUrl.origin)
+    .origin;
 
   // 构建订阅链接，包含 adFilter 参数
-  const subscribeUrl = `${baseUrl}/api/tvbox/subscribe?token=${encodeURIComponent(subscribeToken)}&adFilter=${adFilter}`;
+  const subscribeUrl = `${baseUrl}/api/tvbox/subscribe?token=${encodeURIComponent(
+    subscribeToken
+  )}&adFilter=${adFilter}`;
 
   return NextResponse.json(
     {

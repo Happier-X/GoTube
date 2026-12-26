@@ -6,13 +6,14 @@ import { getConfig } from '@/lib/config';
 import {
   approvePhoneRows,
   loadBox,
+  localPreview,
   markDuplicates,
   mergeBox,
 } from '@/lib/server/box-config';
 import { publicHttp } from '@/lib/server/box-http';
 import { refreshBox, saveBoxConfig } from '@/lib/server/box-subscription';
 import { checkBoxRow } from '@/lib/server/box-vod';
-import { phoneApi } from '@/lib/tvbox';
+import { localBox, phoneApi } from '@/lib/tvbox';
 
 export const runtime = 'nodejs';
 
@@ -35,12 +36,15 @@ export async function POST(request: NextRequest) {
       version,
       pins,
     } = await request.json();
-    const url = publicHttp(raw);
+    const local = raw === localBox;
+    const url = local ? localBox : publicHttp(raw);
     if (!url) throw new Error('请输入有效的公网 HTTP 或 HTTPS 订阅地址');
+    if (local && !['preview', 'check', 'import', 'remove'].includes(action))
+      throw new Error('本地列表不支持远程更新');
     if (action === 'preview' || action === 'import' || action === 'check') {
-      const preview = await loadBox(url);
+      const remote = local ? undefined : await loadBox(url);
       const cfg = await getConfig();
-      markDuplicates(preview, cfg);
+      const preview = markDuplicates(remote ?? localPreview(cfg), cfg, url);
       const digest = createHash('sha256')
         .update(JSON.stringify(preview))
         .digest('hex');
@@ -78,21 +82,28 @@ export async function POST(request: NextRequest) {
     } else {
       const cfg = await getConfig();
       const subs = cfg.TVBoxSubscriptions || [];
-      if (!subs.some((s) => s.url === url)) throw new Error('订阅不存在');
+      const sub = subs.find((s) => s.url === url);
+      if (!sub) throw new Error('订阅不存在');
       if (action === 'refresh') await refreshBox(url);
-      else if (action === 'remove')
+      else if (action === 'remove') {
+        const keys = new Set(sub.keys);
+        const detach = <T extends { key: string; tvboxKey?: string }>(
+          source: T
+        ) => {
+          if (!source.tvboxKey || !keys.has(source.key)) return source;
+          const copy = { ...source };
+          delete copy.tvboxKey;
+          return copy;
+        };
         await saveBoxConfig({
           ...cfg,
           SourceConfig: cfg.SourceConfig.filter(
-            (s) =>
-              !(
-                s.api === phoneApi + s.key &&
-                subs.find((sub) => sub.url === url)?.android?.[s.key]
-              )
-          ),
+            (s) => !(s.api === phoneApi + s.key && sub.android?.[s.key])
+          ).map(detach),
+          LiveConfig: cfg.LiveConfig?.map(detach),
           TVBoxSubscriptions: subs.filter((s) => s.url !== url),
         });
-      else if (action === 'toggle')
+      } else if (action === 'toggle')
         await saveBoxConfig({
           ...cfg,
           TVBoxSubscriptions: subs.map((s) =>

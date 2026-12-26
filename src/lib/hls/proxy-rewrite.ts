@@ -18,7 +18,7 @@ export function resolveM3u8Links(
   const lines = m3u8Content.split('\n');
   const resolvedLines: string[] = [];
   const absolute = (uri: string): string => new URL(uri, baseUrl).href;
-  const needsSegmentProxy = source === 'directplay' || proxySegments;
+  const needsSegmentProxy = proxySegments;
 
   const playlistProxy = (url: string): string => {
     if (!/^https?:/i.test(url)) return url;

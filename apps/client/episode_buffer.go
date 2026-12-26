@@ -15,16 +15,13 @@ func (c *apiClient) episodeDetails(ctx context.Context, item searchResult, index
 	if err := ctx.Err(); err != nil {
 		return searchResult{}, err
 	}
-	if item.Source == shortDramaSource {
-		return c.shortDramaEpisode(ctx, item, index)
-	}
 	d, reused := c.takeSearchEpisode(item, index)
 	var err error
 	if !reused {
 		d, err = c.playableDetail(ctx, item.Source, item.ID, true, index)
 	}
 	if err == nil && item.Source != "directplay" {
-		err = c.resolveScript(ctx, &d, index)
+		err = c.resolveTVBoxEpisode(ctx, &d, index)
 		d.short = item.short
 	}
 	return d, err
@@ -106,9 +103,7 @@ func (b *episodeBuffer) watchNetwork(wifi *ui.Signal[bool]) {
 // so it cannot be reused when the next episode has a saved position.
 func (b *episodeBuffer) retarget(current int, episodes *phoneEpisodeView) {
 	target := nextVisible(current, len(b.current.Episodes), episodes.hidden.Get())
-	// A short-drama slot is intentionally empty until its episode is resolved.
-	canResolve := b.current.short && b.current.Source == shortDramaSource && target >= 0 && target < len(b.current.Episodes)
-	if (!canResolve && !hasPlaybackEpisode(b.current, target)) || episodes.resume(target) > 0 {
+	if !hasPlaybackEpisode(b.current, target) || episodes.resume(target) > 0 {
 		target = -1
 	}
 	if b.target == target {
@@ -296,13 +291,7 @@ func (c *apiClient) preloadMedia(ctx context.Context, item searchResult, index i
 func (c *apiClient) preloadDetail(ctx context.Context, item searchResult, index int) (searchResult, bool) {
 	d := item
 	var err error
-	switch {
-	case item.short && item.Source == shortDramaSource:
-		d, err = c.resolveDramaEpisode(ctx, item, index, true)
-		if err != nil || d.Source != item.Source || d.ID != item.ID || !compatibleTitle(item, d) || !sameEpisode(item, d, index) {
-			return searchResult{}, false
-		}
-	case !item.short:
+	if !item.short {
 		d, err = c.episodeDetails(ctx, item, index)
 		if err != nil || !sameAndroidTitle(item, d) {
 			return searchResult{}, false

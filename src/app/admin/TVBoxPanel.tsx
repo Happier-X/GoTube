@@ -5,6 +5,7 @@ import {
   BoxRow,
   BoxSubscription,
   boxNames,
+  localBox,
   PhoneApproval,
 } from '@/lib/tvbox';
 import { checkPhoneJar } from '@/lib/tvbox-jar';
@@ -16,17 +17,26 @@ const button =
 export default function TVBoxPanel({
   subs = [],
   refresh,
+  hasLegacy = false,
+  onBusy,
 }: {
   subs?: BoxSubscription[];
   refresh: () => Promise<void>;
+  hasLegacy?: boolean;
+  onBusy?: (busy: boolean) => void;
 }) {
   const [url, setUrl] = useState('');
+  const local = url === localBox;
   const [path, setPath] = useState<string[]>([]);
   const [preview, setPreview] = useState<Preview>();
   const [selected, setSelected] = useState<string[]>([]);
   const [checks, setChecks] = useState<Record<string, string>>({});
   const [auto, setAuto] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [busy, setLocalBusy] = useState(false);
+  function setBusy(value: boolean) {
+    setLocalBusy(value);
+    onBusy?.(value);
+  }
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('');
@@ -117,7 +127,7 @@ export default function TVBoxPanel({
       if (!response.ok) throw new Error(result.error || '请求失败');
       if (action === 'preview') {
         const saved = subs.find((s) => s.url === new URL(target).href);
-        setAuto(saved?.auto ?? true);
+        setAuto(target !== localBox && (saved?.auto ?? true));
         setUrl(target);
         setChecks({});
         setPreview(result);
@@ -152,13 +162,18 @@ export default function TVBoxPanel({
           result.rows
             .filter(
               (r: BoxPreview['rows'][number]) =>
-                (!r.reason || active.has(r.key)) && saved?.keys.includes(r.key)
+                (!r.reason || active.has(r.key)) &&
+                saved?.keys.includes(r.reuse?.key ?? r.key)
             )
             .map((r: BoxPreview['rows'][number]) => r.key)
         );
       } else {
         setMessage(
-          action === 'import'
+          target === localBox && action === 'remove'
+            ? '已撤销本地迁移，原片源和启停设置已保留'
+            : target === localBox && action === 'import'
+            ? '已将所选片源纳入本地 TVBox 列表'
+            : action === 'import'
             ? '已同步 ' + selected.length + ' 个源'
             : action === 'remove'
             ? '已取消订阅，手机插件授权已撤销，其他已导入的源仍保留'
@@ -196,7 +211,7 @@ export default function TVBoxPanel({
             aria-label='TVBox 订阅地址'
             placeholder='输入 TVBox 订阅地址'
             autoComplete='off'
-            value={url}
+            value={local ? '' : url}
             onChange={(e) => {
               reset();
               setUrl(e.target.value);
@@ -211,6 +226,15 @@ export default function TVBoxPanel({
           >
             预览订阅
           </button>
+          {hasLegacy && (
+            <button
+              type='button'
+              className={button}
+              onClick={() => void request('preview', localBox, false)}
+            >
+              迁移旧源
+            </button>
+          )}
         </form>
         {busy && <p role='status'>正在处理…</p>}
         {error && (
@@ -249,6 +273,14 @@ export default function TVBoxPanel({
         )}
         {!!preview?.rows.length && (
           <>
+            {local && (
+              <div className='space-y-1 rounded-lg bg-white/5 p-3'>
+                <h4 className='font-semibold'>迁移到本地 TVBox 列表</h4>
+                <p className='text-xs leading-5 text-zinc-400'>
+                  勾选要迁移的点播和直播源。保留原标识、观看记录、用户权限和启停状态。列表仅保存在本站，不定时拉取外部配置。
+                </p>
+              </div>
+            )}
             {phoneJars.length > 0 && (
               <div className='space-y-3 rounded-lg border border-white/10 p-3'>
                 <h4 className='font-semibold'>Android 本地爬虫</h4>
@@ -387,8 +419,23 @@ export default function TVBoxPanel({
                     </span>
                   </label>
                   <div className='ml-6 break-all text-xs text-zinc-400'>
-                    {row.rule ? row.rule + ' · ' + row.key : row.url}
+                    {row.rule
+                      ? row.rule + ' · ' + row.key
+                      : local
+                      ? row.reuse?.key
+                      : row.url}
                   </div>
+                  {row.reuse && (
+                    <p className='ml-6 break-all text-xs text-zinc-300'>
+                      {local
+                        ? '沿用原标识'
+                        : '关联旧源「' +
+                          row.reuse.name +
+                          '」，沿用原标识 ' +
+                          row.reuse.key}
+                      {row.reuse.disabled && ' · 保持停用'}
+                    </p>
+                  )}
                   {checks[row.key] && (
                     <p className='ml-6 text-xs text-zinc-300'>
                       {checks[row.key]}
@@ -412,15 +459,17 @@ export default function TVBoxPanel({
               ))}
             </div>
             <div className='flex flex-wrap items-center justify-between gap-3'>
-              <label>
-                <input
-                  type='checkbox'
-                  className='mr-2 accent-red-600'
-                  checked={auto}
-                  onChange={(e) => setAuto(e.target.checked)}
-                />
-                定时更新
-              </label>
+              {!local && (
+                <label>
+                  <input
+                    type='checkbox'
+                    className='mr-2 accent-red-600'
+                    checked={auto}
+                    onChange={(e) => setAuto(e.target.checked)}
+                  />
+                  定时更新
+                </label>
+              )}
               <button
                 type='button'
                 disabled={!checkable.length}
@@ -435,11 +484,11 @@ export default function TVBoxPanel({
                 className='rounded-lg bg-red-600 px-4 py-2 font-medium text-white disabled:opacity-40'
                 onClick={() => request('import')}
               >
-                导入所选 ({selected.length})
+                {local ? '迁移所选' : '导入所选'} ({selected.length})
               </button>
             </div>
             <p className='text-xs text-zinc-400'>
-              仅导入可信来源。重复导入会合并，取消勾选不会删除已有源。导入后可在「视频源」或「电视直播」中管理。
+              仅导入可信来源。重复导入会合并，取消勾选不会删除已有源。导入后可在下方片源列表中启用或停用。
             </p>
           </>
         )}
@@ -457,7 +506,9 @@ export default function TVBoxPanel({
                 className='break-all text-left hover:underline'
                 onClick={() => request('preview', sub.url)}
               >
-                {sub.url.split('?')[0]}
+                {sub.url === localBox
+                  ? '本地 TVBox 列表'
+                  : sub.url.split('?')[0]}
               </button>
               <p className='text-xs text-zinc-400'>
                 {sub.keys.length} 个源 ·{' '}
@@ -469,35 +520,41 @@ export default function TVBoxPanel({
                 <p className='text-xs text-amber-300'>{sub.problem}</p>
               )}
             </div>
-            <label>
-              <input
-                type='checkbox'
-                className='mr-2 accent-red-600'
-                checked={sub.auto}
-                onChange={() => request('toggle', sub.url, !sub.auto)}
-              />
-              自动
-            </label>
-            <button
-              type='button'
-              className={button}
-              onClick={() => request('refresh', sub.url)}
-            >
-              更新
-            </button>
+            {sub.url !== localBox && (
+              <>
+                <label>
+                  <input
+                    type='checkbox'
+                    className='mr-2 accent-red-600'
+                    checked={sub.auto}
+                    onChange={() => request('toggle', sub.url, !sub.auto)}
+                  />
+                  自动
+                </label>
+                <button
+                  type='button'
+                  className={button}
+                  onClick={() => request('refresh', sub.url)}
+                >
+                  更新
+                </button>
+              </>
+            )}
             <button
               type='button'
               className={button}
               onClick={() => {
                 if (
                   window.confirm(
-                    '取消订阅并撤销手机插件授权？其他已导入的源仍保留。'
+                    sub.url === localBox
+                      ? '撤销整个本地列表的迁移？原片源会保留，这些源将暂停使用。'
+                      : '取消订阅会撤销手机插件授权，并暂停仅属于此订阅的片源。确定取消吗？'
                   )
                 )
                   void request('remove', sub.url);
               }}
             >
-              取消订阅
+              {sub.url === localBox ? '撤销本地迁移' : '取消订阅'}
             </button>
           </div>
         ))}

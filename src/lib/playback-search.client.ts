@@ -1,6 +1,7 @@
 import { getAuthInfoFromBrowserCookie } from './auth';
 import { isEpisodeCacheFresh } from './episode-freshness';
 import { isSpecialSourceContext } from './special-source.client';
+import { isDeferredTVBoxSource } from './tvbox';
 import type { SearchResult } from './types';
 
 type Snapshot = {
@@ -25,7 +26,7 @@ export async function firstPlayableSources(
     const full = load(results => {
       if (done || !year) return;
       const usable = results.filter(item =>
-        item.year === year && item.episodes?.[episodeIndex] && !item.source.startsWith('script:')
+        item.year === year && item.episodes?.[episodeIndex] && !isDeferredTVBoxSource(item.source)
       );
       if (!usable.length) return;
       if (!optimize || usable.length > 1) ready(usable);
@@ -129,7 +130,7 @@ async function loadSources(params: URLSearchParams, progress?: Progress): Promis
 function cacheKey(query: string, special: boolean) {
   const username = getAuthInfoFromBrowserCookie()?.username;
   if (!username || !query.trim()) return null;
-  return 'search_cache_' + JSON.stringify([username, special, query.trim()]);
+  return 'search_cache_tvbox_' + JSON.stringify([username, special, query.trim()]);
 }
 
 export function readSearchCache(query: string, special = isSpecialSourceContext()): Snapshot | null {

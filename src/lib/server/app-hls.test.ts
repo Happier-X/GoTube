@@ -5,10 +5,9 @@ import { NextRequest } from 'next/server';
 import { GET as getPlaylist } from '@/app/api/proxy-m3u8/route';
 import { GET as getSegment } from '@/app/api/proxy-m3u8/segment/route';
 import { GET as getDetail } from '@/app/api/source-detail/route';
-import { GET as resolveScript } from '@/app/api/source-script/play/route';
+import { GET as resolveTVBox } from '@/app/api/tvbox/play/route';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { getDetailFromApiV2 } from '@/lib/downstream';
-import { resolveSavedScriptPlayUrl } from '@/lib/source-script';
 
 import { appHlsPlaybackURL } from './app-hls';
 
@@ -35,12 +34,12 @@ jest.mock('@/lib/auth', () => ({
   getAuthInfoFromCookie: (request: NextRequest) =>
     request.headers.has('authorization') ? { username: 'viewer' } : null,
 }));
-jest.mock('@/lib/source-script', () => ({
-  buildScriptSourceValue: (key: string, id: string) => `script:${key}:${id}`,
-  parseScriptPlayUrlValue: (value: string) => value,
-  parseScriptSourceValue: (value: string) =>
-    value.startsWith('script:') ? { scriptKey: value.split(':')[1] } : null,
-  resolveSavedScriptPlayUrl: jest.fn(),
+jest.mock('@/lib/server/box-vod', () => ({
+  boxPlay: jest.fn(async () => ({
+    url: 'https://vod.example/watch?id=8',
+    type: 'hls',
+    headers: {},
+  })),
 }));
 
 const site = new URL('https://moon.example');
@@ -72,6 +71,8 @@ beforeEach(() => {
     NEXT_PUBLIC_PROXY_M3U8_TOKEN: token,
   };
   jest.mocked(getConfig).mockResolvedValue({
+    SourceConfig: [{ key: source }],
+    TVBoxSubscriptions: [{ keys: [source] }],
     ClientAdSourceApis: [source],
     SiteConfig: {
       CustomAdFilterCode: `function filterAdsFromM3U8(type: string, body: string) {
@@ -136,17 +137,24 @@ test('原始分集不变，只有符合管理员名单和 App 开关的 HLS 生�
 });
 
 test('指定分集只签发该集的地址，旧客户端仍可获取整季地址', async () => {
-  const episodes = Array.from({ length: 100 }, (_, i) =>
-    `https://vod.example/show/${i}/playlist.m3u8`
+  const episodes = Array.from(
+    { length: 100 },
+    (_, i) => `https://vod.example/show/${i}/playlist.m3u8`
   );
-  jest.mocked(getAvailableApiSites).mockResolvedValue([
-    { key: source, proxyMode: true },
-  ] as Awaited<ReturnType<typeof getAvailableApiSites>>);
-  jest.mocked(getDetailFromApiV2).mockResolvedValue({ episodes } as Awaited<
-    ReturnType<typeof getDetailFromApiV2>
-  >);
+  jest
+    .mocked(getAvailableApiSites)
+    .mockResolvedValue([{ key: source, proxyMode: true }] as Awaited<
+      ReturnType<typeof getAvailableApiSites>
+    >);
+  jest
+    .mocked(getDetailFromApiV2)
+    .mockResolvedValue({ episodes } as Awaited<
+      ReturnType<typeof getDetailFromApiV2>
+    >);
   const read = async (suffix: string) => {
-    const response = await getDetail(playbackRequest(detailPath(false) + suffix));
+    const response = await getDetail(
+      playbackRequest(detailPath(false) + suffix)
+    );
     expect(response.status).toBe(200);
     return response.text();
   };
@@ -197,23 +205,65 @@ test('沿用客户端 UA 兼容分支并补齐公开 token 和源 key', async ()
   expect(proxy.searchParams.get('token')).toBe(token);
 });
 
-test('脚本解析后按脚本源 key 改写显式 HLS，关闭后保留原地址', async () => {
+test('retains the original video ID only for a linked legacy source', async () => {
+  const id = '旧剧/2+3';
+  const path = detailPath(false).replace(
+    'id=1',
+    'id=' + encodeURIComponent(id)
+  );
+  expect((await getDetail(playbackRequest(path))).status).toBe(400);
+  const linked = {
+    key: source,
+    name: 'linked',
+    api: 'https://vod.example/api',
+    tvboxKey: 'tb_cms_0123456789abcdefabcd',
+  };
+  jest.mocked(getAvailableApiSites).mockResolvedValueOnce([linked]);
+  expect((await getDetail(playbackRequest(path))).status).toBe(200);
+  expect(getDetailFromApiV2).toHaveBeenCalledWith(linked, id);
+});
+
+test('refuses a retired playlist before making an upstream request', async () => {
+  const query = new URLSearchParams({ url: original, source: 'old', token });
+  expect(
+    (await getPlaylist(playbackRequest('/api/proxy-m3u8?' + query))).status
+  ).toBe(403);
+});
+
+test('only subscribed TVBox resolvers may return an app HLS stream', async () => {
   const url = 'https://vod.example/watch?id=8';
-  jest
-    .mocked(resolveSavedScriptPlayUrl)
-    .mockResolvedValue({ url, type: 'hls', headers: {} });
   const path =
-    '/api/source-script/play?key=demo&sourceId=sub&episodeIndex=0&playUrl=raw&format=json';
-  const response = await resolveScript(playbackRequest(path + '&adblock=true'));
+    '/api/tvbox/play?key=tvbox:' +
+    encodeURIComponent(source) +
+    '&sourceId=sub&episodeIndex=0&format=json';
+  expect(
+    (
+      await resolveTVBox(
+        playbackRequest(path.replace('tvbox:', '') + '&playUrl=raw')
+      )
+    ).status
+  ).toBe(400);
+  expect(
+    (await resolveTVBox(playbackRequest(path.replace('tvbox:', 'tvbox:other'))))
+      .status
+  ).toBe(403);
+  expect(
+    (
+      await resolveTVBox(
+        playbackRequest(path.replace('episodeIndex=0', 'episodeIndex=0junk'))
+      )
+    ).status
+  ).toBe(400);
+  const response = await resolveTVBox(playbackRequest(path + '&adblock=true'));
   const body = await response.json();
   expect(body.url).toBe(url);
   expect(new URL(body.playbackUrl, site).searchParams.get('source')).toBe(
-    'script:demo:sub'
+    source
   );
   expect(
     (
       await (
-        await resolveScript(playbackRequest(path + '&adblock=false'))
+        await resolveTVBox(playbackRequest(path + '&adblock=false'))
       ).json()
     ).playbackUrl
   ).toBe('');

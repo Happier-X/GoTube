@@ -40,7 +40,6 @@ import {
   SPECIAL_SOURCE_PATH,
 } from '@/lib/special-source.client';
 import { SearchResult } from '@/lib/types';
-import type { ShortDramaItem } from '@/lib/short-drama/types';
 import { processImageUrl } from '@/lib/utils';
 
 import CapsuleSwitch from '@/components/CapsuleSwitch';
@@ -52,7 +51,6 @@ import SearchResultFilter, {
   SearchFilterCategory,
 } from '@/components/SearchResultFilter';
 import SearchSuggestions from '@/components/SearchSuggestions';
-import ShortDramaCard from '@/components/ShortDramaCard';
 import VideoCard, { VideoCardHandle } from '@/components/VideoCard';
 import VirtualScrollableGrid from '@/components/VirtualScrollableGrid';
 
@@ -91,8 +89,6 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
   const [isLoading, setIsLoading] = useState(false);
   const [showResults, setShowResults] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
-  const [shortDramaResults, setShortDramaResults] = useState<ShortDramaItem[]>([]);
-  const [shortDramaLoading, setShortDramaLoading] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const eventSourceRef = useRef<EventSource | null>(null);
   const [totalSources, setTotalSources] = useState(0);
@@ -1045,39 +1041,6 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
     }
   }, [searchParams, featureFlagsReady]);
 
-  useEffect(() => {
-    if (isSpecialEntry || !submittedSearchQuery) {
-      setShortDramaResults([]);
-      setShortDramaLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setShortDramaLoading(true);
-    const params = new URLSearchParams({
-      action: 'search',
-      provider: 'dongpian',
-      q: submittedSearchQuery,
-    });
-    fetch(`/api/short-drama?${params.toString()}`)
-      .then((response) => response.json())
-      .then((result) => {
-        if (cancelled) return;
-        const items =
-          result?.code === 200 && Array.isArray(result.data?.items)
-            ? (result.data.items as ShortDramaItem[])
-            : [];
-        setShortDramaResults(items.slice(0, 12));
-      })
-      .catch(() => {
-        if (!cancelled) setShortDramaResults([]);
-      })
-      .finally(() => {
-        if (!cancelled) setShortDramaLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [submittedSearchQuery, isSpecialEntry]);
 
   useEffect(() => {
     // 等待转换器和搜索设置初始化完成
@@ -1677,42 +1640,6 @@ export function SearchPageClient({ searchBase = '/search' }: { searchBase?: stri
         >
           {showResults ? (
             <section className='mb-12'>
-              {!isSpecialEntry && (shortDramaLoading || shortDramaResults.length > 0) ? (
-                <div className='mb-10'>
-                  <div className='mb-4 flex items-center justify-between gap-3'>
-                    <h2 className='flex items-center gap-2 text-xl font-bold text-gray-800 dark:text-gray-200'>
-                      短剧
-                      <span className='rounded-md bg-red-50 px-2 py-0.5 text-xs font-medium text-red-600 dark:bg-red-900/30 dark:text-red-400'>
-                        懂片帝
-                      </span>
-                    </h2>
-                    {submittedSearchQuery ? (
-                      <Link
-                        href={`/short-drama?q=${encodeURIComponent(submittedSearchQuery)}`}
-                        className='text-sm text-gray-500 transition-colors hover:text-red-600 dark:text-gray-400 dark:hover:text-red-400'
-                      >
-                        更多短剧
-                      </Link>
-                    ) : null}
-                  </div>
-                  {shortDramaLoading ? (
-                    <div className='cinema-channel-grid short-drama-grid' aria-hidden='true'>
-                      {Array.from({ length: 6 }).map((_, index) => (
-                        <div key={index} className='short-drama-card short-drama-skeleton'>
-                          <div className='short-drama-poster animate-pulse' />
-                          <div className='short-drama-title mt-2 h-4 w-4/5 animate-pulse rounded bg-gray-200 dark:bg-gray-700' />
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className='cinema-channel-grid short-drama-grid'>
-                      {shortDramaResults.map((item) => (
-                        <ShortDramaCard key={`${item.provider}-${item.id}`} item={item} />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ) : null}
               {activeTab === 'video' && (
                 <>
                   {/* 影视搜索结果 */}

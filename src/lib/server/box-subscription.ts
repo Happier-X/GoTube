@@ -1,14 +1,36 @@
 import type { AdminConfig } from '@/lib/admin.types';
 import { getConfig, setCachedConfig } from '@/lib/config';
 import { db } from '@/lib/db';
+import { localBox } from '@/lib/tvbox';
 import { loadBox, mergeBox } from './box-config';
 
 export async function saveBoxConfig(cfg: AdminConfig) {
+  const prev = await getConfig();
+  const changed =
+    prev.SourceConfig.length !== cfg.SourceConfig.length ||
+    cfg.SourceConfig.some((source, index) => {
+      const prior = prev.SourceConfig[index];
+      return (
+        prior.key !== source.key ||
+        prior.api !== source.api ||
+        prior.name !== source.name ||
+        prior.disabled !== source.disabled ||
+        prior.tvboxKey !== source.tvboxKey
+      );
+    });
   await db.saveAdminConfig(cfg);
   await setCachedConfig(cfg);
+  if (changed) {
+    try {
+      await db.deleteGlobalValue('duanju');
+    } catch {
+      /* Discovery also checks cached URLs against the active list. */
+    }
+  }
 }
 
 export async function refreshBox(url: string, scheduled = false) {
+  if (url === localBox) return;
   const preview = await loadBox(url).catch(() => null);
   const cfg = await getConfig();
   const sub = cfg.TVBoxSubscriptions?.find((s) => s.url === url);
@@ -33,7 +55,10 @@ export async function refreshBox(url: string, scheduled = false) {
 export async function refreshBoxSubscriptions() {
   const cfg = await getConfig();
   const due = (cfg.TVBoxSubscriptions || []).filter(
-    (s) => s.auto && Date.now() - Date.parse(s.checked) >= 6 * 3600000
+    (s) =>
+      s.url !== localBox &&
+      s.auto &&
+      Date.now() - Date.parse(s.checked) >= 6 * 3600000
   );
   for (const sub of due
     .sort((a, b) => Date.parse(a.checked) - Date.parse(b.checked))

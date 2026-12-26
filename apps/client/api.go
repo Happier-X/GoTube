@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -135,7 +134,6 @@ type apiClient struct {
 	catalogMatches   []searchResult         // latest catalog alternatives, UI thread only
 	catalogCards     map[string]catalogCard // UI thread, scoped to this signed-in session
 	skipLookups      map[string]*skipLookup
-	shortIndex       *shortDramaIndex // last playable series, memory only, protected by mu
 	direct           *directCatalog
 	channelPages     map[string]channelCacheEntry // protected by mu
 	homeFeeds        map[string]homeFeedCache
@@ -236,9 +234,6 @@ func (c *apiClient) currentToken() string {
 
 func (c *apiClient) setToken(token string) {
 	c.mu.Lock()
-	if token == "" {
-		c.shortIndex = nil
-	}
 	c.token = token
 	c.mu.Unlock()
 }
@@ -322,10 +317,10 @@ func (c *apiClient) playableDetail(ctx context.Context, source, id string, fresh
 // A non-negative index requires that episode before a detail lookup can win.
 func (c *apiClient) detailMetadata(ctx context.Context, source, id string, fresh bool, index int) (searchResult, error) {
 	if source == shortDramaSource {
-		return c.shortDramaDetailResult(ctx, id)
+		return searchResult{}, fmt.Errorf("旧短剧来源已停用，请从 TVBox 订阅重新搜索")
 	}
 	if source == "directplay" {
-		return directPlaybackDetail(id)
+		return searchResult{}, errors.New("直链来源已停用，请从 TVBox 订阅重新搜索")
 	}
 	if !c.scope.special(source) && c.direct != nil {
 		return c.fastDetail(ctx, source, id, fresh, index)
@@ -364,31 +359,6 @@ func (c *apiClient) remoteDetail(ctx context.Context, source, id string, fresh b
 
 func (c *apiClient) playbackAdBlock() string {
 	return strconv.FormatBool(!c.playbackSettings.loadSettings().DisablePlaybackAdBlock)
-}
-
-// Web history stores a direct link as a Base58-encoded URL in the record ID.
-func directPlaybackDetail(id string) (searchResult, error) {
-	const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-	const maxEncodedURL = 16 * 1024
-	if id == "" || len(id) > maxEncodedURL {
-		return searchResult{}, errors.New("直链地址格式无效")
-	}
-	var decoded, digit big.Int
-	base := big.NewInt(58)
-	for _, char := range id {
-		index := strings.IndexRune(alphabet, char)
-		if index < 0 {
-			return searchResult{}, errors.New("直链地址格式无效")
-		}
-		decoded.Mul(&decoded, base)
-		decoded.Add(&decoded, digit.SetInt64(int64(index)))
-	}
-	// URL strings cannot start with a NUL byte (encoded as a leading 1).
-	address := string(decoded.Bytes())
-	if strings.HasPrefix(id, "1") || !isAllowedPlaybackURL(address) {
-		return searchResult{}, errors.New("直链地址不符合播放要求")
-	}
-	return searchResult{ID: id, Source: "directplay", SourceName: "直链", Title: "直链播放", Episodes: []string{address}}, nil
 }
 
 func (c *apiClient) savePlayRecord(ctx context.Context, source, id string, record playRecord) error {

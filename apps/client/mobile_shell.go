@@ -17,9 +17,6 @@ func phoneTabs(c androidHomeConfig, custom bool) []phoneTab {
 		tabs = append(tabs, phoneTab{cat.label, cat.path(), cat.icon})
 	}
 	livePath := "/live"
-	if !c.CanWatchLive && c.CanWatchWebLive {
-		livePath = "/web-live"
-	}
 	tabs = append(tabs,
 		phoneTab{"短剧", "/short-drama", menuIconPaths["短剧"]},
 		phoneTab{"直播", livePath, "M3 5h18v13H3z M10 9l5 3-5 3z M8 21h8"},
@@ -168,7 +165,6 @@ func (a *app) phoneProfile() {
 		ui.Show(more, func() {
 			link("账号与设置", "/account")
 			link("本机下载", "/phone-downloads")
-			link("直链播放", "/direct")
 			a.mobileExtras(true)
 			ui.Show(func() bool { return cfg.Get().Announcement != "" }, func() {
 				ui.Text(func() string { return plainDescription(cfg.Get().Announcement) }).Style(mutedStyle, s.Padding(10), s.FontSize(12))
@@ -199,10 +195,7 @@ var menuIconPaths = map[string]string{
 	"管理面板":  "M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2 M16 4a4 4 0 0 1 0 8 M18 15q4 1 4 6",
 	"账号安全":  "M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M8 12l3 3 5-6",
 	"短剧":    "M6 2h12v20H6z M10 8l5 4-5 4z",
-	"直链播放":  "M10 14l4-4 M8 12l-3 3a4 4 0 0 0 6 6l3-3 M16 12l3-3a4 4 0 0 0-6-6l-3 3",
 	"电视直播":  "M3 6h18v14H3z M8 2l4 4 4-4 M7 10v6 M11 10h6 M11 14h6",
-	"网络直播":  "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20 M12 2q-9 10 0 20 9-10 0-20 M2 12h20",
-	"高级推荐":  "M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z",
 	"离线下载":  "M12 3v12 M7 10l5 5 5-5 M3 15v6h18v-6",
 	"自定义":   "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 17h7 M17 14v7",
 	"通知中心":  "M18 8a6 6 0 0 0-12 0v6l-2 3h16l-2-3z M10 21h4",
@@ -266,12 +259,6 @@ func (a *app) mobileExtras(profile bool) {
 		}
 		if c.CanWatchLive {
 			link("电视直播", "/live")
-		}
-		if c.AdvancedRecommendationEnabled {
-			link("高级推荐", "/advanced")
-		}
-		if c.CanWatchWebLive {
-			link("网络直播", "/web-live")
 		}
 	})
 }

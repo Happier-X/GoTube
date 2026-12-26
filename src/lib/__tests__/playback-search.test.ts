@@ -181,7 +181,7 @@ describe('progressive source search', () => {
     }, '2026', 1, true);
     const result = jest.fn();
     void selected.then(result);
-    progress([item, { ...next, year: '2025' }, { ...next, source: 'script:test' }]);
+    progress([item, { ...next, year: '2025' }, { ...next, source: 'tb_t4_0123456789abcdefabcd' }]);
     jest.advanceTimersByTime(2000);
     await Promise.resolve();
     expect(result).not.toHaveBeenCalled();

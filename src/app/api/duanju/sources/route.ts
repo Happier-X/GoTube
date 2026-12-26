@@ -1,29 +1,37 @@
 /* eslint-disable @typescript-eslint/no-explicit-any,no-console */
 
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
-import { getCacheTime } from '@/lib/config';
+import { getAuthInfoFromCookie } from '@/lib/auth';
+
 import { getDuanjuSources } from '@/lib/duanju';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 /**
  * 获取包含短剧分类的视频源列表
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const user = getAuthInfoFromCookie(request)?.username;
+  if (!user) return NextResponse.json({ error: '未登录' }, { status: 401 });
   try {
-    const sources = await getDuanjuSources();
-    const cacheTime = await getCacheTime();
+    const sources = await getDuanjuSources(user);
 
     return NextResponse.json(
       {
         code: 200,
         message: '获取成功',
-        data: sources,
+        data: sources.map(({ key, name, typeId, typeName }) => ({
+          key,
+          name,
+          typeId,
+          typeName,
+        })),
       },
       {
         headers: {
-          'Cache-Control': `public, max-age=${cacheTime}, s-maxage=${cacheTime}`,
+          'Cache-Control': 'private, no-store',
         },
       }
     );

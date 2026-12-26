@@ -131,7 +131,7 @@ func (a *app) phoneSaveBatch(label string, movies []phoneMovie, d searchResult, 
 				movie.Special = c.scope.special(movie.Source)
 				raw := movie.serverURL(c.base)
 				if !movie.Server {
-					if err := c.resolveScript(ctx, &d, movie.Episode); err != nil {
+					if err := c.resolveTVBoxEpisode(ctx, &d, movie.Episode); err != nil {
 						problem = "片源解析失败"
 						continue
 					}

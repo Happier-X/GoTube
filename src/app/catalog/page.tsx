@@ -90,10 +90,8 @@ function CategoryRow({ label, href, type }: Category) {
 }
 
 function Catalog() {
-  const [advanced, setAdvanced] = useState(false);
   const [custom, setCustom] = useState(false);
   useEffect(() => {
-    setAdvanced(Boolean(window.RUNTIME_CONFIG?.ADVANCED_RECOMMENDATION_ENABLED));
     setCustom(Boolean(window.RUNTIME_CONFIG?.CUSTOM_CATEGORIES?.length));
   }, []);
 
@@ -102,7 +100,6 @@ function Catalog() {
       <div className='ui-page pt-4'>
         {catalogCategories.map((category) => <CategoryRow key={category.href} {...category} />)}
         <div className='flex gap-3'>
-          {advanced && <Link className='ui-pill' href='/advanced-recommendation'>高级推荐</Link>}
           {custom && <Link className='ui-pill' href='/douban?type=custom'>自定义</Link>}
         </div>
       </div>

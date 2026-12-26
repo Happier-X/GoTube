@@ -37,9 +37,6 @@ jest.mock('@/lib/config', () => ({
 jest.mock('@/lib/permissions', () => ({
   getUserFeatureAccess: async () => ({}),
 }));
-jest.mock('@/lib/source-script', () => ({
-  listEnabledSourceScripts: async () => [],
-}));
 
 const original = process.env;
 beforeEach(() => {

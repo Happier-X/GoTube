@@ -151,14 +151,18 @@ func mergeHomeBuckets(buckets [][]homeHotEntry) []homeHotEntry {
 
 func (a *app) homeHotSectionFetch(ctx context.Context, client *apiClient, section homeSection) ([]homeHotEntry, error) {
 	if section.id == "hotDuanju" {
-		page, err := client.shortDramaPage(ctx, "feed", "dongpian", "", "", "", "", "")
+		page, err := requestJSON[struct{ Data []searchResult }](ctx, client, "/api/duanju/recommends")
 		if err != nil {
 			return nil, err
 		}
-		items := page.Items[:min(12, len(page.Items))]
+		items := page.Data[:min(12, len(page.Data))]
 		out := make([]homeHotEntry, 0, len(items))
 		for _, item := range items {
-			out = append(out, homeHotEntry{kind: "duanju", short: item.result("dongpian")})
+			if item.Source == "" || item.Source == shortDramaSource || item.ID == "" {
+				continue
+			}
+			item.short = true
+			out = append(out, homeHotEntry{kind: "duanju", short: item})
 		}
 		return out, nil
 	}

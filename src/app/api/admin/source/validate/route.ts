@@ -4,10 +4,9 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
-import { API_CONFIG } from '@/lib/config';
-import { kindOf } from '@/lib/server/box-config';
 import { boxList } from '@/lib/server/box-vod';
-import { parseJsonLosslessIntegers } from '@/lib/json';
+import { phoneApi } from '@/lib/tvbox';
+import { subscriptionKeys } from '@/lib/tvbox-policy';
 
 export const runtime = 'nodejs';
 
@@ -36,7 +35,10 @@ export async function GET(request: NextRequest) {
     if (user?.role !== 'admin' || user.banned)
       return NextResponse.json({ error: '无权限' }, { status: 403 });
   }
-  const apiSites = config.SourceConfig;
+  const keys = subscriptionKeys(config);
+  const apiSites = config.SourceConfig.filter(
+    (site) => keys.has(site.key) && !site.api.startsWith(phoneApi)
+  );
 
   // 共享状态
   let streamClosed = false;
@@ -80,78 +82,34 @@ export async function GET(request: NextRequest) {
       // 为每个源创建验证 Promise
       const validationPromises = apiSites.map(async (site) => {
         try {
-          // 构建搜索URL，只获取第一页
-          const searchUrl = `${site.api}?ac=videolist&wd=${encodeURIComponent(
-            searchKeyword
-          )}`;
+          const list = await boxList(
+            site,
+            'search',
+            searchKeyword,
+            true,
+            10000
+          );
+          const status = list.some((item) =>
+            String(item.vod_name || '')
+              .toLowerCase()
+              .includes(searchKeyword.toLowerCase())
+          )
+            ? 'valid'
+            : 'no_results';
+          // 发送该源的验证结果
+          completedSources++;
 
-          // 设置超时控制
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 10000);
+          if (!streamClosed) {
+            const sourceEvent = `data: ${JSON.stringify({
+              type: 'source_result',
+              source: site.key,
+              status,
+            })}\n\n`;
 
-          try {
-            let data;
-            if (kindOf(site.key)) {
-              data = {
-                list: await boxList(site, 'search', searchKeyword, true),
-              };
-            } else {
-              const response = await fetch(searchUrl, {
-                headers: API_CONFIG.search.headers,
-                signal: controller.signal,
-              });
-
-              clearTimeout(timeoutId);
-
-              if (!response.ok) {
-                throw new Error(`HTTP ${response.status}`);
-              }
-
-              data = parseJsonLosslessIntegers<any>(await response.text());
+            if (!safeEnqueue(encoder.encode(sourceEvent))) {
+              streamClosed = true;
+              return;
             }
-
-            // 检查结果是否有效
-            let status: 'valid' | 'no_results' | 'invalid';
-            if (
-              data &&
-              data.list &&
-              Array.isArray(data.list) &&
-              data.list.length > 0
-            ) {
-              // 检查是否有标题包含搜索词的结果
-              const validResults = data.list.filter((item: any) => {
-                const title = item.vod_name || '';
-                return title
-                  .toLowerCase()
-                  .includes(searchKeyword.toLowerCase());
-              });
-
-              if (validResults.length > 0) {
-                status = 'valid';
-              } else {
-                status = 'no_results';
-              }
-            } else {
-              status = 'no_results';
-            }
-
-            // 发送该源的验证结果
-            completedSources++;
-
-            if (!streamClosed) {
-              const sourceEvent = `data: ${JSON.stringify({
-                type: 'source_result',
-                source: site.key,
-                status,
-              })}\n\n`;
-
-              if (!safeEnqueue(encoder.encode(sourceEvent))) {
-                streamClosed = true;
-                return;
-              }
-            }
-          } finally {
-            clearTimeout(timeoutId);
           }
         } catch (error) {
           console.warn(`验证失败 ${site.name}:`, error);

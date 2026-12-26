@@ -45,10 +45,6 @@ func TestRoomLiveResolution(t *testing.T) {
 			body = `{"data":[{"key":"test-tv"}]}`
 		case "/api/live/channels?source=test-tv":
 			body = `{"data":[{"id":"test-tv-1","url":"https://safe.example/tv.m3u8"}]}`
-		case "/api/web-live/sources":
-			body = `[{"key":"web","platform":"bilibili","roomId":"222"}]`
-		case "/api/web-live/stream?platform=bilibili&roomId=222":
-			body = `{"originalUrl":"https://safe.example/web.m3u8"}`
 		default:
 			t.Fatal(r.URL)
 		}
@@ -63,13 +59,10 @@ func TestRoomLiveResolution(t *testing.T) {
 		}
 	}
 	cfg := androidHomeConfig{CanWatchLive: true, CanWatchWebLive: true}
-	for _, v := range []roomVideo{tv, web} {
-		item, err := c.resolveRoomLive(ctx, cfg, v)
-		if err != nil || !strings.HasPrefix(item.URL, "https://safe.example/") {
-			t.Fatal(item, err)
-		}
+	item, err := c.resolveRoomLive(ctx, cfg, tv)
+	if err != nil || !strings.HasPrefix(item.URL, "https://safe.example/") {
+		t.Fatal(item, err)
 	}
-	web.ChannelURL = "bilibili:223"
 	if _, err := c.resolveRoomLive(ctx, cfg, web); err == nil {
 		t.Fatal("unlisted channel")
 	}

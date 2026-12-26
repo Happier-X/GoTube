@@ -2,23 +2,20 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 
+import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getAvailableApiSites } from '@/lib/config';
-import { listEnabledSourceScripts } from '@/lib/source-script';
 
 export const runtime = 'nodejs';
 
 // OrionTV 兼容接口
 export async function GET(request: NextRequest) {
-  console.log('request', request.url);
+  const username = getAuthInfoFromCookie(request)?.username;
+  if (!username) return NextResponse.json({ error: '未登录' }, { status: 401 });
   try {
-    const apiSites = await getAvailableApiSites();
-    const scriptSites = (await listEnabledSourceScripts()).map((item) => ({
-      key: item.key,
-      name: item.name,
-      script: true,
-    }));
-
-    return NextResponse.json([...apiSites, ...scriptSites]);
+    const apiSites = await getAvailableApiSites(username);
+    return NextResponse.json(apiSites, {
+      headers: { 'Cache-Control': 'private, no-store' },
+    });
   } catch (error) {
     return NextResponse.json({ error: '获取资源失败' }, { status: 500 });
   }

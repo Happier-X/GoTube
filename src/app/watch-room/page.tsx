@@ -17,11 +17,6 @@ import type { LiveState, Room, RoomType } from '@/types/watch-room';
 type TabType = 'create' | 'join' | 'list';
 
 function liveRoomPath(state: LiveState): string {
-  const webRoom = /^([a-zA-Z0-9_-]+):(?!\/\/)(.+)$/.exec(state.channelUrl || '');
-  if (webRoom) {
-    const params = new URLSearchParams({ platform: webRoom[1], roomId: webRoom[2] });
-    return `/web-live?${params}`;
-  }
   return `/live?${new URLSearchParams({ id: state.channelId })}`;
 }
 

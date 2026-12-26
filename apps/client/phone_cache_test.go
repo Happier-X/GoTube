@@ -23,7 +23,7 @@ func TestPhoneHomeAcrossRestarts(t *testing.T) {
 			"hotAnime":  {entries: []homeHotEntry{{kind: "hotAnime", rec: recommendation{ID: "3", Title: "旧数据"}}}, saved: time.Now().Add(-25 * time.Hour)},
 		}
 		c.savePhoneCache()
-		short := searchResult{ID: "dongpian:2", Title: "短剧", SourceName: "短剧源", Episodes: []string{"private-media"}, PlaybackURLs: []string{"private-link"}}
+		short := searchResult{Source: "migrated", ID: "2", Title: "短剧", SourceName: "短剧源", Episodes: []string{"private-media"}, PlaybackURLs: []string{"private-link"}}
 		c.homeFeeds["hotDuanju"] = homeFeedCache{entries: []homeHotEntry{{kind: "duanju", short: short}}, saved: time.Now()}
 		c.homeBanners = []homeBanner{{title: "横幅", backdrop: "https://img.example/bg", doubanID: "12"}}
 		c.bannerTime = time.Now()
@@ -39,7 +39,7 @@ func TestPhoneHomeAcrossRestarts(t *testing.T) {
 			t.Fatal("incorrect snapshot", same.homeFeeds)
 		}
 		s := same.homeFeeds["hotDuanju"].entries[0].short
-		if !s.short || s.ID != short.ID || len(s.Episodes) != 1 || s.Episodes[0] != "" || s.Source != shortDramaSource {
+		if !s.short || s.ID != short.ID || len(s.Episodes) != 1 || s.Episodes[0] != "" || s.Source != short.Source {
 			t.Fatal(s)
 		}
 		for _, other := range []*apiClient{open(site, "other"), open("https://two.example", "viewer")} {

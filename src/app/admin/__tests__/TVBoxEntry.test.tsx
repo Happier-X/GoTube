@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import AdminPage from '../page';
 
@@ -32,30 +32,82 @@ function openAdmin(role: 'admin' | 'owner', path = '/admin') {
   render(<AdminPage />);
 }
 
-it('opens TVBox from video sources and updates the mobile selector', async () => {
-  openAdmin('owner');
-  fireEvent.click(await screen.findByRole('button', { name: '添加 TVBox 源' }));
-  expect(screen.getByLabelText('TVBox 订阅地址')).toBeVisible();
-  expect(screen.getByLabelText('选择设置项')).toHaveValue('tvbox');
-  expect(window.location.search).toBe('?section=tvbox');
-  fireEvent.change(screen.getByLabelText('选择设置项'), {
-    target: { value: 'videoSource' },
-  });
-  expect(window.location.search).toBe('');
-  fireEvent.click(screen.getByRole('button', { name: 'TVBox 订阅' }));
-  expect(screen.getByLabelText('TVBox 订阅地址')).toBeVisible();
-});
+it.each(['videoSource', 'liveSource', 'sourceScriptLab', 'webLive'])(
+  'opens the single TVBox manager from %s',
+  async (old) => {
+    localStorage.setItem('admin_active_section', old);
+    openAdmin('owner');
+    expect(await screen.findByLabelText('TVBox 订阅地址')).toBeVisible();
+    const picker = screen.getByLabelText('选择设置项');
+    expect(picker).toHaveValue('tvbox');
+    expect(
+      screen.queryByRole('option', { name: /^(视频源|电视直播|视频源脚本)$/ })
+    ).toBeNull();
+    expect(screen.queryByRole('button', { name: '恢复兼容模式' })).toBeNull();
+    fireEvent.change(picker, { target: { value: 'dataMigration' } });
+    fireEvent.click(screen.getByRole('button', { name: 'TVBox 片源' }));
+    expect(window.location.search).toBe('?section=tvbox');
+    fireEvent.change(picker, { target: { value: 'dataMigration' } });
+    expect(window.location.search).toBe('');
+  }
+);
 
 it('takes the owner directly to the subscription form', async () => {
+  localStorage.removeItem('admin_active_section');
   openAdmin('owner', '/admin?section=tvbox');
   expect(await screen.findByLabelText('TVBox 订阅地址')).toBeVisible();
   expect(screen.getByRole('button', { name: '预览订阅' })).toBeEnabled();
 });
 
-it('explains the owner restriction and hides the import controls for admins', async () => {
-  openAdmin('admin');
-  expect(await screen.findByText('仅站长可添加和管理 TVBox 订阅。')).toBeVisible();
-  expect(screen.queryByRole('button', { name: 'TVBox 订阅' })).toBeNull();
-  expect(screen.queryByRole('option', { name: 'TVBox 订阅' })).toBeNull();
+it('shows admins the unified list without subscription controls', async () => {
+  openAdmin('admin', '/admin?section=liveSource');
+  expect(await screen.findByText(/仅站长可添加和管理/)).toBeVisible();
   expect(screen.queryByLabelText('TVBox 订阅地址')).toBeNull();
+  expect(
+    screen.queryByRole('button', { name: '仅使用 TVBox 订阅源' })
+  ).toBeNull();
+});
+
+it('filters and toggles live sources and never allows old sources to be enabled', async () => {
+  const cfg = {
+    SourceConfig: [{ key: 'old', name: '旧电影', api: 'https://example.org' }],
+    LiveConfig: [{ key: 'live', name: '广播电视', disabled: false }],
+    TVBoxSubscriptions: [
+      {
+        url: 'https://example.org/tv',
+        keys: ['live'],
+        checked: '2026-01-01',
+        auto: false,
+      },
+    ],
+    TVBoxOnly: false,
+  };
+  const fetchMock = jest.fn(async (path: string, init?: RequestInit) => {
+    if (init?.body) {
+      const body = JSON.parse(String(init.body));
+      if (path === '/api/admin/live')
+        cfg.LiveConfig[0].disabled = body.action === 'disable';
+    }
+    return {
+      ok: true,
+      json: async () => ({ Role: 'owner', Config: { ...cfg } }),
+    };
+  });
+  global.fetch = fetchMock as unknown as typeof fetch;
+  render(<AdminPage />);
+  const search = await screen.findByLabelText('搜索片源');
+  fireEvent.change(search, { target: { value: '广播' } });
+  expect(screen.queryByText('旧电影')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '停用 广播电视' }));
+  const enable = await screen.findByRole('button', { name: '启用 广播电视' });
+  await waitFor(() => expect(enable).toBeEnabled());
+  fireEvent.click(enable);
+  await screen.findByRole('button', { name: '停用 广播电视' });
+  fireEvent.change(search, { target: { value: '' } });
+  expect(screen.queryByRole('option', { name: '旧源' })).toBeNull();
+  expect(screen.queryByText('旧电影')).toBeNull();
+  expect(screen.queryByRole('button', { name: '停用 旧电影' })).toBeNull();
+  expect(
+    fetchMock.mock.calls.filter(([url]) => url === '/api/admin/tvbox')
+  ).toHaveLength(0);
 });

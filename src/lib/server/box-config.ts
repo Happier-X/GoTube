@@ -6,6 +6,7 @@ import {
   BoxKind,
   BoxPreview,
   BoxRow,
+  localBox,
   phoneApi,
   PhoneSpider,
 } from '@/lib/tvbox';
@@ -36,7 +37,8 @@ export function runtimeEndpoint(key: string) {
     return '';
   }
 }
-export function kindOf(key: string) {
+export function kindOf(site: string | { key: string; tvboxKey?: string }) {
+  const key = typeof site === 'string' ? site : site.tvboxKey || site.key;
   return /^tb_(cms|xml|t4|jar|js|drpy)_[a-f0-9]{20}$/.exec(key)?.[1] as
     | BoxKind
     | undefined;
@@ -219,7 +221,11 @@ export async function loadBox(url: string) {
 }
 
 function canonical(url: string) {
-  return url.replace(/\/+$/, '');
+  // Never trim a slash from a query value (it can be part of a token).
+  const query = url.indexOf('?');
+  return query < 0
+    ? url.replace(/\/+$/, '')
+    : url.slice(0, query).replace(/\/+$/, '') + url.slice(query);
 }
 
 // Only a manual, version-checked owner import can authorize executable
@@ -252,14 +258,109 @@ export function approvePhoneRows(
   }
   return approved;
 }
-export function markDuplicates(preview: BoxPreview, cfg: AdminConfig) {
-  const existing = new Map([
-    ...cfg.SourceConfig.map((s) => [canonical(s.api), s.key] as const),
-    ...(cfg.LiveConfig || []).map((s) => [canonical(s.url), s.key] as const),
-  ]);
+type SavedSource =
+  | AdminConfig['SourceConfig'][number]
+  | NonNullable<AdminConfig['LiveConfig']>[number];
+
+function savedUrl(source: SavedSource) {
+  return publicHttp('api' in source ? source.api : source.url);
+}
+
+// Derive the local list from stored data, never from browser-supplied URLs.
+export function localPreview(cfg: AdminConfig): BoxPreview {
+  const managed = new Set(
+    cfg.TVBoxSubscriptions?.flatMap((s) => (s.url === localBox ? [] : s.keys))
+  );
+  const rows: BoxRow[] = [];
+  for (const source of [...cfg.SourceConfig, ...(cfg.LiveConfig || [])]) {
+    if (managed.has(source.key)) continue;
+    const url = savedUrl(source);
+    const kind = 'api' in source ? 'cms' : 'live';
+    const key = 'tb_' + kind + '_' + hash(localBox + '\n' + source.key);
+    const row: BoxRow = { key, name: source.name, kind, url };
+    if (!url || url.startsWith(phoneApi) || source.key.startsWith('tb_'))
+      row.reason = '需要可用的原始公网地址，请从原订阅重新导入';
+    else if ('url' in source) {
+      row.ua = source.ua;
+      row.epg = source.epg;
+      if (source.epg && !publicHttp(source.epg))
+        row.reason = '节目单地址不适合迁移';
+    }
+    rows.push(row);
+  }
+  if (!rows.length) throw new Error('暂无可迁移的旧源');
+  return { rows, folders: [] };
+}
+
+// Keep the original GoTube key for history, permission lists and bookmarks.
+// The subscription row key remains separate so refresh follows the original
+// row even when its URL changes. Never guess between two local identities.
+export function markDuplicates(
+  preview: BoxPreview,
+  cfg: AdminConfig,
+  url?: string
+) {
+  const owners = new Map<string, string>();
+  for (const sub of cfg.TVBoxSubscriptions || []) {
+    for (const key of sub.keys) owners.set(key, sub.url);
+  }
+  const byUrl = new Map<string, SavedSource[]>();
+  const byRow = new Map<string, SavedSource>();
+  const keys = new Set<string>(),
+    collisions = new Set<string>();
+  for (const source of [...cfg.SourceConfig, ...(cfg.LiveConfig || [])]) {
+    if (keys.has(source.key)) collisions.add(source.key);
+    keys.add(source.key);
+    byRow.set(source.tvboxKey || source.key, source);
+    const address = canonical(savedUrl(source));
+    if (!address) continue;
+    const group = byUrl.get(address) || [];
+    group.push(source);
+    byUrl.set(address, group);
+  }
   for (const row of preview.rows) {
-    const match = existing.get(canonical(row.url));
-    if (match && match !== row.key) row.reason = '已存在同地址的源';
+    delete row.reuse;
+    if (row.reason || !row.url) continue;
+    const matches = byUrl.get(canonical(row.url)) || [];
+    const bound = byRow.get(row.key);
+    if (
+      matches.length > 1 ||
+      (bound && matches.length && bound !== matches[0])
+    ) {
+      row.reason = '地址与多个源冲突，请先检查旧源';
+      continue;
+    }
+    const source = bound || matches[0];
+    if (!source) continue;
+    const owner = owners.get(source.key);
+    if (owner && owner !== url) {
+      row.reason = '已由其他订阅管理';
+      continue;
+    }
+    if (source.key === row.key) {
+      if (url === localBox || collisions.has(source.key))
+        row.reason = '标识冲突，无法合并';
+      continue;
+    }
+    const live = 'url' in source;
+    if (
+      (owner && !bound) ||
+      source.key.startsWith('tb_') ||
+      collisions.has(source.key) ||
+      !source.key ||
+      !['cms', 'xml', 'live'].includes(row.kind) ||
+      (row.kind === 'live') !== live
+    ) {
+      row.reason = '已存在同地址的源，类型或标识冲突';
+    } else if ('detail' in source && source.detail) {
+      row.reason = '独立详情接口无法迁移，请导入兼容的 TVBox 订阅';
+    } else {
+      row.reuse = {
+        key: source.key,
+        name: source.name,
+        disabled: !!source.disabled,
+      };
+    }
   }
   return preview;
 }
@@ -283,10 +384,22 @@ export function mergeBox(
   const originChanged = (previous?: string, next?: string) =>
     !!next && (!previous || new URL(previous).origin !== new URL(next).origin);
   const accepted: string[] = [];
-  for (const row of markDuplicates(preview, cfg).rows) {
-    if (!selected.has(row.key)) continue;
-    const { key, name } = row;
-    const pin = refresh ? android[key] : approved[key];
+  for (const row of markDuplicates(preview, cfg, url).rows) {
+    const key = row.reuse?.key ?? row.key;
+    if (!selected.has(refresh ? key : row.key)) continue;
+    if (url === localBox) {
+      if (!row.reuse || row.reason || refresh) continue;
+      const list = row.kind === 'live' ? lives : sources;
+      const index = list.findIndex((s) => s.key === key);
+      if (index < 0) continue;
+      list[index] = { ...list[index], tvboxKey: row.key };
+      accepted.push(key);
+      continue;
+    }
+    // A scheduled refresh may update an existing link, never claim a new one.
+    if (refresh && row.reuse && !old?.keys.includes(key)) continue;
+    const name = row.reuse?.name ?? row.name;
+    const pin = refresh ? android[row.key] : approved[row.key];
     if (pin) {
       if (
         !row.phone ||
@@ -298,7 +411,7 @@ export function mergeBox(
         continue;
       android[key] = pin;
     } else if (row.reason || (refresh && row.phone)) continue;
-    else delete android[key];
+    else delete android[row.key];
     if (row.kind === 'live') {
       const i = lives.findIndex((s) => s.key === key);
       if (
@@ -313,9 +426,10 @@ export function mergeBox(
         key,
         name,
         url: row.url,
-        ua: row.ua,
-        epg: row.epg,
-        from: 'custom' as const,
+        ua: row.ua ?? (row.reuse ? lives[i]?.ua : undefined),
+        epg: row.epg ?? (row.reuse ? lives[i]?.epg : undefined),
+        ...(row.reuse ? { tvboxKey: row.key } : {}),
+        from: lives[i]?.from ?? ('custom' as const),
       };
       if (i < 0) lives.push(entry);
       else lives[i] = entry;
@@ -328,7 +442,8 @@ export function mergeBox(
         key,
         name,
         api,
-        from: 'custom' as const,
+        ...(row.reuse ? { tvboxKey: row.key } : {}),
+        from: sources[i]?.from ?? ('custom' as const),
       };
       if (i < 0) sources.push(entry);
       else sources[i] = entry;
@@ -342,7 +457,7 @@ export function mergeBox(
     keys: refresh
       ? keys
       : Array.from(new Set([...(old?.keys || []), ...accepted])),
-    auto,
+    auto: url !== localBox && auto,
     checked: new Date().toISOString(),
     problem:
       refresh && accepted.length < keys.length

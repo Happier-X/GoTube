@@ -11,7 +11,7 @@ import (
 )
 
 func (a *app) openShort(item searchResult) {
-	if item.Source == shortDramaSource {
+	if a.mobileConfig == nil || item.Source == shortDramaSource {
 		a.openDetail(item.Source, item.ID)
 		return
 	}

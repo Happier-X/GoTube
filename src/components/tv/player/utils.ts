@@ -1,5 +1,6 @@
 import { getFreshEpisodeDetail } from '@/lib/episode-detail.client';
 import { getPlaybackSources } from '@/lib/playback-search.client';
+import { boxMediaUrls, resolveBoxMedia } from '@/lib/tvbox-play.client';
 import type { SearchResult } from '@/lib/types';
 
 export async function fetchTVDetail(params: {
@@ -35,20 +36,8 @@ export async function fetchTVAlternates(detail: SearchResult, title?: string | n
 }
 
 export async function resolveTVEpisodeUrl(rawUrl: string, source?: string, proxyMode?: boolean, signal?: AbortSignal) {
-  let url = rawUrl;
-  const lazyPrefixes = ['/api/source-script/play'];
-  if (lazyPrefixes.some((prefix) => url.startsWith(prefix))) {
-    const separator = url.includes('?') ? '&' : '?';
-    const res = await fetch(`${url}${separator}format=json`, { cache: 'no-store', signal });
-    const data = await res.json();
-    if (data.url) url = data.url;
-  }
-
-  const isM3u8 = url.toLowerCase().includes('.m3u') || !url.toLowerCase().match(/\.(mp4|flv|webm|mkv|avi|mov)(\?.*)?$/);
-  if (proxyMode && source && isM3u8 && !url.startsWith('/api/proxy/')) {
-    return `/api/proxy/vod/m3u8?url=${encodeURIComponent(url)}&source=${encodeURIComponent(source)}`;
-  }
-  return url;
+  const url = await resolveBoxMedia(rawUrl, source || '', signal);
+  return boxMediaUrls(url, source || '', !!source && !!proxyMode).src;
 }
 
 export function formatTVTime(seconds: number) {

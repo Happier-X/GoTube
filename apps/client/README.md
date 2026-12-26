@@ -13,7 +13,7 @@ Android 播放入口使用 MyGo 官方 `github.com/egoist/mygo/plugins/videoplay
 ## 预览功能
 
 - HTTPS 与显式确认的局域网 IP 站点配置、密码登录、会话续期和退出。Android 包名为 `com.moontvplus.mygo.preview`，可与正式版并装。
-- 首页按当前启用的剧集、电影、综艺、动漫、纪录片和短剧模块聚合「热播推荐」，不展示继续观看；独立频道页统一为电视剧、电影、综艺、动漫、纪录片和短剧，支持类型、地区、年代与最热/最新/高分筛选。支持高级推荐和带来源、年份、类型和排序筛选的流式影视搜索。
+- 首页按当前启用的剧集、电影、综艺、动漫、纪录片和短剧模块聚合「热播推荐」，不展示继续观看；独立频道页统一为电视剧、电影、综艺、动漫、纪录片和短剧，支持类型、地区、年代与最热/最新/高分筛选。支持带来源、年份、类型和排序筛选的流式影视搜索。
 - 播放中可以选集和换源。同集换源尝试保留播放位置。详情支持按观看记录续播，收藏与观看历史支持确认后单条移除或清空当前列表。
 - 播放可直接访问的 HTTPS HLS、MP4 和直播。点播支持播放和暂停、进度拖动、快进快退、倍速、片头片尾跳过、续播和自动连播。横屏全屏、播放出错后重试、选集和换源由应用控制。
 - Android 播放期间保持屏幕常亮：仅在前台、仍要播放（含缓冲与等待就绪）、未播完且未出错时向当前 Activity 窗口加 `FLAG_KEEP_SCREEN_ON`，暂停、播完、失败、打开选集/换源、切到后台或离开播放页时归还。不使用唤醒锁，也不额外申请权限。
@@ -23,9 +23,8 @@ Android 播放入口使用 MyGo 官方 `github.com/egoist/mygo/plugins/videoplay
 
 ### 目录和动漫
 
-- 短剧接入 /api/short-drama：支持懂片帝、红果和番茄来源状态、地区/年份/排序筛选、搜索和加载更多；卡片先进入短剧详情，懂片帝分集通过 playback 接口解析后交给原有播放器，播放记录与收藏沿用网页端 short-drama + provider:id 键。
+- 点播和直播只使用管理员导入并授权的 TVBox 订阅。短剧通过 TVBox 寻片，独立短剧平台、旧来源脚本和手工采集源已退出播放流程。
 - 源站寻片除来源与分类浏览外，还可在所选来源内按关键词搜索（与网页 `/api/source-search/search` 同一接口）。提交后切换到搜索模式并支持翻页、加载、空态与错误重试；切换来源会用同一关键词重新搜索，“返回分类浏览”回到分类模式。快速切换或离开页面时旧请求会被取消，迟到响应不会覆盖新结果。
-- 高级推荐展示站点已启用的推荐脚本，支持切换来源与分页。影片卡片使用站内详情，可用片单取决于站点脚本。
 - 频道页使用当前网页端的豆瓣推荐筛选词表；动漫与纪录片按网页端合并 tv/movie 两类请求。搜索结果顶部追加「短剧 · 懂片帝」结果区；豆瓣首页和频道卡片进入详情页后自动按片名、年份和片源质量匹配播放源。
 
 主按钮使用影院红，首页、搜索和推荐目录使用海报卡片网格。预览版 Go 站点客户端仍支持经确认的局域网 IP HTTP 登录和 API。正式和预览的 Android 媒体入口均使用 HTTPS。系统密钥库无法存储的超长令牌会以明文写入应用私有文件，读取时该文件优先。首页热播区并行读取各启用分类，任一分类失败不影响其余内容展示。
@@ -128,7 +127,7 @@ Windows 脚本构建 0.3.3 预览 APK，临时切换构建配置并启用局域�
 | 续期 | `POST /api/auth/refresh` | 带 `Authorization: Bearer`；单密码模式还要求请求带 `auth` cookie，否则 401 | `src/app/api/auth/refresh/route.ts:34`、`:44-60` |
 | 播放记录 | `POST /api/playrecords` | 体为 `{key, record}`，`key = source + "+" + id` | `src/app/api/playrecords/route.ts:59`、`:79`；`src/lib/db.client.ts:657-659` |
 | 播放记录字段 | `PlayRecord` | `title, source_name, cover, year, index(1 基), total_episodes, play_time(秒), total_time(秒), save_time(毫秒), search_title` | `src/lib/types.ts:4-22`；`src/app/play/page.tsx:6624`（`index + 1`） |
-| Android 播放去广告 | `GET /api/source-detail?...&adblock=true`、`GET /api/source-script/play?...&adblock=true` | 播放设置默认开启，管理员选中的采集源和适用的脚本 HLS 使用站点过滤规则，原始分集地址随响应保留 | `src/lib/server/app-hls.ts` |
+| Android 播放去广告 | GET /api/source-detail 和 GET /api/tvbox/play，携带 adblock=true | 对已授权的 TVBox HLS 分集应用站点过滤规则，保留原始地址。兼容旧版 App 的 TVBox 分集链接 | src/lib/server/app-hls.ts |
 
 **只复用了上述契约，没有复制 TS/Rust 代码。** 本客户端没有做：首页推荐、豆瓣、收藏、直播、短剧、弹幕、字幕、代理模式改写、特殊源（`special=1`）过滤、SRT/ASS、多源换源。`special=1` 未使用，因此搜索/详情返回的普通源集合与网页默认行为一致；特殊源在服务端是按账号过滤的，首版不声明支持。
 

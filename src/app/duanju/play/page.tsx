@@ -33,6 +33,7 @@ import {
 import { getFreshEpisodeDetail } from '@/lib/episode-detail.client';
 import { getPlaybackSources } from '@/lib/playback-search.client';
 import { isSpecialSourceContext } from '@/lib/special-source.client';
+import { boxMediaUrls, resolveBoxMedia } from '@/lib/tvbox-play.client';
 import type { SearchResult } from '@/lib/types';
 import { useSourceProbes } from '@/hooks/useSourceProbes';
 
@@ -441,7 +442,7 @@ const HLS_RE = /\.m3u8(\?|$)|\/api\/proxy\/vod\/m3u8|\/api\/proxy-m3u8/i;
 function EpisodeSlide({
   ep,
   url,
-  proxyUrl,
+  proxyMode,
   adFilter,
   source,
   customCodeRef,
@@ -452,7 +453,7 @@ function EpisodeSlide({
 }: {
   ep: number;
   url: string;
-  proxyUrl?: string;
+  proxyMode: boolean;
   adFilter: boolean;
   source: string;
   customCodeRef: React.MutableRefObject<string>;
@@ -466,13 +467,30 @@ function EpisodeSlide({
   const playRef = useRef(shouldPlay);
   playRef.current = shouldPlay;
   const triedProxyRef = useRef(false);
-  const [activeUrl, setActiveUrl] = useState(url);
+  const [media, setMedia] = useState<{src: string; proxy?: string}>({src: ''});
+  const { src: activeUrl, proxy: proxyUrl } = media;
+  const [failedUrl, setFailedUrl] = useState('');
+  const fatalRef = useRef(onFatal);
+  fatalRef.current = onFatal;
 
-  // 源地址变了（换源/换集）就重置，并允许再走一次代理兜底
+  // Only resolve mounted slides. A swipe or source change invalidates the previous request.
   useEffect(() => {
+    const controller = new AbortController();
     triedProxyRef.current = false;
-    setActiveUrl(url);
-  }, [url]);
+    setFailedUrl('');
+    setMedia({src: ''});
+    if (!url) return;
+    resolveBoxMedia(url, source, controller.signal).then((resolved) => {
+      if (!controller.signal.aborted) setMedia(boxMediaUrls(resolved, source, proxyMode, adFilter));
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailedUrl(url);
+    });
+    return () => controller.abort();
+  }, [url, source, proxyMode, adFilter]);
+
+  useEffect(() => {
+    if (shouldPlay && failedUrl && failedUrl === url) fatalRef.current();
+  }, [shouldPlay, failedUrl, url]);
 
   useEffect(() => {
     register(ep, ref.current);
@@ -490,7 +508,7 @@ function EpisodeSlide({
     const handleFatal = () => {
       if (!cancelled && proxyUrl && !triedProxyRef.current) {
         triedProxyRef.current = true;
-        setActiveUrl(proxyUrl);
+        setMedia({src: proxyUrl});
         return true;
       }
       return false;
@@ -814,40 +832,6 @@ function DuanjuPlayClient() {
       cancelled = true;
     };
   }, [sourceParam, idParam, titleParam, fileNameParam, episodeParam]);
-
-  /* ---------- 2. 解析每一集的播放地址 ----------
-     与 play 页内联播放的地址映射保持一致：
-     - directplay：域名只能服务端拉，走 /api/proxy-m3u8
-     - proxyMode 源：走 /api/proxy/vod/m3u8
-     - 普通采集源：浏览器直连原始 m3u8（去广告由 hls.js loader 客户端做），
-       另给一个 proxy-m3u8 备胎，直连失败（多为 CORS）时自动回退
-     之前把普通源也一律塞进服务端代理，导致服务端拉不到的源在竖屏页播不了。 */
-  const resolvedSources = useMemo(() => {
-    const total = detail?.episodes?.length || 0;
-    const out: Array<{ src: string; proxy?: string }> = [];
-    const envToken = (process.env.NEXT_PUBLIC_PROXY_M3U8_TOKEN || '').trim();
-    const tokenParam = envToken ? `&token=${encodeURIComponent(envToken)}` : '';
-    const adblockParam = adFilter ? '' : '&adblock=false';
-    for (let i = 0; i < total; i++) {
-      const raw = detail?.episodes?.[i] || '';
-      let src = raw;
-      let proxy: string | undefined;
-      if (raw && detail && /^https?:/i.test(raw)) {
-        const isM3u8 =
-          /\.m3u/i.test(raw) ||
-          !/\.(mp4|flv|webm|mkv|avi|mov)(\?.*)?$/i.test(raw);
-        if (detail.source === 'directplay' && isM3u8) {
-          src = `/api/proxy-m3u8?url=${encodeURIComponent(raw)}&source=directplay${tokenParam}${adblockParam}`;
-        } else if (detail.proxyMode && isM3u8) {
-          src = `/api/proxy/vod/m3u8?url=${encodeURIComponent(raw)}&source=${encodeURIComponent(detail.source)}`;
-        } else if (isM3u8) {
-          proxy = `/api/proxy-m3u8?url=${encodeURIComponent(raw)}&source=${encodeURIComponent(detail.source)}${tokenParam}${adblockParam}`;
-        }
-      }
-      out.push({ src, proxy });
-    }
-    return out;
-  }, [detail, adFilter]);
 
   /* ---------- 3. 竖排轨道：按 -当前集*100% 平移，拖动时叠加手指位移 ---------- */
   const setTrack = useCallback((i: number, dx: number, animate: boolean) => {
@@ -1616,8 +1600,8 @@ function DuanjuPlayClient() {
                 >
                   <EpisodeSlide
                     ep={ep}
-                    url={resolvedSources[ep]?.src || ''}
-                    proxyUrl={resolvedSources[ep]?.proxy}
+                    url={detail?.episodes[ep] || ''}
+                    proxyMode={!!detail?.proxyMode}
                     adFilter={adFilter}
                     source={detail?.source || ''}
                     customCodeRef={customAdFilterCodeRef}

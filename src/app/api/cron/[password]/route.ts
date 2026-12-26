@@ -2,8 +2,8 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 
-import { getConfig, refineConfig } from '@/lib/config';
-import { fetchConfigSubscription } from '@/lib/config-subscription';
+import { getConfig } from '@/lib/config';
+import { activeLiveSources } from '@/lib/tvbox-policy';
 import { db, getStorage } from '@/lib/db';
 import { EmailService } from '@/lib/email.service';
 import {
@@ -104,7 +104,6 @@ export async function GET(
 
 async function cronJob() {
   // 先刷新配置，确保其他任务使用最新配置
-  await refreshConfig();
   await refreshBoxSubscriptions();
 
   // 其余任务并行执行
@@ -129,8 +128,7 @@ async function refreshAllLiveChannels() {
   }
 
   // 并发刷新所有启用的直播源
-  const refreshPromises = (config.LiveConfig || [])
-    .filter(liveInfo => !liveInfo.disabled)
+  const refreshPromises = activeLiveSources(config)
     .map(async (liveInfo) => {
       try {
         const nums = await refreshLiveChannels(liveInfo);
@@ -148,58 +146,6 @@ async function refreshAllLiveChannels() {
 
   // 保存配置
   await db.saveAdminConfig(config);
-}
-
-async function refreshConfig() {
-  let config = await getConfig();
-  if (config && config.ConfigSubscribtion && config.ConfigSubscribtion.URL && config.ConfigSubscribtion.AutoUpdate) {
-    try {
-      const response = await fetchConfigSubscription(
-        config.ConfigSubscribtion.URL,
-        config.ConfigSubscribtion.Proxy
-      );
-
-      if (!response.ok) {
-        throw new Error(`请求失败: ${response.status} ${response.statusText}`);
-      }
-
-      const configContent = await response.text();
-
-      // 对 configContent 进行 base58 解码
-      let decodedContent;
-      try {
-        const bs58 = (await import('bs58')).default;
-        const decodedBytes = bs58.decode(configContent);
-        decodedContent = new TextDecoder().decode(decodedBytes);
-      } catch (decodeError) {
-        console.warn('Base58 解码失败:', decodeError);
-        throw decodeError;
-      }
-
-      try {
-        JSON.parse(decodedContent);
-      } catch (e) {
-        throw new Error('配置文件格式错误，请检查 JSON 语法');
-      }
-      config.ConfigFile = decodedContent;
-      config.ConfigSubscribtion.LastCheck = new Date().toISOString();
-      config = refineConfig(config);
-      await db.saveAdminConfig(config);
-
-      // 清除短剧视频源缓存（因为配置文件可能包含新的视频源）
-      try {
-        await db.deleteGlobalValue('duanju');
-        console.log('已清除短剧视频源缓存');
-      } catch (error) {
-        console.error('清除短剧视频源缓存失败:', error);
-        // 不影响主流程，继续执行
-      }
-    } catch (e) {
-      console.error('刷新配置失败:', e);
-    }
-  } else {
-    console.log('跳过刷新：未配置订阅地址或自动更新');
-  }
 }
 
 async function refreshRecordAndFavorites() {

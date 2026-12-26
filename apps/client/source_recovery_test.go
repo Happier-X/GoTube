@@ -18,14 +18,14 @@ func TestAndroidSourceCandidates(t *testing.T) {
 	in := []searchResult{
 		original, item("missing", 100, "one"), item("blank", 100, "one", " "),
 		wrongYear, wrongID, item("weaker", 1, "one", "two"),
-		item("script:lazy", 20), item("best", 30, "one", "two"), item("best", 30, "one", "two"),
+		item("tb_t4_0123456789abcdefabcd", 20), item("best", 30, "one", "two"), item("best", 30, "one", "two"),
 	}
 	got := androidSourceCandidates(original, 1, in)
-	if len(got) != 3 || got[0].Source != "best" || got[1].Source != "script:lazy" || got[2].Source != "weaker" {
+	if len(got) != 3 || got[0].Source != "best" || got[1].Source != "tb_t4_0123456789abcdefabcd" || got[2].Source != "weaker" {
 		t.Fatalf("unexpected candidates: %+v", got)
 	}
 	// A lazy result must still pass fresh detail validation before mounting.
-	if hasPlaybackEpisode(got[1], 1) || hasPlaybackEpisode(item("script:lazy", 20, "one"), 1) {
+	if hasPlaybackEpisode(got[1], 1) || hasPlaybackEpisode(item("tb_t4_0123456789abcdefabcd", 20, "one"), 1) {
 		t.Fatal("a missing second episode must never resolve to the first")
 	}
 }

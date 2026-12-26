@@ -8,6 +8,7 @@ import {
   hlsPlaylistPath,
   verifyAppHlsTicket,
 } from '@/lib/server/app-hls';
+import { findActiveSource } from '@/lib/tvbox-policy';
 import { fetchVODMedia } from '@/lib/server/vod-segment';
 
 export const runtime = 'nodejs';
@@ -50,7 +51,10 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: '无效的媒体链接' }, { status: 401 });
     }
 
-    const DIRECT_PLAY_SOURCE = 'directplay';
+    const config = await getConfig();
+    if (!findActiveSource(config, config.SourceConfig, source)) {
+      return NextResponse.json({ error: '订阅源不可用' }, { status: 403 });
+    }
     // 获取当前请求的 origin
     // 优先级：SITE_BASE 环境变量 > 从请求头构建
     let origin = process.env.SITE_BASE?.replace(/\/$/, '');
@@ -142,25 +146,6 @@ export async function GET(request: NextRequest) {
       contentType.includes('application/json'); // 部分 API 返回 JSON 格式的错误
 
     if (!isTextType) {
-      if (source === DIRECT_PLAY_SOURCE) {
-        console.log(
-          `[Proxy-M3U8] 检测到非文本媒体流 (Content-Type: ${contentType}), 针对 directplay 直链代理模式，直接透传二进制流, URL: ${m3u8Url}`
-        );
-        // 构造一个新的 Response 对象用于二进制直接透传，确保包含了支持跨域的 header
-        const newHeaders = new Headers(response.headers);
-        newHeaders.set('Access-Control-Allow-Origin', '*');
-
-        // 如果源站返回了跨站相关的禁止头，尽量移除它们
-        newHeaders.delete('X-Frame-Options');
-        newHeaders.delete('Content-Security-Policy');
-
-        return new NextResponse(response.body, {
-          status: response.status,
-          statusText: response.statusText,
-          headers: newHeaders,
-        });
-      }
-
       await response.body?.cancel();
       console.warn(`[Proxy-M3U8] 拦截非文本媒体流 (Content-Type: ${contentType})`);
       return NextResponse.json(
@@ -191,7 +176,6 @@ export async function GET(request: NextRequest) {
     }
 
     if (adBlockEnabled) {
-      const config = await getConfig();
       m3u8Content = filterAdsFromM3U8(
         source,
         m3u8Content,

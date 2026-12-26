@@ -23,7 +23,7 @@ type skipConfig struct {
 	Outro  float64 `json:"outro_time"`
 }
 
-func (c *apiClient) resolveScript(ctx context.Context, d *searchResult, index int) error {
+func (c *apiClient) resolveTVBoxEpisode(ctx context.Context, d *searchResult, index int) error {
 	if !hasPlaybackEpisode(*d, index) {
 		return nil
 	}
@@ -32,7 +32,7 @@ func (c *apiClient) resolveScript(ctx context.Context, d *searchResult, index in
 	}
 	raw := d.Episodes[index]
 	u, err := url.Parse(raw)
-	if err != nil || u.Path != "/api/source-script/play" {
+	if err != nil || (u.Path != "/api/tvbox/play" && u.Path != "/api/source-script/play") {
 		return nil
 	}
 	site, err := url.Parse(c.base)
@@ -44,6 +44,9 @@ func (c *apiClient) resolveScript(ctx context.Context, d *searchResult, index in
 		return errors.New("片源解析地址与站点不一致")
 	}
 	q := u.Query()
+	if d.Source == "" || q.Get("key") != "tvbox:"+d.Source || q.Get("sourceId") != d.ID || d.ID == "" || q.Get("episodeIndex") != strconv.Itoa(index) {
+		return errors.New("TVBox 分集与当前片源不匹配")
+	}
 	q.Set("format", "json")
 	if c.playbackSettings != nil {
 		q.Set("adblock", c.playbackAdBlock())
@@ -53,7 +56,7 @@ func (c *apiClient) resolveScript(ctx context.Context, d *searchResult, index in
 		URL         string
 		PlaybackURL string
 		Qualities   []streamQuality
-	}](ctx, c, "/api/source-script/play?"+q.Encode())
+	}](ctx, c, "/api/tvbox/play?"+q.Encode())
 	if err != nil {
 		return err
 	}

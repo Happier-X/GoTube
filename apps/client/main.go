@@ -353,13 +353,6 @@ func (a *app) signedInRoutes() {
 			a.playPage(r)
 		case r.Match("/tvbox"):
 			a.subpage("TVBox 订阅", a.tvboxPage)
-		case r.Match("/advanced"):
-			advanced := func() { a.siteCatalog("高级推荐", "/api/advanced-recommendation", false) }
-			if runtime.GOOS == "android" {
-				a.mobileBrowseShell("高级推荐", advanced)
-			} else {
-				advanced()
-			}
 		case runtime.GOOS == "android" && r.Match("/source-search"):
 			a.subpage("源站寻片", func() { a.siteCatalog("源站寻片", sourceSearchEndpoint, false) })
 		case r.Match("/short-drama"):
@@ -371,25 +364,14 @@ func (a *app) signedInRoutes() {
 		case runtime.GOOS == "android" && r.Match("/short/{source}/{id}"):
 			a.androidPlaybackWhileVisible(r.Path(), func() {
 				if r.Param("source") == shortDramaSource {
-					a.shortDramaDetailPage(r.Param("id"), r.Active)
+					a.retiredDrama()
 					return
 				}
 				a.resumeShort(r.Param("source"), r.Param("id"))
 			})
-		case r.Match("/direct"):
-			r.Title("直链播放")
-			if runtime.GOOS == "android" {
-				a.androidPlaybackWhileVisible(r.Path(), func() { a.androidSubpage("直链播放", a.directPage) })
-			} else {
-				a.directPage()
-			}
 		case runtime.GOOS == "android" && r.Match("/watch-room"):
 			a.androidPlaybackWhileVisible(r.Path(), func() { a.mobileBrowseShell("观影室", a.roomPage) })
-		case runtime.GOOS == "android" && r.Match("/web-live"):
-			a.mobileBrowseShell("网络直播", a.webLive)
-		case runtime.GOOS == "android" && r.Match("/web-live/watch"):
-			a.androidPlaybackWhileVisible(r.Path(), func() { a.subpage("网络直播", func() { a.webStream(r.Query("platform"), r.Query("roomId")) }) })
-		case r.Match("/live"):
+		case r.Match("/live"), r.Match("/web-live"), r.Match("/web-live/watch"):
 			r.Title("电视直播")
 			if runtime.GOOS == "android" {
 				a.mobileBrowseShell("电视直播", func() { a.livePage("") })
@@ -559,7 +541,7 @@ func (a *app) resultCard(item searchResult) {
 // detailPage 取 /api/detail，展示分集入口。
 func (a *app) detailPage(id, source string, active func() bool) {
 	if source == shortDramaSource {
-		a.shortDramaDetailPage(id, active)
+		a.retiredDrama()
 		return
 	}
 	if source == "douban" {
@@ -1073,10 +1055,6 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 }
 
 func playbackSources(detail searchResult, index int, items []searchResult) []searchResult {
-	return matchingPlaybackSources(detail, index, items, false)
-}
-
-func matchingPlaybackSources(detail searchResult, index int, items []searchResult, lazy bool) []searchResult {
 	// Match the same title and year to avoid carrying progress into a remake.
 	if index < 0 || detail.Year == "" || detail.Year == "unknown" {
 		return nil
@@ -1087,7 +1065,7 @@ func matchingPlaybackSources(detail searchResult, index int, items []searchResul
 		key := detailPath(item.Source, item.ID)
 		if item.Source == "" || item.Source == detail.Source || item.ID == "" || seen[key] ||
 			item.Title != detail.Title || item.Year != detail.Year ||
-			(!hasPlaybackEpisode(item, index) && !(lazy && len(item.Episodes) == 0 && strings.HasPrefix(item.Source, "script:"))) {
+			!hasPlaybackEpisode(item, index) {
 			continue
 		}
 		seen[key] = true

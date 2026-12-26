@@ -6,6 +6,7 @@ import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 import { refreshLiveChannels } from '@/lib/live';
+import { activeLiveSources } from '@/lib/tvbox-policy';
 
 export const runtime = 'nodejs';
 
@@ -23,8 +24,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 并发刷新所有启用的直播源
-    const refreshPromises = (config.LiveConfig || [])
-      .filter(liveInfo => !liveInfo.disabled)
+    const refreshPromises = activeLiveSources(config)
       .map(async (liveInfo) => {
         try {
           const nums = await refreshLiveChannels(liveInfo);

@@ -40,12 +40,6 @@ jest.mock(
 jest.mock('@/components/VideoCard', () => ({ title }: { title: string }) => (
   <span>{title}</span>
 ));
-jest.mock(
-  '@/components/ShortDramaCard',
-  () =>
-    ({ item }: { item: { title: string } }) =>
-      <span>{item.title}</span>
-);
 
 const originalFetch = global.fetch;
 const originalMatch = window.matchMedia;
@@ -104,7 +98,7 @@ it('短剧仍在等待时先显示已返回的分类，返回首页复用缓存'
     finish = resolve;
   });
   global.fetch = jest.fn(async (url) =>
-    String(url).includes('short-drama') ? slow : ({ ok: false } as Response)
+    String(url).includes('duanju/recommends') ? slow : ({ ok: false } as Response)
   );
   const first = render(<Home />);
   await screen.findByText('tv');
@@ -114,7 +108,7 @@ it('短剧仍在等待时先显示已返回的分类，返回首页复用缓存'
       ok: true,
       json: async () => ({
         code: 200,
-        data: { items: [{ id: '1', title: '短剧示例' }] },
+        data: [{ id: '1', title: '短剧示例', source: 'tb_cms_test' }],
       }),
     } as Response);
   });
@@ -126,8 +120,8 @@ it('短剧仍在等待时先显示已返回的分类，返回首页复用缓存'
   expect(
     jest
       .mocked(fetch)
-      .mock.calls.filter(([url]) => String(url).includes('short-drama'))
-  ).toHaveLength(1);
+      .mock.calls.filter(([url]) => String(url).includes('duanju/recommends'))
+  ).toHaveLength(2);
 });
 
 it('只有电影过期时只重拉电影，刷新失败仍显示已有内容', async () => {
@@ -137,7 +131,6 @@ it('只有电影过期时只重拉电影，刷新失败仍显示已有内容', a
     'variety',
     'anime',
     'documentary',
-    'short_drama_v2',
   ]) {
     localStorage.setItem(
       'homepage_' + key,

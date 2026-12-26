@@ -3,6 +3,7 @@
 import { NextResponse } from "next/server";
 
 import { getConfig } from "@/lib/config";
+import { findActiveSource } from '@/lib/tvbox-policy';
 import { getBaseUrl, resolveUrl } from "@/lib/live";
 import { validateProxyUrlServerSide } from '@/lib/server/ssrf';
 import { buildProxyM3u8Headers, buildProxyStreamHeaders } from '@/lib/server/proxy-headers';
@@ -24,7 +25,7 @@ export async function GET(request: Request) {
 
   // 检查该视频源是否启用了代理模式
   const config = await getConfig();
-  const videoSource = config.SourceConfig?.find((s: any) => s.key === source);
+  const videoSource = findActiveSource(config, config.SourceConfig, source);
 
   if (!videoSource) {
     return NextResponse.json({ error: 'Source not found' }, { status: 404 });

@@ -4,9 +4,9 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie, verifySignature } from '@/lib/auth';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
+import { activeLiveSources } from '@/lib/tvbox-policy';
 import { getUserFeatureAccess } from '@/lib/permissions';
 import { mobileSources } from '@/lib/server/search-plan';
-import { listEnabledSourceScripts } from '@/lib/source-script';
 import { TOKEN_CONFIG } from '@/lib/token-config';
 import { CURRENT_VERSION } from '@/lib/version';
 
@@ -20,10 +20,8 @@ export async function GET(request: NextRequest) {
 
   // 底栏直播入口的公开开关：只暴露布尔值，不泄露频道/密钥配置。
   const publicConfig = await getConfig();
-  const liveEnabled = (publicConfig.LiveConfig || []).some(
-    (source) => !source.disabled
-  );
-  const webLiveEnabled = publicConfig.WebLiveEnabled ?? false;
+  const liveEnabled = activeLiveSources(publicConfig).length > 0;
+  const webLiveEnabled = false;
   // This route is public, including for clients discovering sign-in options.
   // Authenticate before exposing any account-specific feature flags.
   const headers = { 'Cache-Control': 'private, no-store' };
@@ -53,11 +51,8 @@ export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
   const mobile = Boolean(auth?.username && params.get('mobile') === '1');
   const direct = mobile && params.get('direct') === '1';
-  const [featureAccess, scriptsEnabled, sites] = await Promise.all([
+  const [featureAccess, sites] = await Promise.all([
     getUserFeatureAccess(auth?.username),
-    storageType === 'localstorage' && !direct
-      ? false
-      : listEnabledSourceScripts().then((scripts) => scripts.length > 0),
     direct && auth
       ? getAvailableApiSites(auth.username, false, params.get('spider') === '1').catch(() => undefined)
       : undefined,
@@ -72,7 +67,7 @@ export async function GET(request: NextRequest) {
     Plan: plan && sites ? {
       version: 1,
       ...plan,
-      server: scriptsEnabled || !plan.sources.length || plan.sources.length !== sites.length,
+      server: !plan.sources.length || plan.sources.length !== sites.length,
     } : undefined,
   } : undefined;
   const canManageOfflineDownload = process.env.NEXT_PUBLIC_ENABLE_OFFLINE_DOWNLOAD === 'true'
@@ -80,7 +75,7 @@ export async function GET(request: NextRequest) {
   const manageUsersRole = storageType !== 'localstorage' && auth?.username
     && (auth.role === 'owner' || auth.role === 'admin') ? auth.role : '';
   const canWatchLive = liveEnabled && featureAccess.live;
-  const canWatchWebLive = webLiveEnabled && featureAccess.web_live;
+  const canWatchWebLive = false;
 
   const isLiteMode = process.env.MOONTV_LITE === 'true';
 
@@ -178,7 +173,7 @@ export async function GET(request: NextRequest) {
     progressThumbPresetId: config.ThemeConfig?.progressThumbPresetId || '',
     progressThumbCustomUrl: config.ThemeConfig?.progressThumbCustomUrl || '',
     // AI配置（只暴露功能开关，不暴露API密钥等敏感信息）
-    AdvancedRecommendationEnabled: scriptsEnabled,
+    AdvancedRecommendationEnabled: false,
     AIEnabled: config.AIConfig?.Enabled || false,
     AIEnableComments: Boolean(
       featureAccess.ai_ask && config.AIConfig?.Enabled && config.AIConfig.EnableAIComments

@@ -27,15 +27,15 @@ type adminSource struct {
 	Disabled                      bool
 }
 type adminSnapshot struct {
-	Role   string
-	Config struct {
-		AIConfig, EmailConfig, TelegramConfig       integration
-		SiteConfig                                  map[string]json.RawMessage
-		SourceConfig                                []adminSource
-		LiveConfig, WebLiveConfig, CustomCategories []adminSource
-		ThemeConfig                                 map[string]json.RawMessage
-		WebLiveEnabled                              bool
-		UserConfig                                  struct{ Tags []adminGroup }
+	TVBoxKeys []string
+	Role      string
+	Config    struct {
+		AIConfig, EmailConfig, TelegramConfig integration
+		SiteConfig                            map[string]json.RawMessage
+		SourceConfig                          []adminSource
+		LiveConfig, CustomCategories          []adminSource
+		ThemeConfig                           map[string]json.RawMessage
+		UserConfig                            struct{ Tags []adminGroup }
 	}
 }
 
@@ -113,7 +113,7 @@ func confirmedAdminAction(t mobileTask, label, description string, run func()) {
 
 func (a *app) userAccess(name string, groups, apis []string, refresh func()) {
 	open := ui.NewSignal(false)
-	ui.Button("用户组与采集源").Style(touchStyle).OnClick(func() { open.Set(true) })
+	ui.Button("用户组与 TVBox 片源").Style(touchStyle).OnClick(func() { open.Set(true) })
 	mobile.Sheet(open, mobile.SheetOptions{Label: "用户授权", Detents: []float32{.8, .95}}, func() {
 		ui.ScrollView().Style(scrollBodyStyle).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(14), s.Gap(8)).Children(func() {
@@ -131,9 +131,9 @@ func (a *app) userAccess(name string, groups, apis []string, refresh func()) {
 					confirmedAdminAction(t, "保存用户组", "更新 "+name+" 的全部组归属？取消所有组将恢复默认权限。", func() {
 						t.send("POST", "/api/admin/user", map[string]any{"action": "updateUserGroups", "targetUsername": name, "userGroups": group.Peek()}, "已保存", done)
 					})
-					enabled := adminChoices("个人采集源", data.Config.SourceConfig, apis)
-					ui.Text("单独选择的采集源优先于组配置。取消全部选择后按组配置。").Style(mutedStyle)
-					confirmedAdminAction(t, "保存个人采集源", "更新 "+name+" 的采集源范围？", func() {
+					enabled := adminChoices("个人 TVBox 片源", data.entries("source"), apis)
+					ui.Text("单独选择的 TVBox 片源优先于组配置。取消全部选择后按组配置。").Style(mutedStyle)
+					confirmedAdminAction(t, "保存个人 TVBox 片源", "更新 "+name+" 的 TVBox 片源范围？", func() {
 						t.send("POST", "/api/admin/user", map[string]any{"action": "updateUserApis", "targetUsername": name, "enabledApis": enabled.Peek()}, "已保存", done)
 					})
 				})
@@ -167,8 +167,8 @@ func (a *app) adminSite() {
 						if adding {
 							ui.TextInput(name).Placeholder("组名").Style(s.Width(s.Fill), s.MinHeight(44))
 						}
-						features := adminChoices("功能权限", []adminSource{{Key: "ai_ask", Name: "AI 问片"}, {Key: "live", Name: "电视直播"}, {Key: "web_live", Name: "网络直播"}}, g.Permissions)
-						apis := adminChoices("组内采集源", data.Config.SourceConfig, g.EnabledApis)
+						features := adminChoices("功能权限", []adminSource{{Key: "ai_ask", Name: "AI 问片"}, {Key: "live", Name: "电视直播"}}, g.Permissions)
+						apis := adminChoices("组内 TVBox 片源", data.entries("source"), g.EnabledApis)
 						submit := func(action string) {
 							key := strings.TrimSpace(name.Peek())
 							if key == "" {
@@ -178,14 +178,14 @@ func (a *app) adminSite() {
 							t.send("POST", "/api/admin/user", map[string]any{"action": "userGroup", "groupAction": action, "groupName": key, "enabledApis": apis.Peek(), "permissions": features.Peek()}, "用户组已更新", refresh)
 						}
 						if adding {
-							confirmedAdminAction(t, "创建用户组", "按选定的功能和采集源创建用户组？", func() { submit("add") })
+							confirmedAdminAction(t, "创建用户组", "按选定的功能和 TVBox 片源创建用户组？", func() { submit("add") })
 						} else {
 							confirmedAdminAction(t, "保存组配置", "修改将影响组内用户 · "+g.Name, func() { submit("edit") })
 							confirmedAdminAction(t, "删除组", "删除 "+g.Name+" 并移除所有成员的该组归属。失去最后一个组的用户会恢复默认全部功能权限。", func() { submit("delete") })
 						}
 					})
 				}
-				editGroup(adminGroup{Permissions: []string{"ai_ask", "live", "web_live"}}, true)
+				editGroup(adminGroup{Permissions: []string{"ai_ask", "live"}}, true)
 				for _, group := range data.Config.UserConfig.Tags {
 					editGroup(group, false)
 				}

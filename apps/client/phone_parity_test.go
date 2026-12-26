@@ -291,27 +291,16 @@ func TestPhoneLiveNavigation(t *testing.T) {
 	if p, n := adjacentChannels(ch, 2, "体育", ""); p != 0 || n != 4 {
 		t.Fatal(p, n)
 	}
-	a := &app{router: ui.NewRouter("/web-live")}
-	tt := ui.NewTester(func() {
-		ui.Column().Style(pageStyle).Children(func() {
-			a.webRooms([]webChannel{{Name: "A", Platform: "huya", RoomID: "123"}, {Name: "B", Platform: "douyin", RoomID: "44"}}, ui.NewSignal(""), ui.NewSignal("全部平台"))
-		})
-	}, 320, 700)
-	defer tt.Close()
-	for _, label := range []string{"网络直播 平台", "虎牙 · 1 个房间", "A 123"} {
-		if err := tt.Click(label); err != nil {
-			t.Fatal(err, tt.Texts())
+	for _, tab := range phoneTabs(androidHomeConfig{CanWatchWebLive: true}, false) {
+		if tab.label == "直播" && tab.path != "/live" {
+			t.Fatal("legacy web live tab", tab)
 		}
-		tt.Advance(time.Second)
-	}
-	if tt.HasExactText("B") || a.router.Location() != "/web-live/watch?platform=huya&roomId=123" {
-		t.Fatal(a.router.Location(), tt.Texts())
 	}
 }
 
 func TestPhoneAdminChanges(t *testing.T) {
 	var data, current adminSnapshot
-	raw := `{"Role":"admin","Config":{"ThemeConfig":{"customCSS":"keep","enableCache":true},"SourceConfig":[{"key":"one","from":"custom","proxyMode":true}],"LiveConfig":[{"key":"tv","proxyMode":"full"}]}}`
+	raw := `{"Role":"admin","TVBoxKeys":["one"],"Config":{"ThemeConfig":{"customCSS":"keep","enableCache":true},"SourceConfig":[{"key":"one","from":"custom","proxyMode":true}],"LiveConfig":[{"key":"tv","proxyMode":"full"}]}}`
 	for _, out := range []*adminSnapshot{&data, &current} {
 		if err := json.Unmarshal([]byte(raw), out); err != nil {
 			t.Fatal(err)
@@ -323,6 +312,9 @@ func TestPhoneAdminChanges(t *testing.T) {
 	}
 	if _, err = adminPatch(data, current, "theme", map[string]any{"homeBackgroundImage": "file:///bad"}); err == nil {
 		t.Fatal("invalid URL")
+	}
+	if len(data.entries("source")) != 1 || len(data.entries("live")) != 0 {
+		t.Fatal("admin must only see subscribed sources")
 	}
 	current.Config.SourceConfig[0].Disabled = true
 	if _, err = adminPatch(data, current, "source", nil); err == nil {

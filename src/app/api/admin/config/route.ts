@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { AdminConfigResult } from '@/lib/admin.types';
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getConfig } from '@/lib/config';
+import { subscriptionKeys } from '@/lib/tvbox-policy';
 
 export const runtime = 'nodejs';
 
@@ -29,6 +30,7 @@ export async function GET(request: NextRequest) {
     const config = await getConfig();
     const result: AdminConfigResult = {
       Role: 'owner',
+      TVBoxKeys: Array.from(subscriptionKeys(config)),
       Config: config,
     };
     if (username === process.env.USERNAME) {
@@ -99,7 +101,17 @@ export async function POST(request: NextRequest) {
     const { configSelfCheck, setCachedConfig } = await import('@/lib/config');
 
     // 订阅仅通过站长专用接口更新。
-    newConfig.TVBoxSubscriptions = (await getConfig()).TVBoxSubscriptions;
+    const current = await getConfig();
+    newConfig.TVBoxSubscriptions = current.TVBoxSubscriptions;
+    delete newConfig.TVBoxOnly;
+    newConfig.ConfigFile = current.ConfigFile;
+    delete newConfig.ConfigSubscribtion;
+    newConfig.WebLiveEnabled = false;
+    newConfig.WebLiveConfig = current.WebLiveConfig;
+    // Dedicated source routes own these lists. A stale settings form must
+    // never overwrite an import or change a reviewed subscription endpoint.
+    newConfig.SourceConfig = current.SourceConfig;
+    newConfig.LiveConfig = current.LiveConfig;
 
     // 自检配置
     const checkedConfig = configSelfCheck(newConfig);

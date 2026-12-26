@@ -66,10 +66,10 @@ func TestContinueWatchingStatesAndResume(t *testing.T) {
 	}
 }
 
-func TestDirectLinkFromWebHistory(t *testing.T) {
+func TestDirectLinkFromWebHistoryIsRetired(t *testing.T) {
 	client := newAPIClient("https://site.example", "")
 	detail, err := client.detail(t.Context(), "directplay", "4CWoMo83vssWGMjeSbzE8mZCBDgzDocJR9gK", true)
-	if err != nil || len(detail.Episodes) != 1 || detail.Episodes[0] != "https://cdn.example/v.m3u8" {
+	if err == nil || len(detail.Episodes) != 0 {
 		t.Fatalf("direct link: %+v, %v", detail, err)
 	}
 }

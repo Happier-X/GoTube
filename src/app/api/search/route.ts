@@ -7,8 +7,6 @@ import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
 import { remoteSearch, searchDeadline } from '@/lib/server/search-plan';
 import { EPISODE_RESPONSE_HEADERS } from '@/lib/episode-freshness';
-import { searchScript } from '@/lib/server/search-scripts';
-import { listEnabledSourceScripts } from '@/lib/source-script';
 import { yellowWords } from '@/lib/yellow';
 
 export const runtime = 'nodejs';
@@ -35,7 +33,7 @@ export async function GET(request: NextRequest) {
   }
 
   const config = await getConfig();
-  const { sites: apiSites, scripts } = remoteSearch(
+  const { sites: apiSites } = remoteSearch(
     await getAvailableApiSites(authInfo.username, specialOnly),
     searchParams
   );
@@ -54,28 +52,9 @@ export async function GET(request: NextRequest) {
     })
   );
 
-  const scriptSummaries = scripts ? await listEnabledSourceScripts() : [];
-  const scriptPromises = scriptSummaries.map((script) =>
-    searchScript(script, query, specialOnly).catch((error) => {
-      console.error('[Search] 脚本搜索失败', script.name, error);
-      return [];
-    })
-  );
-
   try {
-    const allResults = await Promise.all([
-      ...searchPromises,
-      ...scriptPromises,
-    ]);
-
-    // 添加安全检查，确保即使某个结果处理出错也不影响其他结果
-    const apiResults = allResults.slice(0, searchPromises.length);
-    const scriptResults = allResults.slice(searchPromises.length);
-
-    const apiResultsFlat = apiResults.filter(Array.isArray).flat();
-    const scriptResultsFlat = scriptResults.filter(Array.isArray).flat();
-
-    let flattenedResults = [...apiResultsFlat, ...scriptResultsFlat];
+    const apiResults = await Promise.all(searchPromises);
+    let flattenedResults = apiResults.filter(Array.isArray).flat();
 
     flattenedResults = flattenedResults.map((result) => ({
       ...result,
