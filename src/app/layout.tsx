@@ -72,8 +72,6 @@ export default async function RootLayout({
   let announcementDisplayMode: 'once' | 'every' =
     process.env.ANNOUNCEMENT_DISPLAY_MODE === 'every' ? 'every' : 'once';
 
-  let doubanProxyType =
-    process.env.NEXT_PUBLIC_DOUBAN_PROXY_TYPE || 'auto';
   let doubanProxy = process.env.NEXT_PUBLIC_DOUBAN_PROXY || '';
   let doubanImageProxyType =
     process.env.NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE || 'cmliussss-cdn-tencent';
@@ -155,7 +153,6 @@ export default async function RootLayout({
     announcementDisplayMode =
       config.SiteConfig.AnnouncementDisplayMode === 'every' ? 'every' : 'once';
 
-    doubanProxyType = config.SiteConfig.DoubanProxyType;
     doubanProxy = config.SiteConfig.DoubanProxy;
     doubanImageProxyType = config.SiteConfig.DoubanImageProxyType;
     doubanImageProxy = config.SiteConfig.DoubanImageProxy;
@@ -259,7 +256,6 @@ export default async function RootLayout({
     STORAGE_TYPE: runtimeStorageType,
     DISPLAY_STORAGE_TYPE: displayStorageType,
     LOCAL_SETTINGS_SYNC_MODE: localSettingsSyncMode,
-    DOUBAN_PROXY_TYPE: doubanProxyType,
     DOUBAN_PROXY: doubanProxy,
     DOUBAN_IMAGE_PROXY_TYPE: doubanImageProxyType,
     DOUBAN_IMAGE_PROXY: doubanImageProxy,

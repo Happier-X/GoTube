@@ -279,8 +279,7 @@ interface EpisodeSelectorProps {
   backgroundSourcesLoading?: boolean;
   /** 预计算的测速结果，避免重复测速 */
   precomputedVideoInfo?: Map<string, VideoInfo>;
-  /** 外部请求打开换源列表（每次递增触发） */
-  openSourcesSignal?: number;
+  requestedTab?: 'episodes' | 'sources' | 'danmaku' | null;
   /** 换源列表里的来源诊断：优选评分与最近一次播放失败原因 */
   sourceDiagnostics?: Record<
     string,
@@ -322,7 +321,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
   sourceSearchError = null,
   backgroundSourcesLoading = false,
   precomputedVideoInfo,
-  openSourcesSignal = 0,
+  requestedTab,
   sourceDiagnostics,
   onDanmakuSelect,
   currentDanmakuSelection,
@@ -919,12 +918,9 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
     setActiveTab('sources');
   };
 
-  // 播放失败面板的「手动换源」入口：外部递增信号时切到换源 Tab。
   useEffect(() => {
-    if (openSourcesSignal > 0 && !isRoomMember) {
-      setActiveTab('sources');
-    }
-  }, [openSourcesSignal, isRoomMember]);
+    if (requestedTab) setActiveTab(isRoomMember ? 'danmaku' : requestedTab);
+  }, [requestedTab, isRoomMember]);
 
   const handleCategoryClick = useCallback(
     (index: number) => {

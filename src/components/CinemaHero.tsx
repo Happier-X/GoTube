@@ -28,36 +28,30 @@ export default function CinemaHero({
   title,
   description,
   children,
-  ambientPoster = false,
+  onInvalidBackdrop,
 }: {
   feature?: CinemaFeature;
   loading?: boolean;
   title: string;
   description?: string;
   children?: ReactNode;
-  ambientPoster?: boolean;
+  onInvalidBackdrop: (url: string) => void;
 }) {
-  const poster = feature?.poster;
-  const [failedBackdrop, setFailedBackdrop] = useState<string>();
-  const [portraitImage, setPortraitImage] = useState<string>();
-  const backdrop = feature?.backdrop === failedBackdrop ? undefined : feature?.backdrop;
-  const picture = backdrop || poster;
+  const backdrop = feature?.backdrop;
+  const picture = backdrop || feature?.poster;
   const previousLayerRef = useRef<{ picture: string; className: string }>();
   const [outgoingLayer, setOutgoingLayer] = useState<{ picture: string; className: string }>();
-  const portrait = picture === portraitImage || !backdrop;
-  const pictureClassName = feature?.backdrop ? 'cinema-backdrop' : 'cinema-backdrop cinema-backdrop-poster';
+  const pictureClassName = backdrop ? 'cinema-backdrop' : 'cinema-backdrop cinema-backdrop-poster';
 
   useEffect(() => {
-    if (!picture) return;
     const previous = previousLayerRef.current;
-    if (previous && previous.picture !== picture) {
+    if (picture && previous && previous.picture !== picture) {
       setOutgoingLayer(previous);
-      previousLayerRef.current = { picture, className: pictureClassName };
       const timer = window.setTimeout(() => setOutgoingLayer(undefined), 650);
       return () => window.clearTimeout(timer);
     }
-    previousLayerRef.current = { picture, className: pictureClassName };
-  }, [picture, pictureClassName]);
+    setOutgoingLayer(undefined);
+  }, [picture]);
   const params = new URLSearchParams();
   if (feature) {
     if (feature.doubanId) params.set('douban_id', String(feature.doubanId));
@@ -74,7 +68,7 @@ export default function CinemaHero({
   return (
     <section className='cinema-hero' aria-label={title}>
       {picture && (
-        <div className='cinema-hero-art' data-portrait={portrait} aria-hidden='true'>
+        <div className='cinema-hero-art' aria-hidden='true'>
           {outgoingLayer && (
             <ProxyImage
               key={'outgoing-' + outgoingLayer.picture}
@@ -85,9 +79,6 @@ export default function CinemaHero({
               className={`${outgoingLayer.className} cinema-backdrop-outgoing`}
             />
           )}
-          {portrait && ambientPoster && (
-            <ProxyImage key={'ambient-' + picture} originalSrc={picture} alt='' className='cinema-ambient' referrerPolicy='no-referrer' />
-          )}
           <ProxyImage
             key={picture}
             originalSrc={picture}
@@ -95,12 +86,17 @@ export default function CinemaHero({
             loading='eager'
             referrerPolicy='no-referrer'
             onLoad={({ currentTarget }) => {
+              if (backdrop && currentTarget.naturalWidth <= currentTarget.naturalHeight) {
+                currentTarget.style.visibility = 'hidden';
+                onInvalidBackdrop(backdrop);
+                return;
+              }
               currentTarget.style.visibility = 'visible';
-              if (currentTarget.naturalWidth < currentTarget.naturalHeight) setPortraitImage(picture);
+              previousLayerRef.current = { picture, className: pictureClassName };
             }}
             onError={({ currentTarget }) => {
               currentTarget.style.visibility = 'hidden';
-              if (backdrop && poster && poster !== backdrop) setFailedBackdrop(backdrop);
+              if (backdrop) onInvalidBackdrop(backdrop);
             }}
             className={pictureClassName}
           />

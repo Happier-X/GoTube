@@ -1858,7 +1858,7 @@ function PlayPageClient() {
   >(new Map());
 
 
-  const [playerPanel, setPlayerPanel] = useState<'episodes' | 'more' | null>(null);
+  const [playerPanel, setPlayerPanel] = useState<'episodes' | 'sources' | 'danmaku' | 'more' | null>(null);
   useEffect(() => {
     if (!playerPanel) return;
     const closePanel = (event: KeyboardEvent) => {
@@ -1870,8 +1870,8 @@ function PlayPageClient() {
     document.addEventListener('keydown', closePanel, true);
     return () => document.removeEventListener('keydown', closePanel, true);
   }, [playerPanel]);
-  // 错误面板「手动换源」：通知选集组件切到换源 Tab
-  const [sourcePanelRequest, setSourcePanelRequest] = useState(0);
+  const [controlHost, setControlHost] = useState<HTMLElement | null>(null);
+  const [displayRate, setDisplayRate] = useState(1);
 
   // 下载选集面板显示状态
   const [showDownloadSelector, setShowDownloadSelector] = useState(false);
@@ -2279,8 +2279,7 @@ function PlayPageClient() {
 
   /** 失败面板的「手动选源」：展开选集面板并切到换源列表。 */
   const openSourcePicker = () => {
-    setPlayerPanel('episodes');
-    setSourcePanelRequest((value) => value + 1);
+    setPlayerPanel('sources');
   };
 
   // 播放器就绪状态（用于触发 usePlaySync 的事件监听器设置）
@@ -2969,43 +2968,6 @@ function PlayPageClient() {
         onClose: () => setToast(null),
       });
     }
-  };
-
-  // 判断剧集状态
-  const getSeriesStatus = (detail: SearchResult | null): 'completed' | 'ongoing' | 'unknown' => {
-    if (!detail) return 'unknown';
-
-    // 方法1：通过 vod_remarks 判断
-    if (detail.vod_remarks) {
-      const remarks = detail.vod_remarks.toLowerCase();
-      // 判定为完结的关键词
-      const completedKeywords = ['全', '完结', '大结局', 'end', '完'];
-      // 判定为连载的关键词
-      const ongoingKeywords = ['更新至', '连载', '第', '更新到'];
-
-      // 如果包含连载关键词，则为连载中
-      if (ongoingKeywords.some(keyword => remarks.includes(keyword))) {
-        return 'ongoing';
-      }
-
-      // 如果包含完结关键词，则为已完结
-      if (completedKeywords.some(keyword => remarks.includes(keyword))) {
-        return 'completed';
-      }
-    }
-
-    // 方法2：通过 vod_total 和实际集数对比判断
-    if (detail.vod_total && detail.vod_total > 0 && detail.episodes && detail.episodes.length > 0) {
-      // 如果实际集数 >= 总集数，则为已完结
-      if (detail.episodes.length >= detail.vod_total) {
-        return 'completed';
-      }
-      // 如果实际集数 < 总集数，则为连载中
-      return 'ongoing';
-    }
-
-    // 无法判断，返回 unknown
-    return 'unknown';
   };
 
   // 播放源优选函数
@@ -6189,6 +6151,7 @@ function PlayPageClient() {
     // 忽略输入框中的按键事件
     if (
       (e.target as HTMLElement).tagName === 'INPUT' ||
+      (e.target as HTMLElement).tagName === 'SELECT' ||
       (e.target as HTMLElement).tagName === 'TEXTAREA'
     )
       return;
@@ -6734,6 +6697,7 @@ function PlayPageClient() {
         // 创建新的播放器实例
         Artplayer.PLAYBACK_RATE = PLAYBACK_RATE_OPTIONS;
         Artplayer.USE_RAF = true;
+        Artplayer.CONTROL_HIDE_TIME = 2500;
 
         // 获取当前集的字幕
         const currentSubtitles = (detailRef.current?.subtitles?.[currentEpisodeIndex] || []) as SourceSubtitleItem[];
@@ -7054,6 +7018,7 @@ function PlayPageClient() {
                 ]),
             artplayerPluginDanmuku({
               danmuku: [],
+              width: 0,
               speed: danmakuSettingsRef.current.speed,
               opacity: danmakuSettingsRef.current.opacity,
               fontSize: danmakuSettingsRef.current.fontSize,
@@ -7594,30 +7559,7 @@ function PlayPageClient() {
           // 控制栏配置
           controls: [
             {
-              position: 'left',
-              index: 40,
-              html: `<i class="art-icon flex quick-forward-control"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M3 5v14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="m16 17 5-5-5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 12H9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></i>`,
-              tooltip: '快捷快进',
-              mounted: ($el: HTMLElement) => {
-                $el.classList.add('quick-forward-control-wrapper');
-                if (!document.getElementById('quick-forward-control-style')) {
-                  const style = document.createElement('style');
-                  style.id = 'quick-forward-control-style';
-                  style.textContent = `
-                    @media (max-width: 767px) and (orientation: portrait) {
-                      .quick-forward-control-wrapper {
-                        display: none !important;
-                      }
-                    }
-                  `;
-                  document.head.appendChild(style);
-                }
-              },
-              click: function () {
-                seekQuickForward();
-              },
-            },
-            {
+              name: 'next-episode',
               position: 'left',
               index: 13,
               html: '<i class="art-icon flex"><svg width="22" height="22" viewBox="0 0 22 22" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" fill="currentColor"/></svg></i>',
@@ -7996,7 +7938,11 @@ function PlayPageClient() {
           ],
         });
 
+        const controlsRight = artPlayerRef.current.template.$controlsRight;
+        setControlHost(controlsRight);
+        setDisplayRate(artPlayerRef.current.playbackRate || 1);
         artPlayerRef.current.on('destroy', () => {
+          setControlHost(host => host === controlsRight ? null : host);
           clearPlayerTimeouts();
           playRecordJumpLayerRef.current = null;
         });
@@ -8147,20 +8093,6 @@ function PlayPageClient() {
               default: defaultOption,
             });
           }
-
-          // 控制截图按钮在小屏幕竖屏时隐藏
-          const updateScreenshotVisibility = () => {
-            const screenshotBtn = document.querySelector('.art-control-screenshot') as HTMLElement;
-            if (screenshotBtn) {
-              const isPortrait = window.innerHeight > window.innerWidth;
-              const isSmallScreen = window.innerWidth < 768;
-              screenshotBtn.style.display = (isPortrait && isSmallScreen) ? 'none' : '';
-            }
-          };
-          updateScreenshotVisibility();
-          window.addEventListener('resize', updateScreenshotVisibility);
-          artPlayerRef.current.on('fullscreen', updateScreenshotVisibility);
-          artPlayerRef.current.on('fullscreenWeb', updateScreenshotVisibility);
 
           // iOS 设备：动态调整弹幕设置面板位置，避免被遮挡
           if (isIOS && artPlayerRef.current) {
@@ -8337,6 +8269,7 @@ function PlayPageClient() {
         });
         artPlayerRef.current.on('video:ratechange', () => {
           const currentRate = artPlayerRef.current.playbackRate;
+          setDisplayRate(currentRate);
 
           // 观影室同步来的倍速不写入个人偏好，退出房间后仍使用自己的倍速
           if (isRemoteRoomRateActive()) {
@@ -10029,54 +9962,6 @@ function PlayPageClient() {
             <span className='truncate text-white/70'> · {episodeLabel}</span>
           )}
         </h1>
-        <div className='hidden sm:flex gap-2'>
-          {/* 完结状态标识 */}
-          {detail &&
-            totalEpisodes > 1 &&
-            (() => {
-              const status = getSeriesStatus(detail);
-              if (status === 'unknown') return null;
-
-              return (
-                <span
-                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                    status === 'completed'
-                      ? 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300'
-                      : 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300'
-                  }`}
-                >
-                  {status === 'completed' ? '已完结' : '连载中'}
-                </span>
-              );
-            })()}
-          {playbackSourceBadge && (
-            <span className='inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300'>
-              {playbackSourceBadge === 'local' ? '本地播放' : '离线播放'}
-            </span>
-          )}
-        </div>
-        {!isDirectPlay && (
-          <button
-            type='button'
-            aria-expanded={playerPanel === 'episodes'}
-            onClick={() =>
-              totalEpisodes > 1 || playSync.shouldDisableControls
-                ? setPlayerPanel('episodes')
-                : openSourcePicker()
-            }
-          >
-            {playSync.shouldDisableControls ? '弹幕' : totalEpisodes > 1 ? '选集' : '换源'}
-          </button>
-        )}
-        {(!isDirectPlay || (videoUrl && !playSync.isInRoom)) && (
-          <button
-            type='button'
-            aria-expanded={playerPanel === 'more'}
-            onClick={() => setPlayerPanel('more')}
-          >
-            更多
-          </button>
-        )}
       </div>
       {playerPanel && (
         <button
@@ -10102,7 +9987,7 @@ function PlayPageClient() {
             <X size={20} />
           </button>
         </div>
-        <div className='min-h-0 flex-1' hidden={playerPanel !== 'episodes'}>
+        <div className='min-h-0 flex-1' hidden={!playerPanel || playerPanel === 'more'}>
           <EpisodeSelector
             totalEpisodes={totalEpisodes}
             episodes_titles={detail?.episodes_titles || []}
@@ -10138,7 +10023,7 @@ function PlayPageClient() {
             sourceSearchError={sourceSearchError}
             backgroundSourcesLoading={backgroundSourcesLoading}
             precomputedVideoInfo={precomputedVideoInfo}
-            openSourcesSignal={sourcePanelRequest}
+            requestedTab={playerPanel === 'more' ? null : playerPanel}
             sourceDiagnostics={sourceDiagnostics}
             useLightTextOnBackdrop
             onDanmakuSelect={(selection) => handleDanmakuSelect(selection, true)}
@@ -10154,6 +10039,32 @@ function PlayPageClient() {
         </div>
         {playerPanel === 'more' && (
           <div className='min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-4 pb-6'>
+            {playbackSourceBadge && <p className='mb-3'>{playbackSourceBadge === 'local' ? '本地播放' : '离线播放'}</p>}
+            <div className='cinema-player-tools'>
+              {!playSync.shouldDisableControls && (
+                <button onClick={() => { seekQuickForward(); setPlayerPanel(null); }}>
+                  快进 {formatQuickForwardDuration(quickForwardSecondsRef.current)}
+                </button>
+              )}
+              <button onClick={() => {
+                const player = artPlayerRef.current;
+                if (player) void player.screenshot().catch(() => { player.notice.show = '当前视频不支持截图'; });
+                setPlayerPanel(null);
+              }}>截图</button>
+              <button className='cinema-player-mobile-danmaku' onClick={() => {
+                const plugin = danmakuPluginRef.current;
+                if (danmakuDisplayStateRef.current) plugin?.hide();
+                else plugin?.show();
+                setPlayerPanel(null);
+              }}>{danmakuDisplayStateRef.current ? '关闭弹幕' : '开启弹幕'}</button>
+              {!isNativeFullscreen && (
+                <button onClick={() => {
+                  setPlayerPanel(null);
+                  if (artPlayerRef.current) artPlayerRef.current.fullscreenWeb = !isWebFullscreen;
+                }}>{isWebFullscreen ? '退出网页全屏' : '网页全屏'}</button>
+              )}
+              {!isDirectPlay && <button onClick={() => setPlayerPanel('danmaku')}>弹幕源</button>}
+            </div>
             {/* 第三方应用打开按钮 - 观影室同步状态下隐藏 */}
             {videoUrl && !playSync.isInRoom && (
               <div className='mt-3 px-2 lg:flex-shrink-0'>
@@ -10921,7 +10832,29 @@ function PlayPageClient() {
       )}
 
 
-      <div className='cinema-player-stage'>
+      <div className='cinema-player-stage' data-has-next={!playSync.shouldDisableControls && currentEpisodeIndex + 1 < totalEpisodes}>
+        {controlHost && createPortal(
+          <div className='cinema-player-actions'>
+            {!isDirectPlay && totalEpisodes > 1 && !playSync.shouldDisableControls && (
+              <button type='button' onClick={() => setPlayerPanel('episodes')}>选集</button>
+            )}
+            {!playSync.shouldDisableControls && (
+              <label>
+                {displayRate === 1 ? '倍速' : displayRate + '×'}
+                <select aria-label='播放倍速' value={displayRate} onChange={e => {
+                  if (artPlayerRef.current) artPlayerRef.current.playbackRate = Number(e.target.value);
+                }}>
+                  {PLAYBACK_RATE_OPTIONS.map(rate => <option key={rate} value={rate}>{rate}×</option>)}
+                </select>
+              </label>
+            )}
+            {!isDirectPlay && !playSync.shouldDisableControls && (
+              <button type='button' onClick={openSourcePicker}>线路</button>
+            )}
+            <button type='button' aria-label='更多' title='更多' onClick={() => setPlayerPanel('more')}>•••</button>
+          </div>,
+          controlHost
+        )}
         <div ref={artRef} className='h-full w-full bg-black' />
         {fullscreenHost ? createPortal(playerOverlay, fullscreenHost) : playerOverlay}
       </div>

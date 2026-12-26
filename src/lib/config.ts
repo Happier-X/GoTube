@@ -301,8 +301,7 @@ async function getInitConfig(
       SearchDownstreamMaxPage:
         Number(process.env.NEXT_PUBLIC_SEARCH_MAX_PAGE) || 5,
       SiteInterfaceCacheTime: cfgFile.cache_time || 7200,
-      DoubanProxyType:
-        process.env.NEXT_PUBLIC_DOUBAN_PROXY_TYPE || 'auto',
+      DoubanProxyType: 'auto',
       DoubanProxy: process.env.NEXT_PUBLIC_DOUBAN_PROXY || '',
       DoubanImageProxyType:
         process.env.NEXT_PUBLIC_DOUBAN_IMAGE_PROXY_TYPE ||
@@ -567,9 +566,7 @@ export function configSelfCheck(adminConfig: AdminConfig): AdminConfig {
       DefaultUserTags: [],
     };
   }
-  if (!adminConfig.SiteConfig.DoubanProxyType) {
-    adminConfig.SiteConfig.DoubanProxyType = 'auto';
-  }
+  adminConfig.SiteConfig.DoubanProxyType = 'auto';
   // 确保弹幕配置存在
   if (adminConfig.SiteConfig.DanmakuSourceType === undefined) {
     adminConfig.SiteConfig.DanmakuSourceType = 'custom';

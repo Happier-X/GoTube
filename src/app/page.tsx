@@ -79,7 +79,7 @@ function HomeClient() {
         const result = await response.json();
         if (result.code !== 200 || !Array.isArray(result.list) || controller.signal.aborted) return;
         const items: (TMDBItem & { genres?: string[] })[] = result.list;
-        setFeatures(items.filter((item) => item.title && item.backdrop_path).map((feature) => ({
+        setFeatures(items.filter((item) => item.title && item.backdrop_path && item.backdrop_path !== item.poster_path).map((feature) => ({
           title: feature.title,
           tmdbId: feature.id,
           type: feature.media_type,
@@ -309,13 +309,17 @@ function HomeClient() {
         feature.title === item.title && feature.type === type &&
         (!item.year || !feature.year || item.year === feature.year)
       );
-      setSelection({ ...item, ...match, poster: item.poster, type });
+      if (match?.backdrop) {
+        setSelection({ ...match, doubanId: Number(item.id), poster: item.poster });
+      }
     };
     return {
       onMouseEnter: () => {
         if (window.matchMedia('(hover: hover)').matches) select();
       },
+      onMouseLeave: () => setSelection(undefined),
       onFocus: select,
+      onBlur: () => setSelection(undefined),
     };
   };
 
@@ -408,10 +412,13 @@ function HomeClient() {
           onMouseLeave={() => setHeroHovered(false)}
         >
           <CinemaHero
-            feature={selection || features[slide] || fallbackFeature}
+            feature={selection || features[slide] || features[0] || fallbackFeature}
+            onInvalidBackdrop={(url) => {
+              setFeatures((items) => items.filter((item) => item.backdrop !== url));
+              setSelection((item) => item?.backdrop === url ? undefined : item);
+            }}
             title={siteName}
             loading={loading}
-            ambientPoster
           />
         </div>
         <div className='cinema-home-sections'>

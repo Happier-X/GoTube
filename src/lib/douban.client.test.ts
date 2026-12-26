@@ -53,7 +53,6 @@ const originalFetch = global.fetch;
 describe('豆瓣数据源自动优选', () => {
   beforeEach(() => {
     window.localStorage.clear();
-    window.localStorage.setItem('doubanDataSource', 'auto');
     jest.resetModules();
   });
 
@@ -62,7 +61,11 @@ describe('豆瓣数据源自动优选', () => {
     jest.restoreAllMocks();
   });
 
-  it('优先选择测速最快的线路', async () => {
+  it('忽略旧版手动线路设置，优先选择测速最快的线路', async () => {
+    localStorage.setItem('doubanDataSource', 'direct');
+    localStorage.setItem('doubanDataSourceBackup', 'custom');
+    localStorage.setItem('doubanProxyUrlBackup', 'https://old.invalid/');
+
     const actualRequests: string[] = [];
     const mock = installFetch(async (url) => {
       const decodedUrl = decodeURIComponent(url);
@@ -94,6 +97,7 @@ describe('豆瓣数据源自动优选', () => {
     expect(actualRequests).toHaveLength(1);
     expect(actualRequests[0]).toContain('m.douban.cmliussss.net');
     expect(mock).toHaveBeenCalled();
+    expect(JSON.stringify(mock.mock.calls)).not.toContain('old.invalid');
 
     await delay(40);
     const cached = JSON.parse(
