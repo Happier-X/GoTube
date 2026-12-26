@@ -1,4 +1,6 @@
+import type { BoxSubscription } from './tvbox';
 export interface AdminConfig {
+  TVBoxSubscriptions?: BoxSubscription[];
   ConfigSubscribtion: {
     URL: string;
     AutoUpdate: boolean;

@@ -77,6 +77,10 @@ func TestPhoneContinueClear(t *testing.T) {
 		return updateResponse(200, `{"src+1":{"title":"测试影片","index":1,"total_episodes":1,"total_time":12.5,"play_time":3.2}}`), nil
 	})}
 	a := &app{api: c, historyRevision: ui.NewSignal(0), router: ui.NewRouter("/")}
+	a.episodeHistory = newEpisodeHistory(nil, "site", "alice")
+	item := searchResult{Source: "src", ID: "1", Title: "测试影片", Episodes: make([]string, 3)}
+	a.episodeHistory.checkpoint(&item, 0, 3)
+	key := progressIdentity(&item)
 	tt := ui.NewTester(func() { ui.Column().Style(pageStyle).Children(a.phoneContinue) }, 390, 844)
 	defer tt.Close()
 	wait := func(ok func() bool) {
@@ -106,7 +110,7 @@ func TestPhoneContinueClear(t *testing.T) {
 	click("清空")
 	click("确认清空")
 	wait(func() bool { return strings.Contains(strings.Join(tt.Texts(), ""), "清空失败") })
-	if !tt.HasText("测试影片") {
+	if !tt.HasText("测试影片") || a.episodeHistory.position(key, 0) != 3 {
 		t.Fatal("lost snapshot")
 	}
 	click("清空")
@@ -114,6 +118,9 @@ func TestPhoneContinueClear(t *testing.T) {
 	wait(func() bool {
 		return a.historyRevision.Peek() == 1 && !tt.HasText("继续观看") && !tt.HasText("正在读取观看记录…")
 	})
+	if a.episodeHistory.position(key, 0) != 0 {
+		t.Fatal("local episode progress survived successful clear")
+	}
 }
 
 func TestPhoneHistoryOldResponse(t *testing.T) {

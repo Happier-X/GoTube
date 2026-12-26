@@ -121,6 +121,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (!response.ok) {
+      await response.body?.cancel();
       return NextResponse.json(
         { error: '获取 m3u8 文件失败' },
         { status: response.status }
@@ -160,9 +161,8 @@ export async function GET(request: NextRequest) {
         });
       }
 
-      console.warn(
-        `[Proxy-M3U8] 拦截到非文本媒体流 (Content-Type: ${contentType}), 拒绝按文本解析, URL: ${m3u8Url}`
-      );
+      await response.body?.cancel();
+      console.warn(`[Proxy-M3U8] 拦截非文本媒体流 (Content-Type: ${contentType})`);
       return NextResponse.json(
         {
           error: 'Unsupported Media Type',

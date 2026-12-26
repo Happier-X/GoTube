@@ -74,7 +74,16 @@ func (c *apiClient) streamScopedOptions(ctx context.Context, query string, speci
 	if special && !c.scope.enabled() {
 		return errSpecialDisabled
 	}
-	path := searchAPIPath("/api/search/ws", query, special, fresh, refresh)
+	if !special {
+		if plan := c.directPlan(ctx); plan != nil {
+			return c.hybridSearch(ctx, plan, query, fresh, refresh, true, onSource)
+		}
+	}
+	return c.remoteStream(ctx, query, special, fresh, refresh, "", onSource)
+}
+
+func (c *apiClient) remoteStream(ctx context.Context, query string, special, fresh, refresh bool, suffix string, onSource func([]searchResult)) error {
+	path := searchAPIPath("/api/search/ws", query, special, fresh, refresh) + suffix
 	token := c.currentToken()
 	response, err := c.open(ctx, http.MethodGet, path, "text/event-stream", nil)
 	if err != nil {
@@ -93,7 +102,7 @@ func (c *apiClient) streamScopedOptions(ctx context.Context, query string, speci
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusMethodNotAllowed ||
 		(response.StatusCode == http.StatusOK && !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream")) {
-		results, err := c.searchScopedOptions(ctx, query, special, fresh, refresh)
+		results, err := c.remoteSearch(ctx, query, special, fresh, refresh, suffix)
 		if err == nil {
 			onSource(results)
 		}

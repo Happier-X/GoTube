@@ -34,7 +34,7 @@ func (c *apiClient) discoverAndroid(ctx context.Context, item searchResult, spec
 		lookup := func(anchor searchResult) searchResult {
 			meta, stop := context.WithTimeout(ctx, 3*time.Second)
 			defer stop()
-			d, err := c.detailMetadata(meta, anchor.Source, anchor.ID, false)
+			d, err := c.detailMetadata(meta, anchor.Source, anchor.ID, false, -1)
 			if err == nil && (d.Source == "" || d.Source == anchor.Source) && (d.ID == "" || d.ID == anchor.ID) {
 				d.Source, d.ID = anchor.Source, anchor.ID
 				return historyIdentity(anchor, []searchResult{d})
@@ -81,14 +81,14 @@ type androidResolved struct {
 	media, direct, problem string
 }
 
-func (c *apiClient) resolveAndroid(ctx context.Context, item, original searchResult, index int, skip, alternate, special bool) androidResolved {
+func (c *apiClient) resolveAndroid(ctx context.Context, item, original searchResult, index int, alternate, special bool) androidResolved {
 	var result androidResolved
 	if item.Source != "directplay" && !c.inPlaybackScope(item.Source, special) || alternate && item.Source == "directplay" {
 		result.problem = "当前来源不可用"
 		return result
 	}
 	item.short = original.short
-	d, err := c.episodeDetails(ctx, item, index, skip)
+	d, err := c.episodeDetails(ctx, item, index)
 	if ctx.Err() != nil || err != nil {
 		result.problem = "获取播放详情失败"
 		if ctx.Err() == context.DeadlineExceeded {
@@ -118,7 +118,7 @@ func (c *apiClient) resolveAndroid(ctx context.Context, item, original searchRes
 	return result
 }
 
-// Run only after a failure. The UI supplies a growing list of candidates,
+// A slow primary keeps one slot. The UI supplies a growing list of candidates,
 // including late SSE batches. Limit fresh detail requests and cancel the
 // losing requests when one is playable. Never probe media URLs here.
 const androidDetailConcurrency = 2

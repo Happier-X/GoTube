@@ -5,7 +5,7 @@ package main
 //	登录        POST /api/login            {username?, password} -> {ok, token, auth}
 //	搜索        GET  /api/search?q=        -> {results: SearchResult[]}
 //	详情        GET  /api/detail?source=&id=          -> SearchResult（含 proxyMode）
-//	播放取集    GET  /api/source-detail?source=&id=&fresh=1 -> SearchResult
+//	播放取集    GET  /api/source-detail?source=&id=&fresh=1[&episodeIndex=] -> SearchResult
 //	续期        POST /api/auth/refresh     Authorization: Bearer -> {ok, token}
 //	播放记录    POST /api/playrecords      {key, record}
 //
@@ -13,6 +13,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -123,6 +125,17 @@ func isSessionFailure(err error) bool {
 }
 
 type apiClient struct {
+	phoneCache       *phoneCache
+	speeds           sourceSpeeds
+	otherSpeeds      map[string]sourceSpeeds
+	networkKind      string
+	networkSince     time.Time
+	playbackStats    map[string]*playbackTotals
+	catalogMatches   []searchResult         // latest catalog alternatives, UI thread only
+	catalogCards     map[string]catalogCard // UI thread, scoped to this signed-in session
+	skipLookups      map[string]*skipLookup
+	shortIndex       *shortDramaIndex // last playable series, memory only, protected by mu
+	direct           *directCatalog
 	channelPages     map[string]channelCacheEntry // protected by mu
 	homeFeeds        map[string]homeFeedCache
 	homeBanners      []homeBanner
@@ -222,6 +235,9 @@ func (c *apiClient) currentToken() string {
 
 func (c *apiClient) setToken(token string) {
 	c.mu.Lock()
+	if token == "" {
+		c.shortIndex = nil
+	}
 	c.token = token
 	c.mu.Unlock()
 }
@@ -262,7 +278,19 @@ func (c *apiClient) searchScopedOptions(ctx context.Context, query string, speci
 	if special && !c.scope.enabled() {
 		return nil, errSpecialDisabled
 	}
-	path := searchAPIPath("/api/search", query, special, fresh, refresh)
+	if !special {
+		if plan := c.directPlan(ctx); plan != nil {
+			var items []searchResult
+			err := c.hybridSearch(ctx, plan, query, fresh, refresh, false, func(batch []searchResult) { items = mergeSearchResults(items, batch) })
+			slices.SortStableFunc(items, func(a, b searchResult) int { return cmp.Compare(b.Weight, a.Weight) })
+			return items, err
+		}
+	}
+	return c.remoteSearch(ctx, query, special, fresh, refresh, "")
+}
+
+func (c *apiClient) remoteSearch(ctx context.Context, query string, special, fresh, refresh bool, suffix string) ([]searchResult, error) {
+	path := searchAPIPath("/api/search", query, special, fresh, refresh) + suffix
 	data, err := c.do(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
@@ -279,26 +307,41 @@ func (c *apiClient) searchScopedOptions(ctx context.Context, query string, speci
 // detail 取详情；fresh 为真时走播放页专用的 /api/source-detail 并带 fresh=1，
 // 与网页一致，通过 fresh 参数绕过分集缓存。
 func (c *apiClient) detail(ctx context.Context, source, id string, fresh bool) (searchResult, error) {
-	out, err := c.detailMetadata(ctx, source, id, fresh)
+	return c.playableDetail(ctx, source, id, fresh, -1)
+}
+
+func (c *apiClient) playableDetail(ctx context.Context, source, id string, fresh bool, index int) (searchResult, error) {
+	out, err := c.detailMetadata(ctx, source, id, fresh, index)
 	if err == nil && len(out.Episodes) == 0 {
 		return searchResult{}, errors.New("该片源没有可播放的分集")
 	}
 	return out, err
 }
 
-func (c *apiClient) detailMetadata(ctx context.Context, source, id string, fresh bool) (searchResult, error) {
+// A non-negative index requires that episode before a detail lookup can win.
+func (c *apiClient) detailMetadata(ctx context.Context, source, id string, fresh bool, index int) (searchResult, error) {
 	if source == shortDramaSource {
 		return c.shortDramaDetailResult(ctx, id)
 	}
 	if source == "directplay" {
 		return directPlaybackDetail(id)
 	}
+	if !c.scope.special(source) && c.direct != nil {
+		return c.fastDetail(ctx, source, id, fresh, index)
+	}
+	return c.remoteDetail(ctx, source, id, fresh, index)
+}
+
+func (c *apiClient) remoteDetail(ctx context.Context, source, id string, fresh bool, index int) (searchResult, error) {
 	path := "/api/detail?source=" + url.QueryEscape(source) + "&id=" + url.QueryEscape(id)
 	if fresh {
 		path = "/api/source-detail?source=" + url.QueryEscape(source) +
 			"&id=" + url.QueryEscape(id) + "&fresh=1"
 		if c.playbackSettings != nil {
 			path += "&adblock=" + c.playbackAdBlock()
+			if index >= 0 {
+				path += "&episodeIndex=" + strconv.Itoa(index)
+			}
 		}
 	}
 	if c.scope.special(source) {

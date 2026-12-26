@@ -1,0 +1,43 @@
+import type { AdminConfig } from '@/lib/admin.types';
+import { getConfig, setCachedConfig } from '@/lib/config';
+import { db } from '@/lib/db';
+import { loadBox, mergeBox } from './box-config';
+
+export async function saveBoxConfig(cfg: AdminConfig) {
+  await db.saveAdminConfig(cfg);
+  await setCachedConfig(cfg);
+}
+
+export async function refreshBox(url: string, scheduled = false) {
+  const preview = await loadBox(url).catch(() => null);
+  const cfg = await getConfig();
+  const sub = cfg.TVBoxSubscriptions?.find((s) => s.url === url);
+  if (!sub || (scheduled && !sub.auto)) return;
+  let next;
+  try {
+    if (!preview) throw new Error();
+    next = mergeBox(cfg, url, preview, sub.keys, sub.auto, true);
+  } catch {
+    const problem = '更新失败，已保留原有源';
+    await saveBoxConfig({
+      ...cfg,
+      TVBoxSubscriptions: cfg.TVBoxSubscriptions?.map((s) =>
+        s === sub ? { ...s, checked: new Date().toISOString(), problem } : s
+      ),
+    });
+    throw new Error(problem);
+  }
+  await saveBoxConfig(next);
+}
+
+export async function refreshBoxSubscriptions() {
+  const cfg = await getConfig();
+  const due = (cfg.TVBoxSubscriptions || []).filter(
+    (s) => s.auto && Date.now() - Date.parse(s.checked) >= 6 * 3600000
+  );
+  for (const sub of due
+    .sort((a, b) => Date.parse(a.checked) - Date.parse(b.checked))
+    .slice(0, 3)) {
+    await refreshBox(sub.url, true).catch(() => undefined);
+  }
+}

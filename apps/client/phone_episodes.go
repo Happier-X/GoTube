@@ -251,7 +251,13 @@ func (c *apiClient) episodeMetadata(ctx context.Context, d *searchResult, p sett
 
 func (a *app) phoneEpisodes(d *searchResult, current int, play bool) *phoneEpisodeView {
 	v := newEpisodeView(d, current)
-	if d.short || d.Source == "directplay" || d.Title == "" || a.store == nil || a.win == nil {
+	if d.short {
+		if a.api != nil && !a.api.scope.special(d.Source) {
+			v.history, v.identity = a.episodeHistory, progressIdentity(d)
+		}
+		return v
+	}
+	if d.Source == "directplay" || d.Title == "" || a.store == nil || a.win == nil {
 		return v
 	}
 	p := a.store.loadSettings()

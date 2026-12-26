@@ -180,6 +180,11 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	interrupt := func() {
 		stall.reset(time.Now(), state.Peek().Position, buffered())
 		if chrome.recovery != nil {
+			// Never charge a pause or time in the background to the source.
+			chrome.recovery.started = nil
+			if chrome.recovery.interrupted != nil {
+				chrome.recovery.interrupted()
+			}
 			chrome.recovery.quiet()
 		}
 	}
@@ -198,6 +203,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		})
 	}
 	outro := time.Duration(prefs.OutroSeconds) * time.Second
+	skipReady := chrome.recovery == nil || chrome.recovery.skip == nil
 
 	checkpoint := func() {
 		last.Checkpoint = true
@@ -206,12 +212,25 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	applyPlay := func() {
 		current := state.Peek()
 		if current.Ready && problem.Peek() == "" {
-			if active && wantPlay.Peek() {
+			if skipReady && active && wantPlay.Peek() {
 				player.Play()
 			} else if current.Playing {
 				player.Pause()
 			}
 		}
+	}
+	// Preparing a player does not start playback. Wait for both inputs
+	// before Play so an intro or a resume seek is never applied late.
+	if !skipReady {
+		chrome.recovery.onSkipReady(func(config *skipConfig) {
+			if closed {
+				return
+			}
+			prefs = applyVideoSkip(prefs, config)
+			outro = time.Duration(prefs.OutroSeconds) * time.Second
+			skipReady = true
+			applyPlay()
+		})
 	}
 	// 常亮只跟"前台、仍要播放、未播完、未出错、没在选集/换源"的意图走，
 	// 缓冲与等待就绪期间同样算作要播；暂停、播完、失败、后台和离页都归还。
@@ -284,6 +303,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		}
 		seekTarget = to
 		stall.since = time.Now()
+		stall.canReport = false
 		seekDeadline = stall.since.Add(androidSeekLimit)
 		player.Seek(to)
 	}
@@ -321,6 +341,9 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 							chrome.recovery.watch(stall.since)
 						}
 						warm, reason := stall.check(now, current.Ready, !seekDeadline.IsZero(), buffered())
+						if chrome.recovery.stalled != nil && stall.reportStall(now, current.Ready, !seekDeadline.IsZero()) {
+							chrome.recovery.stalled(stall.since)
+						}
 						if reason != "" {
 							fail(reason)
 							return
@@ -417,10 +440,10 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		if current.Ended {
 			wantPlay.Set(false)
 		}
-		if current.Playing && (!active || !wantPlay.Peek()) {
+		if current.Playing && (!skipReady || !active || !wantPlay.Peek()) {
 			player.Pause()
 		}
-		if current.Playing && active && wantPlay.Peek() {
+		if current.Playing && skipReady && active && wantPlay.Peek() {
 			if rateDirty {
 				player.SetRate(playbackRates[rate.Peek()])
 				rateDirty = false
@@ -476,6 +499,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			if seekComplete {
 				stall.reset(time.Now(), current.Position, buffered())
 			} else if eligible() && current.Playing && stall.advance(time.Now(), current.Position) {
+				chrome.recovery.advanced()
 				chrome.recovery.quiet()
 			}
 			if !current.Ended && !seekComplete && (current.Position <= 0 || current.Position < stall.position || scrubbing.Peek()) {
@@ -488,14 +512,14 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			Checkpoint: seekComplete || current.Ended,
 		}
 		save(last)
+		speed := playbackRates[rate.Peek()]
+		if boosted {
+			speed = 3
+		}
 		if chrome.buffer != nil && active && !a.inPip() && !closed && !current.Ended && wantPlay.Peek() && !scrubbing.Peek() && (chrome.picking == nil || !chrome.picking.Peek()) && chrome.buffered != nil {
-			chrome.buffer.tick(a, current, chrome.buffered.Peek())
+			chrome.buffer.tick(a, current, chrome.buffered.Peek(), speed, outro)
 		}
 		if chrome.publish != nil {
-			speed := playbackRates[rate.Peek()]
-			if boosted {
-				speed = 3
-			}
 			chrome.publish(current.Position, current.Playing && !current.Ended, speed)
 		}
 		if !live && current.Playing && !outroHandled && outro > 0 && outro < current.Duration &&

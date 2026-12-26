@@ -55,10 +55,7 @@ func (c *apiClient) doubanRecommendations(ctx context.Context, kind, category, r
 		"kind": {kind}, "category": {category}, "type": {region},
 		"limit": {strconv.Itoa(recommendationPageSize)}, "start": {strconv.Itoa(offset)},
 	}
-	result, err := requestJSON[struct {
-		List []recommendation `json:"list"`
-	}](ctx, c, "/api/douban/categories?"+params.Encode())
-	return result.List, err
+	return c.doubanList(ctx, params, true)
 }
 
 func (c *apiClient) animeSchedule(ctx context.Context, weekday time.Weekday) ([]recommendation, error) {
@@ -141,6 +138,31 @@ type libraryEntry struct {
 }
 
 const playRecordsPath = "/api/playrecords"
+
+// Legacy sites ignore the key and return the whole library. In either case
+// use only the requested entry and keep the normal/special boundary intact.
+func (c *apiClient) playbackEntry(ctx context.Context, source, id string, special bool) (libraryEntry, error) {
+	if err := c.scope.load(ctx, c); err != nil {
+		return libraryEntry{}, err
+	}
+	if source == "" || id == "" || c.scope.special(source) != special || (special && !c.scope.enabled()) {
+		return libraryEntry{}, nil
+	}
+	if err := c.waitHistoryMutations(ctx); err != nil {
+		return libraryEntry{}, err
+	}
+	key := source + "+" + id
+	records, err := requestJSON[map[string]*libraryEntry](ctx, c, playRecordsPath+"?key="+url.QueryEscape(key))
+	if err != nil {
+		return libraryEntry{}, err
+	}
+	e := records[key]
+	if e == nil || e.Origin == "live" || (special && !c.scope.enabled()) {
+		return libraryEntry{}, nil
+	}
+	e.Source, e.ID = source, id
+	return *e, nil
+}
 
 func (entry libraryEntry) resumeSeconds() int64 {
 	seconds := max(0, entry.PlayTime)

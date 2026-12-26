@@ -5,12 +5,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
-import {
-  executeSavedSourceScript,
-  listEnabledSourceScripts,
-  normalizeScriptSearchResults,
-  normalizeScriptSources,
-} from '@/lib/source-script';
+import { remoteSearch, searchDeadline } from '@/lib/server/search-plan';
+import { searchScript } from '@/lib/server/search-scripts';
+import { listEnabledSourceScripts } from '@/lib/source-script';
 import { yellowWords } from '@/lib/yellow';
 
 export const runtime = 'nodejs';
@@ -38,7 +35,10 @@ export async function GET(request: NextRequest) {
   }
 
   const config = await getConfig();
-  const apiSites = await getAvailableApiSites(authInfo.username, specialOnly);
+  const { sites: apiSites, scripts } = remoteSearch(
+    await getAvailableApiSites(authInfo.username, specialOnly),
+    searchParams
+  );
 
   // 创建权重映射表
   const weightMap = new Map<string, number>();
@@ -53,7 +53,7 @@ export async function GET(request: NextRequest) {
     return weightB - weightA;
   });
 
-  const enabledScripts = await listEnabledSourceScripts();
+  const enabledScripts = scripts ? await listEnabledSourceScripts() : [];
 
   // 共享状态
   let streamClosed = false;
@@ -126,12 +126,7 @@ export async function GET(request: NextRequest) {
       const searchPromises = sortedApiSites.map(async (site) => {
         try {
           // 添加超时控制
-          const searchPromise = Promise.race([
-            searchFromApi(site, query, searchParams.get('refresh') === '1'),
-            new Promise((_, reject) =>
-              setTimeout(() => reject(new Error(`${site.name} timeout`)), 20000)
-            ),
-          ]);
+          const searchPromise = searchDeadline(searchFromApi(site, query, searchParams.get('refresh') === '1'));
 
           const results = await searchPromise as any[];
 
@@ -222,46 +217,7 @@ export async function GET(request: NextRequest) {
 
       const scriptPromises = enabledScripts.map(async (script) => {
         try {
-          const sourcesExecution = await Promise.race([
-            executeSavedSourceScript({
-              key: script.key,
-              hook: 'getSources',
-              payload: {},
-            }),
-            new Promise((_, reject) =>
-              setTimeout(() => reject(new Error(`${script.name} timeout`)), 20000)
-            ),
-          ]);
-
-          const sources = normalizeScriptSources((sourcesExecution as any).result);
-          const sourceResults = await Promise.all(
-            sources.map(async (source) => {
-              const execution = await Promise.race([
-                executeSavedSourceScript({
-                  key: script.key,
-                  hook: 'search',
-                  payload: {
-                    keyword: query,
-                    page: 1,
-                    sourceId: source.id,
-                  },
-                }),
-                new Promise((_, reject) =>
-                  setTimeout(() => reject(new Error(`${script.name}/${source.name} timeout`)), 20000)
-                ),
-              ]);
-
-              return normalizeScriptSearchResults({
-                scriptKey: script.key,
-                scriptName: script.name,
-                sourceId: source.id,
-                sourceName: source.name,
-                result: (execution as any).result,
-              });
-            })
-          );
-
-          let filteredResults = sourceResults.flat();
+          let filteredResults = await searchScript(script, query, specialOnly);
           if (!config.SiteConfig.DisableYellowFilter) {
             filteredResults = filteredResults.filter((result) => {
               const typeName = result.type_name || '';

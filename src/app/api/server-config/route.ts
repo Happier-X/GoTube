@@ -3,8 +3,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie, verifySignature } from '@/lib/auth';
-import { getConfig } from '@/lib/config';
+import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { getUserFeatureAccess } from '@/lib/permissions';
+import { mobileSources } from '@/lib/server/search-plan';
 import { listEnabledSourceScripts } from '@/lib/source-script';
 import { TOKEN_CONFIG } from '@/lib/token-config';
 import { CURRENT_VERSION } from '@/lib/version';
@@ -47,7 +48,33 @@ export async function GET(request: NextRequest) {
       }
     }
   }
-  const featureAccess = await getUserFeatureAccess(auth?.username);
+  // Signed-in Android clients can skip fetching the full web layout and
+  // a second source list. Never include either in public login discovery.
+  const params = request.nextUrl.searchParams;
+  const mobile = Boolean(auth?.username && params.get('mobile') === '1');
+  const direct = mobile && params.get('direct') === '1';
+  const [featureAccess, scriptsEnabled, sites] = await Promise.all([
+    getUserFeatureAccess(auth?.username),
+    storageType === 'localstorage' && !direct
+      ? false
+      : listEnabledSourceScripts().then((scripts) => scripts.length > 0),
+    direct && auth
+      ? getAvailableApiSites(auth.username).catch(() => undefined)
+      : undefined,
+  ]);
+  const plan = sites && mobileSources(sites, publicConfig);
+  const Mobile = mobile ? {
+    Special: publicConfig.SpecialSourceApis || [],
+    Voice: process.env.NEXT_PUBLIC_VOICE_CHAT_STRATEGY || 'webrtc-fallback',
+    Categories: storageType === 'localstorage' ? [] : publicConfig.CustomCategories
+      .filter((category) => !category.disabled)
+      .map(({ name, type, query }) => ({ name: name || '', type, query })),
+    Plan: plan && sites ? {
+      version: 1,
+      ...plan,
+      server: scriptsEnabled || !plan.sources.length || plan.sources.length !== sites.length,
+    } : undefined,
+  } : undefined;
   const canManageOfflineDownload = process.env.NEXT_PUBLIC_ENABLE_OFFLINE_DOWNLOAD === 'true'
     && Boolean(auth?.username && (auth.role === 'owner' || auth.role === 'admin'));
   const manageUsersRole = storageType !== 'localstorage' && auth?.username
@@ -75,6 +102,7 @@ export async function GET(request: NextRequest) {
   // 如果使用 localStorage，返回默认配置
   if (storageType === 'localstorage') {
     return NextResponse.json({
+      Mobile,
       SiteName: process.env.NEXT_PUBLIC_SITE_NAME || 'GoTube',
       Announcement: process.env.ANNOUNCEMENT ||
         '本网站仅提供影视信息搜索服务，所有内容均来自第三方网站。本站不存储任何视频资源，不对任何内容的准确性、合法性、完整性负责。',
@@ -100,9 +128,9 @@ export async function GET(request: NextRequest) {
     }, { headers });
   }
 
-  // 非 localStorage 模式，从数据库读取配置
-  const config = await getConfig();
+  const config = publicConfig;
   const result = {
+    Mobile,
     SiteName: config.SiteConfig.SiteName,
     TMDBImageBaseUrl: config.SiteConfig.TMDBImageBaseUrl || 'https://image.tmdb.org',
     Announcement: config.SiteConfig.Announcement || '',
@@ -150,7 +178,7 @@ export async function GET(request: NextRequest) {
     progressThumbPresetId: config.ThemeConfig?.progressThumbPresetId || '',
     progressThumbCustomUrl: config.ThemeConfig?.progressThumbCustomUrl || '',
     // AI配置（只暴露功能开关，不暴露API密钥等敏感信息）
-    AdvancedRecommendationEnabled: (await listEnabledSourceScripts()).length > 0,
+    AdvancedRecommendationEnabled: scriptsEnabled,
     AIEnabled: config.AIConfig?.Enabled || false,
     AIEnableComments: Boolean(
       featureAccess.ai_ask && config.AIConfig?.Enabled && config.AIConfig.EnableAIComments

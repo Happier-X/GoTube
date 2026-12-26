@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
+import { getAvailableApiSites } from '@/lib/config';
+import { boxPlay } from '@/lib/server/box-vod';
 import { EPISODE_RESPONSE_HEADERS } from '@/lib/episode-freshness';
 import { appHlsPlaybackURL, appPlaybackAdBlock } from '@/lib/server/app-hls';
 import {
@@ -32,7 +34,12 @@ export async function GET(request: NextRequest) {
     const playUrlEncoded = searchParams.get('playUrl');
     const format = searchParams.get('format');
 
-    if (!key || !sourceId || !episodeIndexRaw || !playUrlEncoded) {
+    if (
+      !key ||
+      !sourceId ||
+      !episodeIndexRaw ||
+      (!playUrlEncoded && !key.startsWith('tvbox:'))
+    ) {
       return NextResponse.json({ error: '缺少参数' }, { status: 400 });
     }
 
@@ -44,7 +51,36 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const playUrl = parseScriptPlayUrlValue(playUrlEncoded);
+    if (key.startsWith('tvbox:')) {
+      const source = key.slice(6);
+      const available = await getAvailableApiSites(
+        authInfo.username,
+        searchParams.get('special') === '1'
+      );
+      const api = available.find((s) => s.key === source);
+      if (!api)
+        return NextResponse.json({ error: '无权使用此源' }, { status: 403 });
+      const resolved = await boxPlay(api, sourceId, episodeIndex);
+      if (format !== 'json') return NextResponse.redirect(resolved.url);
+      const adBlock = appPlaybackAdBlock(request);
+      const playbackUrl =
+        adBlock === undefined
+          ? undefined
+          : appHlsPlaybackURL(
+              resolved.url,
+              site,
+              source,
+              adBlock,
+              !!api.proxyMode,
+              resolved.type === 'hls'
+            );
+      return NextResponse.json(
+        { ...resolved, playbackUrl },
+        { headers: EPISODE_RESPONSE_HEADERS }
+      );
+    }
+
+    const playUrl = parseScriptPlayUrlValue(playUrlEncoded || '');
     if (!playUrl) {
       return NextResponse.json({ error: '无效的播放地址' }, { status: 400 });
     }

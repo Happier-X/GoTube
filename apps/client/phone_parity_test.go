@@ -210,8 +210,8 @@ func TestPhoneProgressIsolation(t *testing.T) {
 	h := newEpisodeHistory(store, "site", "alice")
 	d := searchResult{Source: "a", Title: "同名", Year: "2025", Episodes: make([]string, 3)}
 	key := progressIdentity(&d)
-	first := h.checkpoint(key, 1, 13)
-	second := h.checkpoint(key, 2, 35)
+	first := h.checkpoint(&d, 1, 13)
+	second := h.checkpoint(&d, 2, 35)
 	if first() != nil || second() != nil {
 		t.Fatal("checkpoint")
 	}
@@ -228,7 +228,7 @@ func TestPhoneProgressIsolation(t *testing.T) {
 		t.Fatal("wrong year")
 	}
 	for i := range 25 {
-		h.shows[fmt.Sprint(i)] = map[int]episodeCheckpoint{1: {10, int64(i + 1)}}
+		h.shows[fmt.Sprint(i)] = map[int]episodeCheckpoint{1: {Seconds: 10, Updated: int64(i + 1)}}
 	}
 	h.prune(26)
 	if len(h.shows) != 20 || h.position("0", 1) != 0 {

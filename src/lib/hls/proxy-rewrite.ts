@@ -37,9 +37,19 @@ export function resolveM3u8Links(
     );
   };
 
+  // Consecutive byte ranges often reference the same file. Reuse only the
+  // last rewritten URL in this playlist, never across requests or tickets.
+  let lastSegment = '';
+  let lastPath = '';
   const segmentProxy = (url: string): string => {
     if (!/^https?:/i.test(url)) return url;
-    if (paths) return proxyOrigin + paths.segment(url);
+    if (paths) {
+      if (url !== lastSegment) {
+        lastPath = proxyOrigin + paths.segment(url);
+        lastSegment = url;
+      }
+      return lastPath;
+    }
     return (
       proxyOrigin +
       '/api/proxy/vod/segment?url=' +

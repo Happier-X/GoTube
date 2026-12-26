@@ -1,0 +1,215 @@
+/** @jest-environment node */
+import { ReadableStream } from 'node:stream/web';
+import { TextDecoder } from 'node:util';
+import type { AdminConfig } from '@/lib/admin.types';
+import { mergeBox, parseBox } from './box-config';
+import { publicHttp, readBox } from './box-http';
+import { boxDetail, boxPlay, boxResults } from './box-vod';
+
+jest.mock('@/lib/server/ssrf', () => ({
+  ...jest.requireActual('@/lib/server/ssrf'),
+  validateProxyUrlServerSide: async () => true,
+}));
+const base = 'https://site.example/dir/main.json';
+const raw = JSON.stringify({
+  sites: [
+    { key: 'A', name: '普通', api: './vod?token=abc', type: 1 },
+    { key: 'dup', api: './vod?token=abc' },
+    { key: 'B', api: '/xml', type: 0 },
+    { key: 'C', api: '/drpy/api/test', type: 4, ext: { id: 'xx' } },
+    { key: 'D', api: './rule.js', type: 3 },
+    { key: 'E', api: './drpy2.min.js', type: 3, ext: './drama.js' },
+    { key: 'F', api: 'csp_Test', type: 3 },
+    { key: 'bad', api: 'http://127.0.0.1/' },
+  ],
+  spider: './plugin.jar;md5;abc',
+  lives: [{ name: '频道', url: './tv.m3u', epg: '/epg.xml' }],
+});
+const original = global.fetch;
+const env = process.env.TVBOX_RUNTIMES;
+beforeEach(() => {
+  delete process.env.TVBOX_RUNTIMES;
+  global.fetch = jest.fn();
+});
+afterEach(() => {
+  global.fetch = original;
+  if (env === undefined) delete process.env.TVBOX_RUNTIMES;
+  else process.env.TVBOX_RUNTIMES = env;
+});
+Object.assign(global, { TextDecoder });
+const mock = (text: string) =>
+  (global.fetch as jest.Mock).mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(Buffer.from(text));
+        controller.close();
+      },
+    }),
+  });
+const config = { SourceConfig: [], LiveConfig: [] } as unknown as AdminConfig;
+it('reads nested repositories, comments, base64, M3U and relative URLs', () => {
+  expect(
+    parseBox(
+      "{storeHouse:[{sourceName:'仓',sourceUrl:'../box'}], // more\nurls:[{url:'./line'}],}",
+      base
+    ).folders.map((f) => f.url)
+  ).toEqual(['https://site.example/box', 'https://site.example/dir/line']);
+  expect(
+    parseBox('#EXTM3U\n#EXTINF:-1,台\nhttps://cdn.example/live', base).rows[0]
+      .kind
+  ).toBe('live');
+  const { rows } = parseBox(Buffer.from(raw).toString('base64'), base);
+  expect(rows.map((r) => r.kind)).toEqual([
+    'cms',
+    'xml',
+    't4',
+    'js',
+    'drpy',
+    'jar',
+    'unknown',
+    'live',
+  ]);
+  expect(rows[0].url).toBe('https://site.example/dir/vod?token=abc');
+  expect(rows.filter((r) => r.reason)).toHaveLength(4);
+  expect(rows[7].epg).toBe('https://site.example/epg.xml');
+});
+it('merges approved sources only and respects disabled and deleted entries', () => {
+  const preview = parseBox(raw, base);
+  const keys = preview.rows.map((r) => r.key);
+  const saved = mergeBox(config, base, preview, keys, true);
+  expect(saved.SourceConfig).toHaveLength(3);
+  expect(saved.LiveConfig).toHaveLength(1);
+  saved.SourceConfig[0].disabled = true;
+  saved.SourceConfig.pop();
+  const fresh = mergeBox(
+    saved,
+    base,
+    parseBox(raw.replace('./vod?', './new?'), base),
+    saved.TVBoxSubscriptions![0].keys,
+    true,
+    true
+  );
+  expect(fresh.SourceConfig).toHaveLength(2);
+  expect(fresh.SourceConfig[0]).toMatchObject({
+    disabled: true,
+    api: 'https://site.example/dir/new?token=abc',
+  });
+  expect(fresh.LiveConfig).toHaveLength(1);
+  expect(config.SourceConfig).toHaveLength(0);
+});
+it('blocks local URLs, credentials, unsafe redirects and oversized bodies', async () => {
+  for (const url of [
+    'http://127.1',
+    'http://[::1]/',
+    'file:///test',
+    'http://a:b@site.example',
+    'http://169.254.169.254',
+  ])
+    expect(publicHttp(url)).toBe('');
+  (global.fetch as jest.Mock).mockResolvedValueOnce({
+    status: 302,
+    headers: { get: () => 'http://10.0.0.1/' },
+  });
+  await expect(readBox(base)).rejects.toThrow();
+  mock('12345');
+  await expect(readBox(base, { limit: 4 })).rejects.toThrow();
+  expect(global.fetch).toHaveBeenCalledTimes(2);
+});
+it('supports JSON search without episodes, signed media URLs and XML details', async () => {
+  const [cms, xml] = parseBox(raw, base).rows.map((r) => ({
+    ...r,
+    api: r.url,
+  }));
+  mock('{"list":[{"vod_id":1234567890123456789,"vod_name":"电影"}]}');
+  const results = await boxResults(cms, 'search', '电影');
+  expect(results[0].id).toBe('1234567890123456789');
+  mock(
+    JSON.stringify({
+      list: [
+        {
+          vod_id: 1,
+          vod_name: '剧',
+          vod_play_url: '片$https://cdn.example/a.mp4?x=1',
+        },
+      ],
+    })
+  );
+  expect((await boxDetail(cms, '1')).episodes[0]).toContain('.mp4?x=1');
+  mock(
+    '<rss><list><video><id>2</id><name>XML</name><dl><dd flag="hls">正片$https://cdn.example/b.m3u8?t=1</dd></dl></video></list></rss>'
+  );
+  expect((await boxDetail(xml, '2')).episodes_titles).toEqual(['正片']);
+  expect((global.fetch as jest.Mock).mock.calls[0][0]).toContain('token=abc&');
+});
+it.each(['js', 'drpy', 'jar', 't4'])(
+  'routes %s through its own detail and player protocol',
+  async (kind) => {
+    const row = parseBox(raw, base).rows.find((r) => r.kind === kind)!;
+    process.env.TVBOX_RUNTIMES = JSON.stringify({
+      [row.key]: 'https://runtime.example/api/demo',
+    });
+    const site = { key: row.key, name: row.name, api: row.url };
+    mock(
+      JSON.stringify({
+        list: [
+          {
+            vod_id: 'vid',
+            vod_name: '测试',
+            vod_play_from: 'line',
+            vod_play_url: '01$opaque-id',
+          },
+        ],
+      })
+    );
+    const detail = await boxDetail(site, 'vid');
+    expect(detail.episodes[0]).toMatch(/^\/api\/source-script\/play\?/);
+    mock(JSON.stringify({ parse: 0, url: 'https://cdn.example/watch.m3u8' }));
+    expect((await boxPlay(site, 'vid', 0)).type).toBe('hls');
+    const url = new URL((global.fetch as jest.Mock).mock.calls[1][0]);
+    expect(url.hostname).toBe(
+      kind === 't4' ? 'site.example' : 'runtime.example'
+    );
+    expect(url.searchParams.get(kind === 'jar' ? 'id' : 'play')).toBe(
+      'opaque-id'
+    );
+    expect(url.searchParams.get('flag')).toBe('line');
+  }
+);
+
+it('round trips non-alphanumeric identifiers without adding URL parameters', async () => {
+  const row = parseBox(raw, base).rows[0];
+  const site = { ...row, api: row.url };
+  const id = '/集/1?&pg=9';
+  const doc = JSON.stringify({
+    list: [
+      {
+        vod_id: id,
+        vod_name: '测试',
+        vod_play_url: '播放$https://video.example/a.mp4',
+      },
+    ],
+  });
+  mock(doc);
+  const [item] = await boxResults(site, 'search', 'id-test');
+  expect(item.id).toMatch(/^[\w-]+$/);
+  mock(doc);
+  await boxDetail(site, item.id);
+  const params = new URL((global.fetch as jest.Mock).mock.calls[1][0])
+    .searchParams;
+  expect(params.get('ids')).toEqual(id);
+  expect(params.has('pg')).toBe(false);
+});
+
+it('requires review for a replacement host', () => {
+  const preview = parseBox(raw, base);
+  const keys = [preview.rows[0].key];
+  const cfg = mergeBox(config, base, preview, keys, true);
+  const changed = parseBox(
+    raw.replace('./vod?', 'https://replacement.example/vod?'),
+    base
+  );
+  expect(() => mergeBox(cfg, base, changed, keys, true, true)).toThrow();
+  expect(cfg.SourceConfig[0].api).toMatch(/^https:\/\/site.example/);
+});

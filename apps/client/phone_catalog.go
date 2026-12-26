@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
+
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -246,14 +246,14 @@ func (c *apiClient) channelList(ctx context.Context, query url.Values) ([]recomm
 			return cached.items, nil
 		}
 	}
-	out, err := requestJSON[struct{ List []recommendation }](ctx, c, "/api/douban/recommends?"+key)
+	items, err := c.doubanList(ctx, query, false)
 	if err != nil {
 		if ctx.Err() == nil && time.Since(cached.saved) < time.Hour {
 			return cached.items, nil
 		}
 		return nil, err
 	}
-	if first && len(out.List) > 0 && ctx.Err() == nil {
+	if first && len(items) > 0 && ctx.Err() == nil {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.channelPages == nil {
@@ -268,36 +268,64 @@ func (c *apiClient) channelList(ctx context.Context, query url.Values) ([]recomm
 			}
 			delete(c.channelPages, oldest)
 		}
-		c.channelPages[key] = channelCacheEntry{out.List, time.Now()}
+		c.channelPages[key] = channelCacheEntry{items, time.Now()}
 	}
-	return out.List, nil
+	return items, nil
 }
 
-func (c *apiClient) channelPage(ctx context.Context, requests []url.Values) ([]recommendation, bool, error) {
-	lists := make([][]recommendation, len(requests))
-	errs := make([]error, len(requests))
-	if len(requests) == 1 {
-		lists[0], errs[0] = c.channelList(ctx, requests[0])
-	} else {
-		var wg sync.WaitGroup
-		for i, q := range requests {
-			wg.Go(func() { lists[i], errs[i] = c.channelList(ctx, q) })
-		}
-		wg.Wait()
+// Retain successful sources until this page has been committed to the feed.
+type channelBatch struct {
+	lists  [][]recommendation
+	loaded []bool
+}
+
+func (b *channelBatch) fetch(ctx context.Context, c *apiClient, requests []url.Values, preview func([]recommendation)) ([]recommendation, bool, error) {
+	if b.lists == nil {
+		b.lists = make([][]recommendation, len(requests))
+		b.loaded = make([]bool, len(requests))
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
+	type result struct {
+		i     int
+		items []recommendation
+		err   error
+	}
+	results := make(chan result, len(requests))
+	pending := 0
+	for i, q := range requests {
+		if b.loaded[i] {
+			continue
+		}
+		pending++
+		go func() {
+			items, err := c.channelList(ctx, q)
+			results <- result{i, items, err}
+		}()
 	}
 	var lastErr error
-	maxLen := 0
-	for i, list := range lists {
-		if errs[i] != nil {
-			lastErr = errs[i]
+	for ; pending > 0; pending-- {
+		select {
+		case <-ctx.Done():
+			return mergeChannelLists(b.lists, ctx.Err())
+		case r := <-results:
+			if r.err != nil {
+				lastErr = r.err
+				continue
+			}
+			b.loaded[r.i] = true
+			b.lists[r.i] = r.items
+			if pending > 1 && preview != nil && len(r.items) > 0 {
+				partial, _, _ := mergeChannelLists(b.lists, nil)
+				preview(partial)
+			}
 		}
-		maxLen = max(maxLen, len(list))
 	}
-	if maxLen == 0 && lastErr != nil {
-		return nil, false, lastErr
+	return mergeChannelLists(b.lists, lastErr)
+}
+
+func mergeChannelLists(lists [][]recommendation, err error) ([]recommendation, bool, error) {
+	maxLen := 0
+	for _, list := range lists {
+		maxLen = max(maxLen, len(list))
 	}
 	seen := map[string]bool{}
 	var merged []recommendation
@@ -317,12 +345,17 @@ func (c *apiClient) channelPage(ctx context.Context, requests []url.Values) ([]r
 			}
 		}
 	}
-	return merged, maxLen >= 25, nil
+	return merged, maxLen >= 25, err
 }
 
 func (a *app) channelFeed(scroll *ui.ScrollState, mode, genre, region, year, sort string) {
-	scrollFeed(a, scroll, func(ctx context.Context, client *apiClient, page int) ([]recommendation, bool, error) {
-		return client.channelPage(ctx, channelRequest(mode, genre, region, year, sort, (page-1)*25))
+	var batch channelBatch
+	progressiveFeed(a, scroll, func(ctx context.Context, client *apiClient, page int, preview func([]recommendation)) ([]recommendation, bool, error) {
+		items, more, err := batch.fetch(ctx, client, channelRequest(mode, genre, region, year, sort, (page-1)*25), preview)
+		if err == nil {
+			batch = channelBatch{}
+		}
+		return items, more, err
 	}, a.recommendationCard)
 }
 

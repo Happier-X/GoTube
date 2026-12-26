@@ -3,6 +3,7 @@
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 import { fetchLive } from '@/lib/live-http';
+import { boxResponse, publicHttp, readBox } from '@/lib/server/box-http';
 
 const defaultUA = 'AptvPlayer/1.4.10';
 
@@ -87,22 +88,37 @@ export async function refreshLiveChannels(liveInfo: {
     delete cachedLiveChannels[liveInfo.key];
   }
   const ua = liveInfo.ua || defaultUA;
-  const response = await fetchLive(liveInfo.url, ua);
-  if (!response.ok) {
-    const mitigated = response.headers.get('cf-mitigated');
-    throw new Error(
-      `直播源请求失败: HTTP ${response.status}${mitigated ? ' (Cloudflare challenge)' : ''}, ua=${ua}`
-    );
+  const imported = liveInfo.key.startsWith('tb_live_');
+  let data: string;
+  if (imported) {
+    data = (await readBox(liveInfo.url, { ua, limit: 5 * 1024 * 1024 })).text;
+  } else {
+    const response = await fetchLive(liveInfo.url, ua);
+    if (!response.ok) {
+      const mitigated = response.headers.get('cf-mitigated');
+      throw new Error(
+        `直播源请求失败: HTTP ${response.status}${mitigated ? ' (Cloudflare challenge)' : ''}, ua=${ua}`
+      );
+    }
+    data = await response.text();
   }
-  const data = await response.text();
   const result = isM3UContent(data)
     ? parseM3U(liveInfo.key, data)
     : parseTxtLive(liveInfo.key, data);
-  const epgUrl = liveInfo.epg || result.tvgUrl;
+  if (imported) {
+    result.channels = result.channels.filter((channel) => {
+      channel.url = publicHttp(channel.url, liveInfo.url);
+      channel.logo = publicHttp(channel.logo, liveInfo.url);
+      return Boolean(channel.url);
+    });
+  }
+  const epgUrl = imported
+    ? publicHttp(liveInfo.epg || result.tvgUrl, liveInfo.url)
+    : liveInfo.epg || result.tvgUrl;
   const tvgIds = result.channels
     .map((channel) => channel.tvgId)
     .filter((tvgId) => tvgId);
-  const epgs = await parseEpg(epgUrl, liveInfo.ua || defaultUA, tvgIds);
+  const epgs = await parseEpg(epgUrl, liveInfo.ua || defaultUA, tvgIds, imported);
   cachedLiveChannels[liveInfo.key] = {
     channelNumber: result.channels.length,
     channels: result.channels,
@@ -115,7 +131,8 @@ export async function refreshLiveChannels(liveInfo: {
 async function parseEpg(
   epgUrl: string,
   ua: string,
-  tvgIds: string[]
+  tvgIds: string[],
+  imported = false
 ): Promise<{
   [key: string]: {
     start: string;
@@ -133,7 +150,9 @@ async function parseEpg(
   } = {};
 
   try {
-    const response = await fetchLive(epgUrl, ua);
+    const response = imported
+      ? (await boxResponse(epgUrl, { ua, timeout: 15000 })).res
+      : await fetchLive(epgUrl, ua);
     if (!response.ok) {
       return {};
     }

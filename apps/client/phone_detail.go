@@ -180,15 +180,21 @@ func (a *app) doubanComments(id string) {
 	more()
 }
 
-func (a *app) doubanInfo(id string, info *doubanInfo) {
+func (a *app) doubanInfo(id string, info *ui.Signal[*doubanInfo]) {
 	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-		a.optionalDetail("豆瓣资料", func(ctx context.Context, c *apiClient) ([]string, error) {
+		ui.Dynamic(func() {
+			var data *doubanInfo
 			if info != nil {
-				return info.lines(), nil
+				data = info.Get()
 			}
-			v, err := requestJSON[doubanInfo](ctx, c, "/api/douban/detail?id="+url.QueryEscape(id))
-			return v.lines(), err
-		}, nil)
+			a.optionalDetail("豆瓣资料", func(ctx context.Context, c *apiClient) ([]string, error) {
+				if data != nil {
+					return data.lines(), nil
+				}
+				v, err := c.subjectInfo(ctx, id)
+				return v.lines(), err
+			}, nil)
+		})
 		ui.Show(func() bool { return a.mobileConfig.Get().EnableComments }, func() {
 			ui.Text("豆瓣评论").Role(ui.RoleHeading).Level(3).Style(titleStyle)
 			a.doubanComments(id)

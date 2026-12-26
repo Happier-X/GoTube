@@ -4,6 +4,31 @@ const ORIGIN = 'https://site.example.com';
 const SOURCE = 'directplay';
 
 describe('resolveM3u8Links', () => {
+  it('reuses a segment URL only for identical byte-range targets within one playlist', () => {
+    const input = [
+      '#EXTM3U',
+      '#EXT-X-MAP:URI="main.mp4?t=1",BYTERANGE="10@0"',
+      '#EXT-X-BYTERANGE:20@10',
+      'main.mp4?t=1',
+      '#EXT-X-BYTERANGE:20@30',
+      'main.mp4?t=1',
+      '#EXT-X-BYTERANGE:20@50',
+      'main.mp4?t=2',
+    ].join('\n');
+    const segment = jest.fn((url: string) => '/signed/' + encodeURIComponent(url));
+    const rewrite = () => resolveM3u8Links(
+      input, 'https://cdn.example/show/index.m3u8', 'show', '', '', false,
+      true, { playlist: jest.fn(), segment }
+    );
+    const output = rewrite();
+    expect(segment).toHaveBeenCalledTimes(2);
+    expect(output.match(/\/signed\//g)).toHaveLength(4);
+    expect(output).toContain('#EXT-X-BYTERANGE:20@30');
+    expect(output).toContain(encodeURIComponent('https://cdn.example/show/main.mp4?t=2'));
+    rewrite();
+    expect(segment).toHaveBeenCalledTimes(4);
+  });
+
   it('rewrites relative EXT-X-MEDIA playlist URIs to the m3u8 proxy', () => {
     const input = [
       '#EXTM3U',

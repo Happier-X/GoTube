@@ -1,0 +1,84 @@
+import { createHash } from 'crypto';
+import { NextRequest, NextResponse } from 'next/server';
+
+import { getAuthInfoFromCookie } from '@/lib/auth';
+import { getConfig } from '@/lib/config';
+import { loadBox, markDuplicates, mergeBox } from '@/lib/server/box-config';
+import { publicHttp } from '@/lib/server/box-http';
+import { refreshBox, saveBoxConfig } from '@/lib/server/box-subscription';
+import { checkBoxRow } from '@/lib/server/box-vod';
+
+export const runtime = 'nodejs';
+
+export async function POST(request: NextRequest) {
+  const user = getAuthInfoFromCookie(request)?.username;
+  if (!user || user !== process.env.USERNAME)
+    return NextResponse.json({ error: '仅站长可管理订阅' }, { status: 403 });
+  if (
+    (process.env.NEXT_PUBLIC_STORAGE_TYPE || 'localstorage') === 'localstorage'
+  )
+    return NextResponse.json({ error: '需要数据库存储模式' }, { status: 400 });
+  if (!request.headers.get('content-type')?.startsWith('application/json'))
+    return NextResponse.json({ error: '需要 JSON 请求' }, { status: 415 });
+  try {
+    const { action, url: raw, auto, keys, version } = await request.json();
+    const url = publicHttp(raw);
+    if (!url) throw new Error('请输入有效的公网 HTTP 或 HTTPS 订阅地址');
+    if (action === 'preview' || action === 'import' || action === 'check') {
+      const preview = await loadBox(url);
+      const cfg = await getConfig();
+      markDuplicates(preview, cfg);
+      const digest = createHash('sha256')
+        .update(JSON.stringify(preview))
+        .digest('hex');
+      if (action === 'preview')
+        return NextResponse.json(
+          { ...preview, version: digest },
+          { headers: { 'Cache-Control': 'no-store' } }
+        );
+      if (digest !== version) throw new Error('订阅内容已变化，请重新预览');
+      if (
+        !Array.isArray(keys) ||
+        !keys.length ||
+        keys.length > 1000 ||
+        keys.some(
+          (k) => !preview.rows.some((row) => !row.reason && row.key === k)
+        )
+      )
+        throw new Error('请勾选可用源');
+      if (action === 'check') {
+        if (keys.length > 6) throw new Error('每批最多检测六个源');
+        const checks = await Promise.all(
+          preview.rows.filter((row) => keys.includes(row.key)).map(checkBoxRow)
+        );
+        return NextResponse.json({ checks: Object.fromEntries(checks) });
+      }
+      await saveBoxConfig(mergeBox(cfg, url, preview, keys, auto === true));
+    } else {
+      const cfg = await getConfig();
+      const subs = cfg.TVBoxSubscriptions || [];
+      if (!subs.some((s) => s.url === url)) throw new Error('订阅不存在');
+      if (action === 'refresh') await refreshBox(url);
+      else if (action === 'remove')
+        await saveBoxConfig({
+          ...cfg,
+          TVBoxSubscriptions: subs.filter((s) => s.url !== url),
+        });
+      else if (action === 'toggle')
+        await saveBoxConfig({
+          ...cfg,
+          TVBoxSubscriptions: subs.map((s) =>
+            s.url === url ? { ...s, auto: auto === true } : s
+          ),
+        });
+      else throw new Error('未知操作');
+    }
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    const message =
+      error instanceof Error && /^[\u4e00-\u9fff]/.test(error.message)
+        ? error.message
+        : '无法读取订阅，请检查网络和地址';
+    return NextResponse.json({ error: message }, { status: 400 });
+  }
+}

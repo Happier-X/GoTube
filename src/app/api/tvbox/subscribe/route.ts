@@ -106,12 +106,12 @@ export async function GET(request: NextRequest) {
 
       // 视频源站点 - 根据 adFilter 参数决定是否使用代理
       sites: [
-        ...apiSites.map(site => ({
+        ...apiSites.filter(site => !/^tb_(js|drpy|jar)_/.test(site.key)).map(site => ({
           key: site.key,
           name: site.name,
-          type: 1,
+          type: site.key.startsWith('tb_t4_') ? 4 : site.key.startsWith('tb_xml_') ? 0 : 1,
           // 开启去广告或黄色过滤时使用 CMS 代理
-          api: (adFilter || yellowFilter)
+          api: (adFilter || yellowFilter) && !/^tb_(t4|xml)_/.test(site.key)
             ? `${baseUrl}/api/cms-proxy?api=${encodeURIComponent(site.api)}${adFilter ? '&adFilter=true' : ''}${yellowFilter ? '&yellowFilter=true' : ''}`
             : site.api,
           searchable: 1,

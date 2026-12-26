@@ -45,8 +45,26 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    const headers = { 'Cache-Control': 'private, no-store' };
+    const key = new URL(request.url).searchParams.get('key');
+    if (key !== null) {
+      const split = key.indexOf('+');
+      if (split <= 0 || split === key.length - 1) {
+        return NextResponse.json(
+          { error: 'Invalid key format' },
+          { status: 400, headers }
+        );
+      }
+      const record = await db.getPlayRecord(
+        authInfo.username,
+        key.slice(0, split),
+        key.slice(split + 1)
+      );
+      // Keep the same shape as the full history for older clients.
+      return NextResponse.json(record ? { [key]: record } : {}, { headers });
+    }
     const records = await db.getAllPlayRecords(authInfo.username);
-    return NextResponse.json(records, { status: 200 });
+    return NextResponse.json(records, { headers });
   } catch (err) {
     console.error('获取播放记录失败', err);
     return NextResponse.json(

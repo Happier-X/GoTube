@@ -327,7 +327,7 @@ func (a *app) openHistoryEntry(entry libraryEntry) {
 		a.openDetail(entry.Source, entry.ID)
 		return
 	}
-	a.openPlayback(searchResult{short: entry.IsShort, Source: entry.Source, ID: entry.ID, Title: entry.Title, Year: entry.Year}, max(0, entry.Index-1), entry.resumeSeconds())
+	a.openPlayback(searchResult{short: entry.IsShort, Source: entry.Source, ID: entry.ID, Title: entry.Title, Year: entry.Year}, max(0, entry.Index-1), entry.restartOrResume())
 }
 
 func (a *app) homeNav() {
@@ -381,7 +381,7 @@ func (a *app) recommendationCard(item recommendation) {
 	}
 	open := func() {
 		if item.ID != "" {
-			a.openDetail("douban", item.ID)
+			a.openCatalogCard(item.ID, doubanInfo{Title: item.Title, Year: item.Year, CoverURL: item.Poster})
 			return
 		}
 		a.query.Set(item.Title)
@@ -599,7 +599,9 @@ func (a *app) removeLibraryEntries(label, message string, keys []string, path st
 				return err
 			}
 			history := path == playRecordsPath
+			var removal progressRemoval
 			if history {
+				removal = a.episodeHistory.prepareRemoval(keys)
 				remove = client.queueHistoryMutation(remove)
 			}
 			go func() {
@@ -610,7 +612,7 @@ func (a *app) removeLibraryEntries(label, message string, keys []string, path st
 					}
 					busy.Set(false)
 					if history && err == nil {
-						a.historyRevision.Set(a.historyRevision.Peek() + 1)
+						a.historyRemoved(client, removal)
 					}
 					if ctx.Err() != nil {
 						return

@@ -30,6 +30,7 @@ var (
 type app struct {
 	featured        homeBanner
 	prepared        *preparedEpisode
+	preloadWifi     *ui.Signal[bool]
 	chats           map[string][]chatLine
 	chatKeys        []string
 	cards           cardActions
@@ -151,6 +152,7 @@ func newApp() *app {
 func (a *app) bindSession(client *apiClient) {
 	if runtime.GOOS == "android" {
 		client.playbackSettings = a.store
+		client.direct = newDirectCatalog()
 	}
 	client.onRenew = func(token string) {
 		a.win.Update(func() {
@@ -227,9 +229,20 @@ func (a *app) signedInRoutes() {
 			scope.until.Store(prefs.SpecialUntil)
 		}
 		a.api.scope = scope
+		a.api.restorePhoneCache(a.store, a.username.Peek())
+		a.bindVideoNetwork()
 		a.load(func(ctx context.Context, c *apiClient) func() {
 			err := scope.load(ctx, c)
+			home := scope.home.Load()
 			return func() {
+				if home != nil {
+					cfg := *home
+					if cfg.WatchRoom.ServerType == "external" {
+						cfg.externalRoomPending = cfg.WatchRoom.Enabled
+						cfg.WatchRoom.Enabled = false
+					}
+					a.mobileConfig.Set(cfg)
+				}
 				if err != nil {
 					if errors.Is(err, errSiteWarning) {
 						a.notice.Set(errSiteWarning.Error())
@@ -245,19 +258,6 @@ func (a *app) signedInRoutes() {
 		})
 		a.siteAnnouncement()
 		a.cardActions()
-		a.load(func(ctx context.Context, client *apiClient) func() {
-			cfg, err := requestJSON[androidHomeConfig](ctx, client, "/api/server-config")
-			external := cfg.WatchRoom.Enabled && cfg.WatchRoom.ServerType == "external"
-			if external {
-				cfg.WatchRoom.Enabled = false
-				cfg.externalRoomPending = true
-			}
-			return func() {
-				if err == nil {
-					a.mobileConfig.Set(cfg)
-				}
-			}
-		})
 		// External rooms are visible only after successful auth. Do not retain
 		// credentials in the navigation state or block the other tabs.
 		ui.Dynamic(func() {
@@ -340,10 +340,10 @@ func (a *app) signedInRoutes() {
 			}
 		case r.Match("/featured"):
 			r.Title("详情")
-			a.subpage("详情", func() { a.featuredDetail(a.featured) })
+			a.subpage("详情", func() { a.featuredDetail(a.featured, r.Active) })
 		case r.Match("/detail/{source}/{id}"):
 			r.Title("详情")
-			a.subpage("详情", func() { a.detailPage(r.Param("id"), r.Param("source")) })
+			a.subpage("详情", func() { a.detailPage(r.Param("id"), r.Param("source"), r.Active) })
 		case r.Match("/play/{source}/{id}/{index}"):
 			r.Title("播放")
 			a.playPage(r)
@@ -367,7 +367,7 @@ func (a *app) signedInRoutes() {
 		case runtime.GOOS == "android" && r.Match("/short/{source}/{id}"):
 			a.androidPlaybackWhileVisible(r.Path(), func() {
 				if r.Param("source") == shortDramaSource {
-					a.detailPage(r.Param("id"), shortDramaSource)
+					a.shortDramaDetailPage(r.Param("id"), r.Active)
 					return
 				}
 				a.resumeShort(r.Param("source"), r.Param("id"))
@@ -553,13 +553,13 @@ func (a *app) resultCard(item searchResult) {
 }
 
 // detailPage 取 /api/detail，展示分集入口。
-func (a *app) detailPage(id, source string) {
+func (a *app) detailPage(id, source string, active func() bool) {
 	if source == shortDramaSource {
-		a.shortDramaDetailPage(id)
+		a.shortDramaDetailPage(id, active)
 		return
 	}
 	if source == "douban" {
-		a.doubanDetailPage(id)
+		a.catalogDetail(id, doubanInfo{}, active)
 		return
 	}
 	if source == "" {
@@ -569,7 +569,7 @@ func (a *app) detailPage(id, source string) {
 
 	ui.Column().Style(pageStyle).Children(func() {
 		a.backButton()
-		a.loadDetail(source, id, false, "加载详情中…", a.detailBody)
+		a.loadDetail(source, id, false, "加载详情中…", func(d *searchResult) { a.detailBody(d, active) })
 	})
 }
 
@@ -607,15 +607,15 @@ func (a *app) loadDetail(source, id string, fresh bool, loading string, render f
 	})
 }
 
-func (a *app) detailBody(detail *searchResult) {
-	a.renderDetail(detail, nil, ui.NewSignal(false), func() {
+func (a *app) detailBody(detail *searchResult, active func() bool) {
+	a.renderDetail(detail, nil, ui.NewSignal(false), active, func() {
 		sourceChoices(detail, a.results.Get(), func(item searchResult) {
 			a.router.Replace(detailPath(item.Source, item.ID))
 		})
 	})
 }
 
-func (a *app) renderDetail(detail *searchResult, info *doubanInfo, expanded *ui.Signal[bool], renderSources func()) {
+func (a *app) renderDetail(detail *searchResult, info *ui.Signal[*doubanInfo], expanded *ui.Signal[bool], active func() bool, renderSources func()) {
 	meta := make([]string, 0, 3)
 	if detail.SourceName != "" {
 		meta = append(meta, detail.SourceName)
@@ -626,25 +626,16 @@ func (a *app) renderDetail(detail *searchResult, info *doubanInfo, expanded *ui.
 	if detail.TypeName != "" {
 		meta = append(meta, detail.TypeName)
 	}
-	resume := ui.NewSignal(libraryEntry{})
-	ui.Dynamic(func() {
-		a.historyRevision.Get()
-		a.load(func(ctx context.Context, client *apiClient) func() {
-			entries, err := readScopedLibrary(ctx, client, playRecordsPath, false, client.scope.special(detail.Source))
-			return func() {
-				if err == nil {
-					for _, entry := range entries {
-						if entry.Source == detail.Source && entry.ID == detail.ID && entry.Index > 0 && entry.Index <= len(detail.Episodes) {
-							resume.Set(entry)
-							return
-						}
-					}
-					resume.Set(libraryEntry{})
-				}
-			}
-		})
-	})
-
+	resume := a.detailProgress(detail, active)
+	var episodes *phoneEpisodeView
+	if a.mobileConfig != nil && len(detail.Episodes) > 0 {
+		episodes = a.phoneEpisodes(detail, -1, false)
+		if storage := a.mobileConfig.Peek().StorageType; storage != "" && storage != "localstorage" && !detail.short && detail.Source != "directplay" && detail.Source != "" && detail.ID != "" && a.api != nil {
+			ctx, cancel := context.WithCancel(context.Background())
+			ui.OnCleanup(cancel)
+			go a.api.videoSkip(ctx, detail.Source, detail.ID)
+		}
+	}
 	padding := 0
 	if info != nil {
 		padding = 16
@@ -657,15 +648,23 @@ func (a *app) renderDetail(detail *searchResult, info *doubanInfo, expanded *ui.
 					if status == "" && len(detail.Episodes) > 1 {
 						status = fmt.Sprintf("共 %d 集", len(detail.Episodes))
 					}
-					catalogHeader(detail.Title, detail.Poster, detail.Year, detail.TypeName, status, info)
-					ui.Show(func() bool { return resume.Get().Index > 0 }, func() {
-						ui.Text(func() string { return "上次看到  " + resume.Get().watchLabel() }).Style(mutedStyle, s.FontSize(13))
-					})
+					if info == nil {
+						catalogHeader(detail.Title, detail.Poster, detail.Year, detail.TypeName, status, nil)
+					} else {
+						ui.Dynamic(func() {
+							v := info.Get()
+							catalogHeader(detail.Title, firstNonempty(v.posterURL(), detail.Poster), firstNonempty(v.Year, detail.Year), detail.TypeName, status, v)
+						})
+					}
+					progressCaption(resume)
+
 				} else {
 					a.mediaRow(detail.Title, strings.Join(meta, " · "), detail.Poster, nil)
 				}
 				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
-					if len(detail.Episodes) > 0 {
+					if episodes != nil {
+						a.phonePlayAction(detail, episodes, resume)
+					} else if len(detail.Episodes) > 0 {
 						ui.PrimaryButton(func() string {
 							if resume.Get().Index > 0 {
 								return "继续播放"
@@ -673,35 +672,28 @@ func (a *app) renderDetail(detail *searchResult, info *doubanInfo, expanded *ui.
 							return "立即播放"
 						}).Style(touchStyle).OnClick(func() {
 							record := resume.Get()
-							a.openPlayback(*detail, max(0, record.Index-1), record.resumeSeconds())
+							a.openPlayback(*detail, max(0, record.Index-1), record.restartOrResume())
 						})
 					}
 					a.aiButton(detail, 0)
 					a.favoriteButton(detail)
 				})
 				if a.mobileConfig != nil {
-					catalogSynopsis(plainDescription(detail.Desc), expanded)
-					catalogCredits(info)
+					if info == nil {
+						catalogSynopsis(plainDescription(detail.Desc), expanded)
+					} else {
+						ui.Dynamic(func() {
+							v := info.Get()
+							catalogSynopsis(plainDescription(firstNonempty(v.Intro, detail.Desc)), expanded)
+							catalogCredits(v)
+						})
+					}
 				}
 				renderSources()
 				playIndex := func(index int) { a.openPlayback(*detail, index, 0) }
-				if a.mobileConfig != nil && len(detail.Episodes) > 0 {
-					v := a.phoneEpisodes(detail, -1, false)
-					last := ui.NewMemo(func() int { return resume.Get().Index - 1 })
-					ui.Dynamic(func() {
-						i := last.Get()
-						v.focus = i
-						if i >= 0 {
-							v.focusGroup(i)
-						}
-						v.render(detail, -1, func(target int) {
-							pos := v.resume(target)
-							if i == target && pos == 0 {
-								pos = resume.Peek().resumeSeconds()
-							}
-							a.openPlayback(*detail, target, pos)
-						}, false)
-					})
+				if episodes != nil {
+					v := episodes
+					a.detailEpisodeGrid(detail, v, resume)
 					ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() { a.correctionButton(detail, v) })
 				} else {
 					a.episodeGrid(detail, -1, playIndex)
@@ -782,8 +774,8 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 			ui.Text(episodeLabel(detail, index) + " · " + searchSource(*detail)).Style(mutedStyle)
 		})
 	}
-	lastSaved := max(0, position) * 1000
 	lastPosition := max(0, position)
+	clock := progressClock{local: lastPosition * 1000, remote: lastPosition * 1000}
 	picking := ui.NewSignal(false)
 	chrome := androidPlayback{title: detail.Title, episode: episodeLabel(detail, index), picking: picking, recovery: recovery}
 	if runtime.GOOS == "android" {
@@ -805,26 +797,28 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 		}
 		return nextVisible(index, len(detail.Episodes), episodes.hidden.Peek())
 	}
-	if runtime.GOOS == "android" && prefs.NextEpisodePreCache && detail.Source != "directplay" && !client.scope.special(detail.Source) && hasPlaybackEpisode(*detail, index+1) {
-		chrome.buffer = &episodeBuffer{view: ui.Current(), current: *detail, index: index, client: client, staged: ui.NewSignal[*preparedEpisode](nil)}
-	}
-	if chrome.buffer != nil {
-		ui.Effect(func() {
-			chrome.buffer.blocked = episodes.hidden.Get()[index+1]
-			if chrome.buffer.blocked {
-				chrome.buffer.drop()
-			}
-		})
+	if episodes != nil && prefs.NextEpisodePreCache && !client.scope.special(detail.Source) && index+1 < len(detail.Episodes) {
+		chrome.buffer = &episodeBuffer{view: ui.Current(), current: *detail, target: -1, client: client, staged: ui.NewSignal[*preparedEpisode](nil)}
+		chrome.buffer.watchNetwork(a.preloadWifi)
+		// Initialize once per episode. Changing picture quality remounts
+		// the player but must not undo a more recent edit in the skip panel.
+		if recovery != nil && recovery.skip != nil {
+			recovery.onSkipReady(func(config *skipConfig) {
+				chrome.buffer.current.skip = config
+			})
+		}
+		ui.Effect(func() { chrome.buffer.retarget(index, episodes) })
 	}
 	selectEpisode := func(target int) {
 		if target < 0 || target >= len(detail.Episodes) {
 			return
 		}
-		if target == index+1 && episodes.resume(target) == 0 {
-			chrome.buffer.handoff(a)
+		position := episodes.resume(target)
+		if position == 0 {
+			chrome.buffer.handoff(a, target)
 		}
 		picking.Set(false)
-		a.router.Replace(playResultPath(*detail, target, episodes.resume(target)))
+		a.router.Replace(playResultPath(*detail, target, position))
 	}
 	next := func() { selectEpisode(nextIndex()) }
 	advanced := false
@@ -898,16 +892,16 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 		if observe != nil {
 			observe(current)
 		}
+		if current.Ready && !current.Live && current.Ended && current.DurationMS > 0 {
+			current.PositionMS = current.DurationMS
+		}
 		if current.Ready && !current.Live {
 			lastPosition = max(0, current.PositionMS/1000)
 		}
-		if current.Ready && !current.Live && current.DurationMS > 0 &&
-			(current.PositionMS >= 5000 || lastSaved >= 5000) &&
-			(absMilliseconds(current.PositionMS-lastSaved) >= 5000 || (current.Checkpoint && current.PositionMS/1000 != lastSaved/1000)) {
-			lastSaved = current.PositionMS
-			a.saveProgress(client, detail, index, current)
+		if saveNow, upload := clock.due(current); saveNow {
+			a.saveProgress(client, detail, index, current, upload)
 		}
-		if current.Ended && !current.Live && prefs.AutoNext && !advanced && index+1 < len(detail.Episodes) {
+		if current.Ended && !current.Live && prefs.AutoNext && !advanced && nextIndex() < len(detail.Episodes) {
 			advanced = true
 			a.win.Update(func() {
 				if page.Err() == nil {
@@ -965,16 +959,23 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 		}
 		chrome.subtitles = ui.NewSignalFunc([]subtitleCue(nil), nil)
 		chrome.comments = ui.NewSignalFunc([]timedComment(nil), nil)
-		track := &commentTrack{visible: chrome.comments, raw: ui.NewSignalFunc([]timedComment(nil), nil)}
-		if !detail.short && !client.scope.special(detail.Source) && prefs.autoComments(a.mobileConfig.Peek()) {
-			a.load(func(ctx context.Context, c *apiClient) func() {
-				items, err := c.comments(ctx, detail.Title, index)
-				return func() {
-					if err == nil && chrome.comments.Peek() == nil {
-						track.load(items)
-					}
+		track := &commentTrack{visible: chrome.comments, raw: ui.NewSignalFunc([]timedComment(nil), nil), autoLoading: ui.NewSignal(false)}
+		if recovery != nil && !detail.short && !client.scope.special(detail.Source) && prefs.autoComments(a.mobileConfig.Peek()) {
+			recovery.afterAdvance = func() {
+				if page.Err() != nil || client != a.api || !track.beginAuto() {
+					return
 				}
-			})
+				ctx, cancel := context.WithTimeout(page, 25*time.Second)
+				a.runRequest(ctx, cancel, func(ctx context.Context, c *apiClient) func() {
+					items, err := c.comments(ctx, detail.Title, index)
+					return func() {
+						track.autoLoading.Set(false)
+						if err == nil && chrome.comments.Peek() == nil {
+							track.load(items)
+						}
+					}
+				})
+			}
 		}
 		selected := ui.NewSignal(media)
 		ui.Dynamic(func() {
@@ -1010,7 +1011,13 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 				chrome.render.controls()
 				a.videoEnhancement(selected)
 				if c := a.mobileConfig.Peek(); !detail.short && c.StorageType != "" && c.StorageType != "localstorage" {
-					a.skipPanel(detail, prefs, chrome.buffer)
+					if recovery != nil && recovery.skip != nil {
+						ui.Show(func() bool { return recovery.skip.Get().ready }, func() {
+							a.skipPanel(detail, applyVideoSkip(prefs, recovery.skip.Peek().config), chrome.buffer)
+						})
+					} else {
+						a.skipPanel(detail, prefs, chrome.buffer)
+					}
 				}
 			})
 		}
@@ -1098,7 +1105,7 @@ func (a *app) playVideo(episode string, live bool, title string) {
 	}
 }
 
-func (a *app) saveProgress(client *apiClient, detail *searchResult, index int, current videoState) {
+func (a *app) saveProgress(client *apiClient, detail *searchResult, index int, current videoState, upload bool) {
 	record := playRecord{
 		Title:         detail.Title,
 		SourceName:    detail.SourceName,
@@ -1116,18 +1123,20 @@ func (a *app) saveProgress(client *apiClient, detail *searchResult, index int, c
 		record.IsShort = true
 	}
 	source, id := detail.Source, detail.ID
-	var local func() error
-	if a.episodeHistory != nil && a.api == client && !client.scope.special(source) {
-		local = a.episodeHistory.checkpoint(progressIdentity(detail), index, current.PositionMS/1000)
+	history := a.episodeHistory
+	var key string
+	var revision uint64
+	if history != nil && a.api == client && !client.scope.special(source) {
+		key = progressIdentity(detail)
+		history.persist(history.record(detail, record, true))
+		revision = history.revision
+	}
+	if !upload {
+		return
 	}
 	write := client.queueHistoryMutation(func() error {
-		if local != nil {
-			if err := local(); err != nil {
-				log.Print("保存本机分集进度失败")
-			}
-		}
 		if client.currentToken() == "" {
-			return nil
+			return errSessionExpired
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -1140,6 +1149,9 @@ func (a *app) saveProgress(client *apiClient, detail *searchResult, index int, c
 		}
 		a.win.Update(func() {
 			if a.api == client {
+				if key != "" && a.episodeHistory == history {
+					history.confirm(key, index, revision)
+				}
 				a.historyRevision.Set(a.historyRevision.Get() + 1)
 			}
 		})

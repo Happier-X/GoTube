@@ -40,6 +40,7 @@ export async function GET(request: NextRequest) {
 
       if (userInfoV2 && userInfoV2.role === 'admin' && !userInfoV2.banned) {
         result.Role = 'admin';
+        result.Config = { ...config, TVBoxSubscriptions: undefined };
       } else {
         return NextResponse.json(
           { error: '你是管理员吗你就访问？' },
@@ -96,6 +97,9 @@ export async function POST(request: NextRequest) {
     // 保存配置
     const { db } = await import('@/lib/db');
     const { configSelfCheck, setCachedConfig } = await import('@/lib/config');
+
+    // 订阅仅通过站长专用接口更新。
+    newConfig.TVBoxSubscriptions = (await getConfig()).TVBoxSubscriptions;
 
     // 自检配置
     const checkedConfig = configSelfCheck(newConfig);

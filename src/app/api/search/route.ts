@@ -5,13 +5,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
+import { remoteSearch, searchDeadline } from '@/lib/server/search-plan';
 import { EPISODE_RESPONSE_HEADERS } from '@/lib/episode-freshness';
-import {
-  executeSavedSourceScript,
-  listEnabledSourceScripts,
-  normalizeScriptSearchResults,
-  normalizeScriptSources,
-} from '@/lib/source-script';
+import { searchScript } from '@/lib/server/search-scripts';
+import { listEnabledSourceScripts } from '@/lib/source-script';
 import { yellowWords } from '@/lib/yellow';
 
 export const runtime = 'nodejs';
@@ -38,7 +35,10 @@ export async function GET(request: NextRequest) {
   }
 
   const config = await getConfig();
-  const apiSites = await getAvailableApiSites(authInfo.username, specialOnly);
+  const { sites: apiSites, scripts } = remoteSearch(
+    await getAvailableApiSites(authInfo.username, specialOnly),
+    searchParams
+  );
 
   // 创建权重映射表
   const weightMap = new Map<string, number>();
@@ -48,62 +48,16 @@ export async function GET(request: NextRequest) {
 
   // 添加超时控制和错误处理，避免慢接口拖累整体响应
   const searchPromises = apiSites.map((site) =>
-    Promise.race([
-      searchFromApi(site, query, searchParams.get('refresh') === '1'),
-      new Promise((_, reject) =>
-        setTimeout(() => reject(new Error(`${site.name} timeout`)), 20000)
-      ),
-    ]).catch((err) => {
+    searchDeadline(searchFromApi(site, query, searchParams.get('refresh') === '1')).catch((err) => {
       console.warn(`搜索失败 ${site.name}:`, err.message);
       return []; // 返回空数组而不是抛出错误
     })
   );
 
-  const scriptSummaries = await listEnabledSourceScripts();
+  const scriptSummaries = scripts ? await listEnabledSourceScripts() : [];
   const scriptPromises = scriptSummaries.map((script) =>
-    Promise.race([
-      (async () => {
-        try {
-          const sourcesExecution = await executeSavedSourceScript({
-            key: script.key,
-            hook: 'getSources',
-            payload: {},
-          });
-          const sources = normalizeScriptSources(sourcesExecution.result);
-
-          const searchResults = await Promise.all(
-            sources.map(async (source) => {
-              const execution = await executeSavedSourceScript({
-                key: script.key,
-                hook: 'search',
-                payload: {
-                  keyword: query,
-                  page: 1,
-                  sourceId: source.id,
-                },
-              });
-
-              return normalizeScriptSearchResults({
-                scriptKey: script.key,
-                scriptName: script.name,
-                sourceId: source.id,
-                sourceName: source.name,
-                result: execution.result,
-              });
-            })
-          );
-
-          return searchResults.flat();
-        } catch (error) {
-          console.error(`[Search] 搜索脚本 ${script.name} 失败:`, error);
-          return [];
-        }
-      })(),
-      new Promise<any[]>((_, reject) =>
-        setTimeout(() => reject(new Error(`${script.name} timeout`)), 20000)
-      ),
-    ]).catch((error) => {
-      console.error(`[Search] 搜索脚本 ${script.name} 超时:`, error);
+    searchScript(script, query, specialOnly).catch((error) => {
+      console.error('[Search] 脚本搜索失败', script.name, error);
       return [];
     })
   );

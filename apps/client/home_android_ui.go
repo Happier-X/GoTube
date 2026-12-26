@@ -232,6 +232,7 @@ func (a *app) homeHotWall(mobile bool) {
 						client.homeFeeds = make(map[string]homeFeedCache)
 					}
 					client.homeFeeds[section.id] = homeFeedCache{entries, time.Now()}
+					client.savePhoneCache()
 					buckets[i] = entries
 					hot.Set(mergeHomeBuckets(buckets))
 				}

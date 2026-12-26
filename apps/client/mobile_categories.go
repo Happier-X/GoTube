@@ -18,8 +18,17 @@ import (
 
 type customCategory struct{ Name, Type, Query string }
 
-// layout.tsx publishes enabled categories only in a JSON assignment. Decode
-// the data in the document head without evaluating scripts or loading assets.
+func enabledCategories(items []customCategory) []customCategory {
+	var valid []customCategory
+	for _, v := range items {
+		if (v.Type == "movie" || v.Type == "tv") && strings.TrimSpace(v.Query) != "" {
+			valid = append(valid, v)
+		}
+	}
+	return valid
+}
+
+// Legacy servers publish categories in the document head.
 func publicCategories(document []byte) []customCategory {
 	items, _, _ := siteCategories(document)
 	return items
@@ -50,16 +59,10 @@ func siteCategories(document []byte) ([]customCategory, []string, bool) {
 			if json.Unmarshal([]byte(strings.TrimSuffix(raw, ";")), &data) != nil {
 				return nil, nil, false
 			}
-			var valid []customCategory
-			for _, v := range data.Categories {
-				if (v.Type == "movie" || v.Type == "tv") && strings.TrimSpace(v.Query) != "" {
-					valid = append(valid, v)
-				}
-			}
 			if data.Special == nil {
 				data.Special = []string{}
 			}
-			return valid, data.Special, data.Voice == "server-only"
+			return enabledCategories(data.Categories), data.Special, data.Voice == "server-only"
 		}
 	}
 }

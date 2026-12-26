@@ -12,15 +12,31 @@ import (
 )
 
 type androidRecoveryHooks struct {
-	prepared    *preparedEpisode
-	fail        func(reason string, automatic bool)
-	warm, quiet func()
-	watch       func(time.Time)
-	remember    func([]searchResult)
-	rate        *ui.Signal[int]
+	skip                      *ui.Signal[playbackSkip]
+	started                   func()
+	afterAdvance, interrupted func()
+	stalled                   func(time.Time)
+	prepared                  *preparedEpisode
+	fail                      func(reason string, automatic bool)
+	warm, quiet               func()
+	watch                     func(time.Time)
+	remember                  func([]searchResult)
+	rate                      *ui.Signal[int]
+}
+
+func (h *androidRecoveryHooks) advanced() {
+	if fn := h.started; fn != nil {
+		h.started = nil
+		fn()
+	}
+	if fn := h.afterAdvance; fn != nil {
+		h.afterAdvance = nil
+		fn()
+	}
 }
 
 type androidPlayAttempt struct {
+	startedAt  time.Time
 	prepared   *preparedEpisode
 	detail     *searchResult
 	media      string
@@ -33,6 +49,9 @@ type androidPlayAttempt struct {
 // the UI thread. Search spans attempts until playback actually advances.
 type androidRecoverySession struct {
 	androidSourceRecovery
+	skip                                             *ui.Signal[playbackSkip]
+	cancelSkip                                       context.CancelFunc
+	startupSince, alternateSince                     time.Time
 	page                                             context.Context
 	client                                           *apiClient
 	original, identity                               searchResult
@@ -40,7 +59,7 @@ type androidRecoverySession struct {
 	seed, rows                                       []searchResult
 	failures                                         []string
 	direct                                           androidPlayAttempt
-	waiting, searched                                bool
+	waiting, searched, primaryPending                bool
 	searchCancel                                     context.CancelFunc
 	searchID                                         uint64
 	cancelWork                                       context.CancelFunc
@@ -104,9 +123,11 @@ func (r *androidRecoverySession) stopWork() {
 	}
 	clear(r.pending)
 	r.waiting = false
+	r.primaryPending = false
 }
 
 func (r *androidRecoverySession) close() {
+	r.stopSkip()
 	r.stopWork()
 	r.stopSearch()
 	if r.budget != nil {
@@ -115,6 +136,8 @@ func (r *androidRecoverySession) close() {
 }
 
 func (r *androidRecoverySession) finish(reason string) {
+	r.stopSkip()
+	r.cancelTiming()
 	r.stopWork()
 	r.quiet()
 	r.generation++
@@ -133,6 +156,7 @@ func (r *androidRecoverySession) arm(since time.Time) {
 	r.budget = time.AfterFunc(time.Until(until), func() {
 		r.post(func() {
 			if r.valid(r.generation) && r.deadline == until {
+				r.completeAlternate(false)
 				r.finish("本轮等待已达上限，请重试或手动换源。")
 			}
 		})
@@ -143,7 +167,9 @@ func (r *androidRecoverySession) candidates() []searchResult {
 	if !r.allowed() {
 		return nil
 	}
-	return androidSourceCandidates(r.identity, r.index, r.rows)
+	items := androidSourceCandidates(r.identity, r.index, r.rows)
+	r.client.speeds.rank(items)
+	return items
 }
 
 func (r *androidRecoverySession) discover() {
@@ -199,16 +225,19 @@ func (r *androidRecoverySession) warm() {
 	}
 }
 
-func (r *androidRecoverySession) mount(result androidResolved, alternate bool) {
+func (r *androidRecoverySession) mount(result androidResolved, alternate bool, startedAt time.Time) {
 	r.stopWork()
 	generation := r.begin(result.detail)
 	r.media[androidMediaKey(result.media)] = true
 	r.notify("")
 	if alternate {
+		// Only the winning backup needs per-title preferences.
+		r.prepareSkip(result.detail)
+		r.alternateSince = startedAt
 		r.alternates++
 		r.notify(fmt.Sprintf("正在尝试第 %d 个备用源 · %s", r.alternates, searchSource(result.detail)))
 	}
-	r.show(androidPlayAttempt{detail: &result.detail, media: result.media, generation: generation})
+	r.show(androidPlayAttempt{detail: &result.detail, media: result.media, generation: generation, startedAt: startedAt})
 }
 
 func (r *androidRecoverySession) rememberFailure(item searchResult, result androidResolved) {
@@ -227,7 +256,11 @@ func (r *androidRecoverySession) pump() {
 		return
 	}
 	options := r.candidates()
-	for len(r.pending) < androidDetailConcurrency {
+	limit := androidDetailConcurrency
+	if r.primaryPending {
+		limit--
+	}
+	for len(r.pending) < limit {
 		item, ok := r.next(options)
 		if !ok {
 			if len(r.pending) > 0 {
@@ -235,7 +268,7 @@ func (r *androidRecoverySession) pump() {
 			}
 			if !r.searched {
 				r.discover()
-			} else {
+			} else if !r.primaryPending {
 				if !identifiable(r.identity) {
 					r.finish("缺少可核对的影片信息，无法安全换源。")
 				} else {
@@ -248,9 +281,10 @@ func (r *androidRecoverySession) pump() {
 		r.pending[key], r.tried[key] = true, true
 		r.show(androidPlayAttempt{message: "正在核验当前分集 · " + searchSource(item)})
 		generation, anchor := r.generation, r.identity
+		startedAt := time.Now()
 		ctx, cancel := context.WithTimeout(r.work, androidSourceTimeout)
 		r.request(ctx, cancel, func(ctx context.Context, c *apiClient) func() {
-			result := c.resolveAndroid(ctx, item, anchor, r.index, r.loadSkip, true, r.special)
+			result := c.resolveAndroid(ctx, item, anchor, r.index, true, r.special)
 			return func() {
 				if !r.valid(generation) || !r.waiting {
 					return
@@ -264,7 +298,7 @@ func (r *androidRecoverySession) pump() {
 					result.problem = "与已失败的播放地址重复"
 				}
 				if result.problem == "" {
-					r.mount(result, true)
+					r.mount(result, true, startedAt)
 					return
 				}
 				r.rememberFailure(item, result)
@@ -275,6 +309,8 @@ func (r *androidRecoverySession) pump() {
 }
 
 func (r *androidRecoverySession) failed(item searchResult, reason string) {
+	r.stopSkip()
+	r.completeAlternate(false)
 	r.stopWork()
 	r.generation++
 	r.failures = append(r.failures, searchSource(item)+" · "+reason)
@@ -306,8 +342,10 @@ func (r *androidRecoverySession) failed(item searchResult, reason string) {
 }
 
 func (r *androidRecoverySession) load(item searchResult, allowPrepared bool) {
+	r.stopSkip()
 	r.stopWork()
-	r.arm(time.Now())
+	startedAt := time.Now()
+	r.arm(startedAt)
 	generation := r.begin(item)
 	r.show(androidPlayAttempt{message: "正在获取播放地址…"})
 	if allowPrepared && r.takePrepared != nil && !r.suppressPrepared && r.position == 0 {
@@ -317,17 +355,21 @@ func (r *androidRecoverySession) load(item searchResult, allowPrepared bool) {
 			return
 		}
 	}
-	ctx, cancel := context.WithTimeout(r.page, androidSourceTimeout)
-	r.cancelWork = cancel
-	r.slow = time.AfterFunc(androidWarmAfter, func() {
+	r.prepareSkip(item)
+	r.work, r.cancelWork = context.WithDeadline(r.page, r.deadline)
+	ctx, cancel := context.WithTimeout(r.work, androidSourceTimeout)
+	r.slow = time.AfterFunc(androidHedgeAfter, func() {
 		r.post(func() {
-			if r.valid(generation) && ctx.Err() == nil {
-				r.warm()
+			if r.valid(generation) && ctx.Err() == nil && !r.disabled && !item.short && r.allowed() && r.active() {
+				r.primaryPending = true
+				r.waiting = true
+				r.notify("正在同时核验备用片源…")
+				r.pump()
 			}
 		})
 	})
 	r.request(ctx, cancel, func(ctx context.Context, c *apiClient) func() {
-		result := c.resolveAndroid(ctx, item, item, r.index, r.loadSkip, false, r.special)
+		result := c.resolveAndroid(ctx, item, item, r.index, false, r.special)
 		return func() {
 			if !r.valid(generation) {
 				return
@@ -343,19 +385,26 @@ func (r *androidRecoverySession) load(item searchResult, allowPrepared bool) {
 				if result.direct != "" {
 					r.direct = androidPlayAttempt{detail: &result.detail, media: result.direct}
 				}
-				r.failed(item, result.problem)
+				if r.primaryPending {
+					r.primaryPending = false
+					r.failures = append(r.failures, searchSource(item)+" · "+result.problem)
+					r.pump()
+				} else {
+					r.failed(item, result.problem)
+				}
 				return
 			}
 			if item.Source != "directplay" && !r.allowed() {
 				r.finish("当前来源不可用。")
 				return
 			}
-			r.mount(result, false)
+			r.mount(result, false, startedAt)
 		}
 	})
 }
 
 func (r *androidRecoverySession) start(suppressAuto bool) {
+	r.startupSince, r.alternateSince = time.Now(), time.Time{}
 	r.quiet()
 	r.disabled = suppressAuto || r.disableAuto
 	r.pending = map[string]bool{}
@@ -383,7 +432,8 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 
 	view := ui.NewSignal(androidPlayAttempt{message: "正在获取播放地址…"})
 	notice := ui.NewSignal("")
-	rate := ui.NewSignal(a.store.loadSettings().speedIndex())
+	prefs := a.store.loadSettings()
+	rate := ui.NewSignal(prefs.speedIndex())
 	picking := ui.NewSignal(false)
 	a.androidPlaybackBackShortcut(picking)
 	manual := ui.NewSignalFunc([]searchResult(nil), nil)
@@ -395,7 +445,7 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 		page:                  page, client: client,
 		original: original, identity: original,
 		special: special, suppressPrepared: manualSource,
-		disableAuto: a.store.loadSettings().DisableAutoSource,
+		disableAuto: prefs.DisableAutoSource,
 		loadSkip:    a.mobileConfig != nil && a.mobileConfig.Peek().StorageType != "" && a.mobileConfig.Peek().StorageType != "localstorage",
 		visible:     func() bool { return a.api == client && a.router.Location() == location },
 		active:      a.playbackActive, post: a.win.Update,
@@ -405,6 +455,15 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 	}
 	if a.resultsClient == client && a.results != nil {
 		r.seed = a.results.Peek()
+	}
+	if !special && !original.short && identifiable(original) {
+		var alternatives []searchResult
+		for _, v := range client.catalogMatches {
+			if sameAndroidTitle(original, v) {
+				alternatives = append(alternatives, v)
+			}
+		}
+		r.seed = append(alternatives, r.seed...)
 	}
 	ui.OnCleanup(func() { closePage(); r.close() })
 	retry := func() { r.start(manualSource) }
@@ -487,7 +546,23 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 		if current.detail != nil {
 			generation := current.generation
 			preparedStarted := false
-			hooks := &androidRecoveryHooks{prepared: current.prepared, rate: rate,
+			hooks := &androidRecoveryHooks{prepared: current.prepared, rate: rate, skip: r.skip,
+				started: func() {
+					if r.valid(generation) && r.allowed() && !r.special {
+						r.recordPlayback()
+						client.recordStart(*current.detail, current.startedAt, false)
+					}
+				},
+				interrupted: func() {
+					if r.valid(generation) {
+						r.cancelTiming()
+					}
+				},
+				stalled: func(since time.Time) {
+					if r.valid(generation) && r.allowed() && !r.special {
+						client.recordStall(*current.detail, since)
+					}
+				},
 				remember: func(items []searchResult) {
 					if r.valid(generation) && r.allowed() {
 						r.rows = append(r.rows, items...)
@@ -511,6 +586,9 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 				fail: func(reason string, automatic bool) {
 					if !r.valid(generation) {
 						return
+					}
+					if automatic && !r.special && current.prepared == nil && !current.startedAt.IsZero() {
+						client.recordStart(*current.detail, current.startedAt, true)
 					}
 					if automatic && current.prepared != nil && !r.disabled && !preparedStarted {
 						r.load(r.identity, false)
@@ -565,11 +643,12 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 							}
 							r.arm(time.Now())
 							attempt := r.direct
+							r.prepareSkip(*attempt.detail)
 							attempt.generation = r.begin(*attempt.detail)
 							view.Set(attempt)
 						})
 					}
-					if !current.failed && r.waiting {
+					if !current.failed && r.waiting && !r.primaryPending {
 						ui.Button("停止自动换源").Style(touchStyle).OnClick(func() {
 							r.disabled = true
 							r.finish("已停止本次自动换源。")

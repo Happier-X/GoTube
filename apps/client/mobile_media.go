@@ -70,14 +70,119 @@ func (c *apiClient) resolveScript(ctx context.Context, d *searchResult, index in
 	return nil
 }
 
+type skipLookup struct {
+	ready  chan struct{}
+	config *skipConfig
+	until  time.Time
+}
+
+// Media preparation can proceed while the skip request is in flight. A nil
+// config after completion means use local preferences, including on timeout.
+type playbackSkip struct {
+	ready  bool
+	config *skipConfig
+}
+
+func (h *androidRecoveryHooks) onSkipReady(apply func(*skipConfig)) {
+	ui.Effect(func() {
+		if result := h.skip.Get(); result.ready {
+			apply(result.config)
+		}
+	})
+}
+
+func (r *androidRecoverySession) stopSkip() {
+	if r.cancelSkip != nil {
+		r.cancelSkip()
+		r.cancelSkip = nil
+	}
+	r.skip = nil
+}
+
+func (r *androidRecoverySession) prepareSkip(item searchResult) {
+	r.stopSkip()
+	if !r.loadSkip || item.short || item.Source == shortDramaSource || item.ID == "" || !r.client.inPlaybackScope(item.Source, r.special) {
+		return
+	}
+	// The address lookup is cancelled when a player is mounted. This
+	// request must survive that transition, but not a source or route change.
+	ctx, cancel := context.WithCancel(r.page)
+	pending := ui.NewSignal(playbackSkip{})
+	r.skip, r.cancelSkip = pending, cancel
+	r.request(ctx, cancel, func(ctx context.Context, c *apiClient) func() {
+		config := c.videoSkip(ctx, item.Source, item.ID)
+		return func() {
+			if r.skip == pending && r.page.Err() == nil {
+				pending.Set(playbackSkip{ready: true, config: config})
+			}
+		}
+	})
+}
+
+func (c *apiClient) rememberSkip(source, id string, cfg *skipConfig) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.skipLookups == nil {
+		c.skipLookups = make(map[string]*skipLookup)
+	}
+	c.skipLookups[detailPath(source, id)] = &skipLookup{config: cfg, until: time.Now().Add(time.Minute)}
+}
+
+// A cached nil is a successful “no custom skip” response. Share the detail
+// screen's pending read with playback and never cache a network failure.
 func (c *apiClient) videoSkip(ctx context.Context, source, id string) *skipConfig {
 	ctx, stop := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer stop()
-	out, err := requestJSON[*skipConfig](ctx, c, "/api/skipconfigs?"+url.Values{"source": {source}, "id": {id}}.Encode())
-	if err != nil {
-		return nil
+	key := detailPath(source, id)
+	for {
+		c.mu.Lock()
+		if c.skipLookups == nil {
+			c.skipLookups = make(map[string]*skipLookup)
+		}
+		if entry := c.skipLookups[key]; entry != nil {
+			if wait := entry.ready; wait != nil {
+				c.mu.Unlock()
+				select {
+				case <-wait:
+					continue
+				case <-ctx.Done():
+					return nil
+				}
+			}
+			if time.Now().Before(entry.until) {
+				c.mu.Unlock()
+				return entry.config
+			}
+		}
+		if len(c.skipLookups) >= 32 {
+			for k, v := range c.skipLookups {
+				if v.ready == nil {
+					delete(c.skipLookups, k)
+					break
+				}
+			}
+		}
+		entry := &skipLookup{ready: make(chan struct{})}
+		c.skipLookups[key] = entry
+		c.mu.Unlock()
+		out, err := requestJSON[*skipConfig](ctx, c, "/api/skipconfigs?"+url.Values{"source": {source}, "id": {id}}.Encode())
+		c.mu.Lock()
+		close(entry.ready)
+		entry.ready = nil
+		if current := c.skipLookups[key]; current != entry {
+			if current != nil {
+				out = current.config
+			}
+		} else if err != nil {
+			delete(c.skipLookups, key)
+			out = nil
+		} else {
+			entry.config = out
+			entry.until = time.Now().Add(time.Minute)
+		}
+		c.mu.Unlock()
+		return out
 	}
-	return out
 }
 
 func applyVideoSkip(p settings, conf *skipConfig) settings {
@@ -100,6 +205,7 @@ func (a *app) skipPanel(d *searchResult, prefs settings, buffer *episodeBuffer) 
 	if strings.Contains(d.Source+d.ID, "+") {
 		return
 	}
+	client := a.api
 	open := ui.NewSignal(false)
 	ui.Button("片头片尾").Style(touchStyle).OnClick(func() { open.Set(true) })
 	mobile.Sheet(open, mobile.SheetOptions{Label: "跳过片头片尾", Detents: []float32{.72}}, func() {
@@ -122,6 +228,7 @@ func (a *app) skipPanel(d *searchResult, prefs settings, buffer *episodeBuffer) 
 					}
 					cfg := skipConfig{i+o > 0, float64(i), -float64(o)}
 					t.send("POST", "/api/skipconfigs", map[string]any{"key": d.Source + "+" + d.ID, "config": cfg}, "已保存", func() {
+						client.rememberSkip(d.Source, d.ID, &cfg)
 						prefs = applyVideoSkip(prefs, &cfg)
 						if buffer != nil {
 							buffer.current.skip = &cfg
@@ -183,11 +290,15 @@ func (c *apiClient) episodeComments(ctx context.Context, id int) (commentBatch, 
 func (a *app) commentButton(d *searchResult, index int, track *commentTrack) {
 	t := a.task()
 	ui.Button(func() string {
+		if track.autoLoading.Get() {
+			return "正在加载弹幕…"
+		}
 		if len(track.raw.Get()) > 0 {
 			return "关闭弹幕"
 		}
 		return "加载弹幕"
-	}).Style(touchStyle).Disabled(t.busy).OnClick(func() {
+	}).Style(touchStyle).Disabled(func() bool { return t.busy.Get() || track.autoLoading.Get() }).OnClick(func() {
+		track.manual = true
 		if len(track.raw.Peek()) > 0 {
 			track.load(commentBatch{items: []timedComment{}})
 			return

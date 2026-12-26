@@ -13,6 +13,7 @@ import androidx.lifecycle.Lifecycle
 import android.provider.Settings
 import android.net.Uri
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -27,6 +28,59 @@ import java.util.Calendar
 class MoonAndroidPlugin : MyGoPlugin {
     private val rooms = MoonRoomHost()
     private var previousOrientation: Int? = null
+
+    // A single default-network observer per Activity, also across sign-ins.
+    // Never send network identifiers, addresses or Wi-Fi names to the client.
+    private var networkOwner: ComponentActivity? = null
+    private fun canPreloadVideo(caps: NetworkCapabilities?): Boolean =
+        caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+
+    private fun watchVideoNetwork(activity: ComponentActivity) {
+        val cm = activity.getSystemService(ConnectivityManager::class.java) ?: return
+        fun publish(caps: NetworkCapabilities?) {
+            val kind = when {
+                caps == null -> "offline"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                else -> "other"
+            }
+            PluginHost.emit("moonandroid", "videoNetwork", JSONObject()
+                .put("kind", kind).put("preload", canPreloadVideo(caps)))
+        }
+        if (networkOwner !== activity) {
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                private var current = cm.activeNetwork
+                override fun onAvailable(network: Network) {
+                    if (networkOwner === activity && current != network) publish(null)
+                    current = network
+                }
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (networkOwner === activity && current == network) publish(caps)
+                }
+                override fun onLost(network: Network) {
+                    if (networkOwner === activity && current == network) {
+                        current = null
+                        publish(null)
+                    }
+                }
+            }
+            cm.registerDefaultNetworkCallback(callback, android.os.Handler(activity.mainLooper))
+            networkOwner = activity
+            activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
+                override fun onDestroy(owner: LifecycleOwner) {
+                    if (networkOwner === activity) networkOwner = null
+                    cm.unregisterNetworkCallback(callback)
+                }
+            })
+        }
+        publish(cm.getNetworkCapabilities(cm.activeNetwork))
+    }
 
     // One visible official player owns the window override. Never write
     // Settings.System or keep a reference to a destroyed Activity.
@@ -307,13 +361,16 @@ class MoonAndroidPlugin : MyGoPlugin {
                     .onFailure { reply.failure(PluginFailure("NoTracks", "No active audio tracks")) }
                 return
             }
+            "watchVideoNetwork" -> {
+                reply.success(runCatching {
+                    watchVideoNetwork(PluginHost.activity as ComponentActivity)
+                }.isSuccess)
+                return
+            }
             "videoWifi" -> {
                 reply.success(runCatching {
                     val cm = (PluginHost.activity as ComponentActivity).getSystemService(ConnectivityManager::class.java)
-                    val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-                    caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
-                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    canPreloadVideo(cm.getNetworkCapabilities(cm.activeNetwork))
                 }.getOrDefault(false))
                 return
             }

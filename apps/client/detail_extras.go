@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *app) detailExtras(detail *searchResult, info *doubanInfo) {
+func (a *app) detailExtras(detail *searchResult, info *ui.Signal[*doubanInfo]) {
 	if detail.DoubanID > 0 {
 		id := strconv.FormatInt(detail.DoubanID, 10)
 		if a.mobileConfig != nil {

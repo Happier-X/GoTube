@@ -135,6 +135,57 @@ test('原始分集不变，只有符合管理员名单和 App 开关的 HLS 生�
   ).toBe(401);
 });
 
+test('指定分集只签发该集的地址，旧客户端仍可获取整季地址', async () => {
+  const episodes = Array.from({ length: 100 }, (_, i) =>
+    `https://vod.example/show/${i}/playlist.m3u8`
+  );
+  jest.mocked(getAvailableApiSites).mockResolvedValue([
+    { key: source, proxyMode: true },
+  ] as Awaited<ReturnType<typeof getAvailableApiSites>>);
+  jest.mocked(getDetailFromApiV2).mockResolvedValue({ episodes } as Awaited<
+    ReturnType<typeof getDetailFromApiV2>
+  >);
+  const read = async (suffix: string) => {
+    const response = await getDetail(playbackRequest(detailPath(false) + suffix));
+    expect(response.status).toBe(200);
+    return response.text();
+  };
+  const full = await read('');
+  const single = await read('&episodeIndex=78');
+  expect(JSON.parse(full).playbackUrls.filter(Boolean)).toHaveLength(100);
+  const data = JSON.parse(single);
+  expect(data.episodes).toEqual(episodes);
+  expect(data.playbackUrls).toHaveLength(100);
+  expect(data.playbackUrls.filter(Boolean)).toEqual([data.playbackUrls[78]]);
+  const url = new URL(data.playbackUrls[78], site);
+  expect(url.searchParams.get('url')).toBe(episodes[78]);
+  expect(url.searchParams.get('proxySegments')).toBe('true');
+  expect(url.searchParams.has('sig')).toBe(true);
+  expect(Buffer.byteLength(single)).toBeLessThan(Buffer.byteLength(full) / 3);
+  const missing = JSON.parse(await read('&episodeIndex=1000000000'));
+  expect(missing.playbackUrls).toHaveLength(100);
+  expect(missing.playbackUrls.filter(Boolean)).toHaveLength(0);
+});
+
+test.each([404, 415])('清单返回 %i 时释放未读取的上游内容', async (status) => {
+  const upstream = new Response('unread', {
+    status: status === 404 ? 404 : 200,
+    headers: { 'Content-Type': 'video/mp4' },
+  });
+  const cancel = jest.spyOn(upstream.body!, 'cancel');
+  fetchUpstream.mockResolvedValueOnce(upstream);
+  jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const detail = await getDetail(
+    playbackRequest(detailPath(true) + '&episodeIndex=0')
+  );
+  const { playbackUrls } = await detail.json();
+  const response = await getPlaylist(
+    new NextRequest(new URL(playbackUrls[0], site))
+  );
+  expect(response.status).toBe(status);
+  expect(cancel).toHaveBeenCalledTimes(1);
+});
+
 test('沿用客户端 UA 兼容分支并补齐公开 token 和源 key', async () => {
   const response = await getDetail(
     playbackRequest(detailPath(true).split('&adblock=')[0], 'OrionTV')

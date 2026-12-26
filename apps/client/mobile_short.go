@@ -25,22 +25,38 @@ func (a *app) shortCard(item searchResult) {
 }
 
 func (a *app) resumeShort(source, id string) {
+	item := searchResult{Source: source, ID: id, short: true}
+	var local libraryEntry
+	var checkpoint episodeCheckpoint
+	if !a.api.scope.special(source) {
+		local, checkpoint = a.episodeHistory.latest(&item)
+	}
 	ui.Text("读取短剧进度…").Style(mutedStyle)
 	a.load(func(ctx context.Context, c *apiClient) func() {
-		check, stop := context.WithTimeout(ctx, 3*time.Second)
-		defer stop()
-		records, _ := readLibrary(check, c, playRecordsPath)
-		var entry libraryEntry
-		for _, v := range records {
-			if v.Source == source && v.ID == id {
-				entry = v
-				break
-			}
-		}
+		entry := c.shortResume(ctx, local, checkpoint.Pending, source, id)
 		return func() {
-			a.router.Replace(playResultPath(searchResult{Source: source, ID: id, Title: entry.Title, Year: entry.Year, short: true}, max(0, entry.Index-1), entry.resumeSeconds()))
+			a.router.Replace(playResultPath(searchResult{Source: source, ID: id, Title: entry.Title, Year: entry.Year, short: true}, max(0, entry.Index-1), entry.restartOrResume()))
 		}
 	})
+}
+
+// This route jumps straight to playback, so a later sync must not seek
+// the player away from the position the viewer has already started at.
+func (c *apiClient) shortResume(ctx context.Context, local libraryEntry, pending bool, source, id string) libraryEntry {
+	limit := 3 * time.Second
+	if local.Index > 0 {
+		if recent(time.Now(), time.UnixMilli(local.SaveTime), 10*time.Second) {
+			return local
+		}
+		limit = 350 * time.Millisecond
+	}
+	check, stop := context.WithTimeout(ctx, limit)
+	defer stop()
+	cloud, err := c.playbackEntry(check, source, id, false)
+	if err != nil || (local.Index > 0 && (cloud.Index > 0 || pending) && cloud.SaveTime <= local.SaveTime) {
+		return local
+	}
+	return cloud
 }
 func shortSwipe(index, count int, choose func(int)) func(ui.Touch) {
 	var id uint64

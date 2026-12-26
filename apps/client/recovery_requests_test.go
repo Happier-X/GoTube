@@ -125,7 +125,7 @@ func TestRecoverySlowFetchAndDeadline(t *testing.T) {
 		start := time.Now()
 		h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
 			if req.URL.Path == "/api/search/ws" {
-				if time.Since(start) != 3*time.Second {
+				if time.Since(start) != androidHedgeAfter {
 					t.Error("early or late discovery", time.Since(start))
 				}
 				resp := updateResponse(200, "data: {\"type\":\"source_result\",\"results\":[{\"source\":\"b\",\"title\":\"剧\",\"year\":\"2026\",\"id\":\"1\"}]}\n\ndata: {\"type\":\"complete\"}\n")
@@ -140,10 +140,10 @@ func TestRecoverySlowFetchAndDeadline(t *testing.T) {
 		})
 		h.start(false)
 		h.until(t, 10*time.Second, func() bool { return h.view.detail != nil })
-		if time.Since(start) != 9*time.Second || h.view.detail.Source != "b" {
+		if time.Since(start) != androidHedgeAfter || h.view.detail.Source != "b" {
 			t.Fatal("address timeout", time.Since(start))
 		}
-		h.until(t, 22*time.Second, func() bool { return h.view.failed })
+		h.until(t, androidRecoveryLimit, func() bool { return h.view.failed })
 		if time.Since(start) != 30*time.Second || !strings.Contains(h.view.message, "上限") {
 			t.Fatal(time.Since(start), h.view)
 		}
@@ -280,4 +280,62 @@ func TestRecoverySlowCacheAndOldHistory(t *testing.T) {
 		}
 		h.quiet()
 	})
+}
+
+func TestStartRaceKeepsPrimaryAndRespectsManual(t *testing.T) {
+	for _, manual := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			var backup atomic.Int32
+			canceled := make(chan struct{})
+			h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+				if req.URL.Query().Get("source") == "a" {
+					time.Sleep(androidHedgeAfter + 100*time.Millisecond)
+					return playable("a"), nil
+				}
+				backup.Add(1)
+				<-req.Context().Done()
+				close(canceled)
+				return playable("b"), nil
+			})
+			h.seed = []searchResult{recoveryItem("b")}
+			h.start(manual)
+			h.until(t, 2*time.Second, func() bool { return h.view.detail != nil })
+			h.quiet()
+			synctest.Wait()
+			for len(h.updates) > 0 {
+				(<-h.updates)()
+			}
+			if h.view.detail.Source != "a" || h.alternates != 0 {
+				t.Fatal("primary displaced")
+			}
+			if manual && backup.Load() != 0 {
+				t.Fatal("manual selection was raced")
+			}
+			if !manual {
+				select {
+				case <-canceled:
+				default:
+					t.Fatal("did not cancel backup")
+				}
+			}
+		})
+	}
+}
+
+func TestSkipPrefetchSharedAndUpdated(t *testing.T) {
+	c := newAPIClient("https://site.example", "test")
+	var calls atomic.Int32
+	c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return updateResponse(200, `{"enable":true,"intro_time":17}`), nil
+	})
+	for range 2 {
+		if got := c.videoSkip(t.Context(), "a", "1"); got == nil || got.Intro != 17 {
+			t.Fatal(got)
+		}
+	}
+	c.rememberSkip("a", "1", &skipConfig{Enable: true, Intro: 25})
+	if got := c.videoSkip(t.Context(), "a", "1"); got == nil || got.Intro != 25 || calls.Load() != 1 {
+		t.Fatal(got, calls.Load())
+	}
 }

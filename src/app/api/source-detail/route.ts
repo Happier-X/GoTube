@@ -88,6 +88,22 @@ function applyClientAdProxyToEpisodes(
   });
 }
 
+// Older clients consume the entire parallel array. A single-episode request
+// keeps the same indices but only builds the URL the player will actually use.
+function appPlaybackUrls(
+  episodes: string[],
+  requested: string | null,
+  build: (episode: string) => string
+): string[] {
+  if (requested === null || !/^(0|[1-9]\d*)$/.test(requested)) {
+    return episodes.map(build);
+  }
+  const urls = new Array<string>(episodes.length).fill('');
+  const index = Number(requested);
+  if (index < episodes.length) urls[index] = build(episodes[index]);
+  return urls;
+}
+
 /**
  * 根据 source 和 id 直接获取视频详情
  * 这个API专门用于play页面快速获取当前源的详情
@@ -104,6 +120,7 @@ export async function GET(request: NextRequest) {
   const sourceCode = searchParams.get('source');
   const specialOnly = searchParams.get('special') === '1';
   const appAdBlock = appPlaybackAdBlock(request);
+  const episodeIndex = searchParams.get('episodeIndex');
 
   if (!id || !sourceCode) {
     return NextResponse.json({ error: '缺少必要参数' }, { status: 400 });
@@ -148,8 +165,11 @@ export async function GET(request: NextRequest) {
         {
           ...normalized,
           ...(appAdBlock !== undefined && {
-            playbackUrls: normalized.episodes.map((episode) =>
-              appHlsPlaybackURL(episode, site, sourceCode, appAdBlock, false)
+            playbackUrls: appPlaybackUrls(
+              normalized.episodes,
+              episodeIndex,
+              (episode) =>
+                appHlsPlaybackURL(episode, site, sourceCode, appAdBlock, false)
             ),
           }),
         },
@@ -185,22 +205,24 @@ export async function GET(request: NextRequest) {
     };
 
     // 客户端广告配置：指定源 + APP/OrionTV UA 时 m3u8 套 proxy-m3u8
-    const adminConfig = await getConfig();
-    const clientAdEnabled = (adminConfig.ClientAdSourceApis || []).includes(
-      sourceCode
-    );
+    const clientAdSources =
+      appAdBlock === false ? [] : (await getConfig()).ClientAdSourceApis || [];
+    const clientAdEnabled = clientAdSources.includes(sourceCode);
     if (appAdBlock !== undefined) {
       return NextResponse.json(
         {
           ...resultWithProxy,
-          playbackUrls: result.episodes.map((episode) =>
-            appHlsPlaybackURL(
-              episode,
-              site,
-              sourceCode,
-              appAdBlock && clientAdEnabled,
-              resultWithProxy.proxyMode
-            )
+          playbackUrls: appPlaybackUrls(
+            result.episodes,
+            episodeIndex,
+            (episode) =>
+              appHlsPlaybackURL(
+                episode,
+                site,
+                sourceCode,
+                appAdBlock && clientAdEnabled,
+                resultWithProxy.proxyMode
+              )
           ),
         },
         { headers: EPISODE_RESPONSE_HEADERS }
@@ -212,7 +234,7 @@ export async function GET(request: NextRequest) {
         request,
         sourceCode,
         resultWithProxy.episodes,
-        adminConfig.ClientAdSourceApis
+        clientAdSources
       ) || resultWithProxy.episodes;
 
     // 缓存原始详情一分钟；用户权限校验和 UA 广告代理每次请求分别处理。

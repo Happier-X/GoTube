@@ -17,6 +17,7 @@ import {
   refreshLiveChannels,
   setLastGlobalLiveRefreshTime,
 } from '@/lib/live';
+import { refreshBoxSubscriptions } from '@/lib/server/box-subscription';
 import { SearchResult } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -104,6 +105,7 @@ export async function GET(
 async function cronJob() {
   // 先刷新配置，确保其他任务使用最新配置
   await refreshConfig();
+  await refreshBoxSubscriptions();
 
   // 其余任务并行执行
   await Promise.all([

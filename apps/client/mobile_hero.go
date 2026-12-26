@@ -80,6 +80,7 @@ func (a *app) mobileHero() {
 			if err == nil && len(items) > 0 {
 				client.homeBanners = items
 				client.bannerTime = time.Now()
+				client.savePhoneCache()
 				banners.Set(items)
 			}
 		}
@@ -97,7 +98,7 @@ func (a *app) bannerCarousel(items []homeBanner) {
 		b := items[i]
 		open := func() {
 			if b.doubanID != "" {
-				a.openDetail("douban", b.doubanID)
+				a.openCatalogCard(b.doubanID, doubanInfo{Title: b.title, Year: b.year, CoverURL: firstNonempty(b.poster, b.backdrop), Intro: b.overview, Subtitle: b.meta})
 				return
 			}
 			a.featured = b
@@ -124,6 +125,6 @@ func (a *app) bannerCarousel(items []homeBanner) {
 	})
 }
 
-func (a *app) featuredDetail(b homeBanner) {
-	a.catalogDetail("", doubanInfo{Title: b.title, Year: b.year, CoverURL: firstNonempty(b.poster, b.backdrop), Intro: b.overview, Subtitle: b.meta})
+func (a *app) featuredDetail(b homeBanner, active func() bool) {
+	a.catalogDetail("", doubanInfo{Title: b.title, Year: b.year, CoverURL: firstNonempty(b.poster, b.backdrop), Intro: b.overview, Subtitle: b.meta}, active)
 }

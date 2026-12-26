@@ -328,7 +328,7 @@ func (v *phoneEpisodeView) episodeCell(d *searchResult, i, current int, names ma
 		color = videoInk
 	} else {
 		if v.resume(i) > 1 || current < 0 && v.focus == i {
-			b.Style(s.Background(s.RGBA(16, 185, 129, .17)), s.BorderColor(s.Hex("#059669")), s.BorderWidth(1))
+			b.Style(s.Background(s.RGBA(255, 90, 101, .12)), s.BorderColor(videoAccent), s.BorderWidth(1))
 		}
 		b.OnClick(func() { selectEpisode(i) })
 	}
@@ -340,6 +340,9 @@ func (v *phoneEpisodeView) episodeCell(d *searchResult, i, current int, names ma
 			txt := ui.Text(display).Style(s.MaxWidth(s.Fill), s.MinWidth(0), s.FontSize(14), s.SingleLine(true), s.TextColor(color))
 			if list {
 				txt.Style(equalCellStyle)
+				if pos := v.resume(i); !active && pos > 1 {
+					ui.Text(clock(pos*1000)).Style(s.Shrink(0), s.FontSize(12), s.TextColor(videoAccent))
+				}
 			}
 		})
 	})
@@ -352,7 +355,15 @@ func (a *app) androidWatchPicker(detail *searchResult, index int, open, sourceTa
 			ui.Text(strings.Join(compactPlaybackMeta(androidWatchEpisode(detail, index), searchSource(*detail)), " · ")).
 				Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontWeight(s.Bold))
 			if index > 0 && !detail.short && choice.selectEpisode != nil {
-				ui.Button("上一集").Style(touchStyle).OnClick(func() { choice.selectEpisode(index - 1) })
+				ui.Dynamic(func() {
+					var hidden map[int]bool
+					if choice.episodes != nil {
+						hidden = choice.episodes.hidden.Get()
+					}
+					if previous := previousVisible(index, hidden); previous >= 0 {
+						ui.Button("上一集").Style(touchStyle).OnClick(func() { choice.selectEpisode(previous) })
+					}
+				})
 			}
 			playbackIconButton("关闭选集与换源", videoClose, s.Palette.Text, func() { open.Set(false) })
 		})

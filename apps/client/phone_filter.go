@@ -17,7 +17,7 @@ type episodeFilter struct {
 	Rules   []episodeRule
 }
 
-// The filter changes presentation and forward navigation only. All indices
+// The filter changes presentation and episode navigation only. All indices
 // continue to refer to the original episode array, including resume records.
 func (f episodeFilter) hidden(d *searchResult) map[int]bool {
 	if len(f.Rules) == 0 || d.short || d.Source == "directplay" {

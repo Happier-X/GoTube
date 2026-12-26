@@ -58,6 +58,19 @@ func (a *app) playbackOptions(phone bool) {
 		}
 	})
 	if phone {
+		direct := ui.NewSignal(!prefs.DisableDirectCMS)
+		ui.Button(func() string {
+			if direct.Get() {
+				return "片源直连 · 开"
+			}
+			return "片源直连 · 关"
+		}).Style(touchStyle).OnClick(func() {
+			next := !direct.Peek()
+			if save(func(p *settings) { p.DisableDirectCMS = !next }) {
+				direct.Set(next)
+			}
+		})
+		ui.Text("手机直连豆瓣和公开片源，服务方可见你的 IP。豆瓣可见筛选条件和影片编号，片源可见搜索词。直连慢或失败时由站点代查。").Style(mutedStyle)
 		adBlock := ui.NewSignal(!prefs.DisablePlaybackAdBlock)
 		ui.Button(func() string {
 			if adBlock.Get() {
@@ -104,6 +117,9 @@ func (a *app) playbackOptions(phone bool) {
 				disabled.Set(next)
 			}
 		})
+		if a.api != nil {
+			a.api.playbackStatsPanel()
+		}
 	}
 	speed := ui.NewSignal(prefs.speedIndex())
 	ui.Button(func() string { return fmt.Sprintf("默认倍速 · %g×", playbackRates[speed.Get()]) }).Style(touchStyle).OnClick(func() {

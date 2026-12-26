@@ -54,6 +54,21 @@ type shortDramaDetail struct {
 	Related  []shortDramaItem    `json:"related"`
 }
 
+type shortDramaIndex struct {
+	detail shortDramaDetail
+	until  time.Time
+}
+
+func (c *apiClient) cachedDrama(provider, id string) *shortDramaIndex {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	entry := c.shortIndex
+	if entry == nil || entry.detail.Provider != provider || entry.detail.ID != id || !time.Now().Before(entry.until) {
+		return nil
+	}
+	return entry
+}
+
 type shortDramaFilterOption struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
@@ -147,6 +162,22 @@ func (c *apiClient) shortDramaDetail(ctx context.Context, provider, id string) (
 	}
 	if data.ID == "" {
 		data.ID = id
+	}
+	if err == nil && (data.ID != id || data.Provider != provider) {
+		return shortDramaDetail{}, errors.New("短剧详情与请求不匹配")
+	}
+	if err == nil && provider == "dongpian" && ctx.Err() == nil {
+		c.mu.Lock()
+		if c.token != "" {
+			c.shortIndex = nil
+			if len(data.Episodes) > 0 && len(data.Episodes) <= 1000 {
+				snapshot := data
+				snapshot.Related = nil
+				snapshot.Episodes = slices.Clone(data.Episodes)
+				c.shortIndex = &shortDramaIndex{detail: snapshot, until: time.Now().Add(5 * time.Minute)}
+			}
+		}
+		c.mu.Unlock()
 	}
 	return data, err
 }
@@ -248,23 +279,69 @@ func (c *apiClient) shortDramaDetailResult(ctx context.Context, id string) (sear
 }
 
 func (c *apiClient) shortDramaEpisode(ctx context.Context, item searchResult, index int) (searchResult, error) {
-	provider, raw := splitShortDramaID(item.ID)
-	detail, err := c.shortDramaDetail(ctx, provider, raw)
-	if err != nil {
+	return c.resolveDramaEpisode(ctx, item, index, false)
+}
+
+// Reuse the episode list, not the resolved playback URL. Background preparation
+// is allowed one playback lookup and must never trigger a series refresh.
+func (c *apiClient) resolveDramaEpisode(ctx context.Context, item searchResult, index int, preload bool) (searchResult, error) {
+	if err := ctx.Err(); err != nil {
 		return searchResult{}, err
 	}
-	out := detail.result(provider, raw)
-	if index < 0 || index >= len(out.Episodes) || index >= len(detail.Episodes) {
-		return out, errors.New("该分集不存在")
-	}
+	provider, raw := splitShortDramaID(item.ID)
 	if provider != "dongpian" {
-		return out, errors.New("当前短剧源暂未开放播放")
+		return searchResult{}, errors.New("当前短剧源暂未开放播放")
 	}
+	if index < 0 || raw == "" {
+		return searchResult{}, errors.New("该分集不存在")
+	}
+	cached := c.cachedDrama(provider, raw)
+	if cached == nil || index >= len(cached.detail.Episodes) || cached.detail.Episodes[index].Token == "" {
+		if preload {
+			return searchResult{}, errors.New("没有可预缓冲的短剧分集")
+		}
+		detail, err := c.shortDramaDetail(ctx, provider, raw)
+		if err != nil {
+			return searchResult{}, err
+		}
+		return c.playDramaEpisode(ctx, detail, index)
+	}
+	previous := cached.detail.Episodes[index]
+	out, err := c.playDramaEpisode(ctx, cached.detail, index)
+	if err == nil || ctx.Err() != nil || isSessionFailure(err) || (previous.Playable != nil && !*previous.Playable) {
+		return out, err
+	}
+	c.mu.Lock()
+	if c.shortIndex == cached {
+		c.shortIndex = nil
+	}
+	c.mu.Unlock()
+	if preload {
+		return out, err
+	}
+	// Retry once only if the refreshed list still names this episode
+	// and the provider has actually issued a new playback token.
+	fresh, refreshErr := c.shortDramaDetail(ctx, provider, raw)
+	if refreshErr != nil || index >= len(fresh.Episodes) {
+		return out, err
+	}
+	next := fresh.Episodes[index]
+	if next.Token == previous.Token || next.Number != previous.Number || next.Title != previous.Title {
+		return out, err
+	}
+	return c.playDramaEpisode(ctx, fresh, index)
+}
+
+func (c *apiClient) playDramaEpisode(ctx context.Context, detail shortDramaDetail, index int) (searchResult, error) {
+	if index < 0 || index >= len(detail.Episodes) {
+		return searchResult{}, errors.New("该分集不存在")
+	}
+	out := detail.result(detail.Provider, detail.ID)
 	episode := detail.Episodes[index]
-	if episode.Token == "" {
+	if episode.Token == "" || (episode.Playable != nil && !*episode.Playable) {
 		return out, errors.New("暂未获取到可播放分集，请稍后重试")
 	}
-	playback, err := c.shortDramaPlayback(ctx, provider, raw, episode.Token)
+	playback, err := c.shortDramaPlayback(ctx, detail.Provider, detail.ID, episode.Token)
 	if err != nil {
 		return out, err
 	}
@@ -576,7 +653,7 @@ func (a *app) shortDramaFeed(scroll *ui.ScrollState, action, provider, query, ar
 	_ = scroll
 }
 
-func (a *app) shortDramaDetailPage(id string) {
+func (a *app) shortDramaDetailPage(id string, active func() bool) {
 	provider, raw := splitShortDramaID(id)
 	reload := ui.NewSignal(0)
 	ui.Dynamic(func() {
@@ -604,29 +681,16 @@ func (a *app) shortDramaDetailPage(id string) {
 			case data == nil:
 				ui.Text("正在加载短剧详情…").Style(mutedStyle, s.Padding(16))
 			default:
-				a.shortDramaDetailBody(provider, raw, data)
+				a.shortDramaDetailBody(provider, raw, data, active)
 			}
 		})
 	})
 }
 
-func (a *app) shortDramaDetailBody(provider, raw string, detail *shortDramaDetail) {
+func (a *app) shortDramaDetailBody(provider, raw string, detail *shortDramaDetail, active func() bool) {
 	item := detail.result(provider, raw)
-	resume := ui.NewSignal(0)
-	a.load(func(ctx context.Context, c *apiClient) func() {
-		entries, err := readLibrary(ctx, c, playRecordsPath)
-		return func() {
-			if err != nil {
-				return
-			}
-			for _, entry := range entries {
-				if entry.Source == shortDramaSource && entry.ID == item.ID {
-					resume.Set(entry.Index)
-					return
-				}
-			}
-		}
-	})
+	resume := a.detailProgress(&item, active)
+	v := a.phoneEpisodes(&item, -1, false)
 	ui.ScrollView().Style(scrollBodyStyle).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(12)).Children(func() {
 			ui.Row().Style(rowStyle, s.Align(s.Start), s.Gap(12)).Children(func() {
@@ -652,20 +716,10 @@ func (a *app) shortDramaDetailBody(provider, raw string, detail *shortDramaDetai
 				})
 			})
 			ui.Row().Style(rowStyle, s.Wrap(true), s.Gap(8)).Children(func() {
-				ui.PrimaryButton(func() string {
-					if resume.Get() > 0 {
-						return "继续播放"
-					}
-					return "立即播放"
-				}).Style(touchStyle).OnClick(func() {
-					index := max(0, resume.Peek()-1)
-					if index >= len(item.Episodes) {
-						index = 0
-					}
-					a.openPlayback(item, index, 0)
-				})
+				a.phonePlayAction(&item, v, resume)
 				a.favoriteButton(&item)
 			})
+			progressCaption(resume)
 			if desc := plainDescription(firstNonempty(detail.Description, item.Desc)); desc != "" {
 				ui.Column().Style(sectionStyle).Children(func() {
 					ui.Text("简介").Style(titleStyle)
@@ -674,10 +728,7 @@ func (a *app) shortDramaDetailBody(provider, raw string, detail *shortDramaDetai
 			}
 			if len(item.Episodes) > 0 {
 				ui.Text(fmt.Sprintf("选集 · 共 %d 集", len(item.Episodes))).Style(titleStyle)
-				v := newEpisodeView(&item, -1)
-				v.render(&item, -1, func(index int) {
-					a.openPlayback(item, index, 0)
-				}, false)
+				a.detailEpisodeGrid(&item, v, resume)
 			}
 			if len(detail.Related) > 0 {
 				ui.Text("相关推荐").Style(titleStyle)

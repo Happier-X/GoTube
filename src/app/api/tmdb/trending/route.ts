@@ -4,92 +4,52 @@ import { NextResponse } from 'next/server';
 
 import { getConfig } from '@/lib/config';
 import { fetchDoubanData } from '@/lib/douban';
-import { getTMDBTrendingContent, getTMDBVideos } from '@/lib/tmdb.client';
+import { getTMDBTrendingContent } from '@/lib/tmdb.client';
 
 // 缓存配置 - 服务器内存缓存3小时
 const CACHE_DURATION = 3 * 60 * 60 * 1000; // 3小时
 
-// 为不同数据源分别维护缓存
-let tmdbCache: { data: any; timestamp: number } | null = null;
-let txCache: { data: any; timestamp: number } | null = null;
-let doubanCache: { data: any; timestamp: number } | null = null;
+type BannerSource = 'Douban' | 'TX' | 'TMDB';
+type BannerResult = { code: number; list: { backdrop_path?: string | null; poster_path?: string | null }[] };
+const banners = new Map<BannerSource, { data: BannerResult; timestamp: number }>();
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
-    // 获取配置
-    const config = await getConfig();
-    const bannerDataSource = config.SiteConfig?.BannerDataSource || 'Douban';
-
-    // 根据数据源选择对应的缓存
-    const cache = bannerDataSource === 'TX' ? txCache : bannerDataSource === 'Douban' ? doubanCache : tmdbCache;
-
-    // 检查缓存
-    if (cache && Date.now() - cache.timestamp < CACHE_DURATION) {
-      return NextResponse.json(cache.data);
+    const { SiteConfig: site } = await getConfig();
+    const configured = site?.BannerDataSource;
+    const source: BannerSource = configured === 'TX' || configured === 'TMDB' ? configured : 'Douban';
+    const cached = banners.get(source);
+    if (cached && Date.now() - cached.timestamp < CACHE_DURATION) {
+      return NextResponse.json(cached.data);
     }
 
-    let result: any;
-
-    // 根据配置的数据源获取数据
-    if (bannerDataSource === 'Douban') {
-      // 使用豆瓣数据源
+    let result: BannerResult;
+    if (source === 'Douban') {
       result = await getDoubanBannerContent();
-      // 添加数据源标识
-      result.source = 'Douban';
-      // 更新豆瓣缓存
-      doubanCache = {
-        data: result,
-        timestamp: Date.now(),
-      };
-    } else if (bannerDataSource === 'TX') {
-      // 使用TX数据源
+    } else if (source === 'TX') {
       result = await getTXBannerContent();
-      // 添加数据源标识
-      result.source = 'TX';
-      // 更新TX缓存
-      txCache = {
-        data: result,
-        timestamp: Date.now(),
-      };
     } else {
-      // 使用TMDB数据源（默认）
-      const apiKey = config.SiteConfig?.TMDBApiKey;
-      const proxy = config.SiteConfig?.TMDBProxy;
-      const reverseProxy = config.SiteConfig?.TMDBReverseProxy;
-
-      if (!apiKey) {
+      if (!site?.TMDBApiKey) {
         return NextResponse.json(
           { code: 400, message: 'TMDB API Key 未配置' },
           { status: 400 }
         );
       }
-
-      // 获取热门内容
-      result = await getTMDBTrendingContent(apiKey, proxy, reverseProxy);
-
-      // 为每个项目获取视频数据
-      if (result.code === 200 && result.list) {
-        const itemsWithVideos = await Promise.all(
-          result.list.map(async (item: any) => {
-            const videoKey = await getTMDBVideos(apiKey, item.media_type, item.id, proxy, reverseProxy);
-            return { ...item, video_key: videoKey };
-          })
-        );
-        result.list = itemsWithVideos;
-      }
-
-      // 添加数据源标识
-      result.source = 'TMDB';
-      // 更新TMDB缓存
-      tmdbCache = {
-        data: result,
-        timestamp: Date.now(),
-      };
+      result = await getTMDBTrendingContent(site.TMDBApiKey, site.TMDBProxy, site.TMDBReverseProxy);
     }
 
-    return NextResponse.json(result);
+    const data = { ...result, source };
+    const usable = result.code === 200 && result.list.some(item =>
+      item.backdrop_path && (source === 'TX' || item.backdrop_path !== item.poster_path)
+    );
+    if (usable) {
+      banners.set(source, { data, timestamp: Date.now() });
+    } else if (cached && Date.now() - cached.timestamp < 2 * CACHE_DURATION) {
+      return NextResponse.json(cached.data);
+    }
+    return NextResponse.json(data);
   } catch (error) {
     console.error('获取热门内容失败:', error);
     return NextResponse.json(

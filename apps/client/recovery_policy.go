@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	androidHedgeAfter    = 1200 * time.Millisecond
 	androidSourceTimeout = 9 * time.Second
 	androidRecoveryLimit = 30 * time.Second
 	androidWarmAfter     = 3 * time.Second
@@ -22,10 +23,12 @@ type androidPlaybackStall struct {
 	position      time.Duration
 	buffered      int
 	started       bool
+	canReport     bool
 }
 
 func (s *androidPlaybackStall) reset(now time.Time, position time.Duration, buffered int) {
 	s.since, s.position, s.buffered, s.growth = now, position, buffered, time.Time{}
+	s.canReport = false
 }
 func (s *androidPlaybackStall) advance(now time.Time, position time.Duration) bool {
 	if position < s.position+250*time.Millisecond {
@@ -33,6 +36,16 @@ func (s *androidPlaybackStall) advance(now time.Time, position time.Duration) bo
 	}
 	s.started = true
 	s.reset(now, position, s.buffered)
+	s.canReport = true
+	return true
+}
+
+// Re-arm only after new playback progress, never on a timer or a seek.
+func (s *androidPlaybackStall) reportStall(now time.Time, ready, seeking bool) bool {
+	if !s.canReport || !ready || seeking || now.Sub(s.since) < androidWarmAfter {
+		return false
+	}
+	s.canReport = false
 	return true
 }
 

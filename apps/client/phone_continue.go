@@ -130,6 +130,7 @@ func (a *app) phoneContinue() {
 					}
 					busy.Set(true)
 					problem.Set("")
+					removal := a.episodeHistory.prepareRemoval(keys)
 					remove := c.queueHistoryMutation(func() error {
 						if c.currentToken() == "" {
 							return errSessionExpired
@@ -146,7 +147,7 @@ func (a *app) phoneContinue() {
 								return
 							}
 							if err == nil {
-								a.historyRevision.Set(a.historyRevision.Peek() + 1)
+								a.historyRemoved(c, removal)
 								return
 							}
 							if valid() {

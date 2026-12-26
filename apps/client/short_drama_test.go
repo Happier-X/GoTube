@@ -52,7 +52,7 @@ func TestShortDramaAPIAndPlayback(t *testing.T) {
 	if err != nil || len(page.Items) != 1 || page.Items[0].ID != "next" || page.Cursor != "3" || !page.HasMore {
 		t.Fatalf("page = %+v, %v", page, err)
 	}
-	if len(calls) != 4 || !strings.Contains(calls[0], "action=detail") || !strings.Contains(calls[3], "cursor=2") {
+	if len(calls) != 3 || !strings.Contains(calls[0], "action=detail") || !strings.Contains(calls[1], "action=playback") || !strings.Contains(calls[2], "cursor=2") {
 		t.Fatal(calls)
 	}
 	for _, tc := range []struct{ provider, mode, query, want string }{
@@ -71,8 +71,8 @@ func TestShortDramaAPIAndPlayback(t *testing.T) {
 	if provider, raw := splitShortDramaID("raw"); provider != "dongpian" || raw != "raw" {
 		t.Fatal(provider, raw)
 	}
-	resolved, err := client.episodeDetails(t.Context(), searchResult{short: true, Source: shortDramaSource, ID: "dongpian:abc"}, 0, true)
-	if err != nil || resolved.Episodes[0] != "https://cdn.example/1.mp4" || len(calls) != 6 {
+	resolved, err := client.episodeDetails(t.Context(), searchResult{short: true, Source: shortDramaSource, ID: "dongpian:abc"}, 0)
+	if err != nil || resolved.Episodes[0] != "https://cdn.example/1.mp4" || len(calls) != 4 {
 		t.Fatalf("episodeDetails = %+v, %v, calls=%v", resolved, err, calls)
 	}
 }

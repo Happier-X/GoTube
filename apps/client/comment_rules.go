@@ -25,6 +25,18 @@ type commentBatch struct {
 type commentTrack struct {
 	raw, visible *ui.Signal[[]timedComment]
 	saved        []commentRule
+	autoLoading  *ui.Signal[bool]
+	manual       bool
+}
+
+// A manual request takes priority even if the sheet closes before playback
+// starts. A quality change can mount a new player for this same track.
+func (track *commentTrack) beginAuto() bool {
+	if track.manual || track.raw.Peek() != nil || track.autoLoading.Peek() {
+		return false
+	}
+	track.autoLoading.Set(true)
+	return true
 }
 
 func (track *commentTrack) load(batch commentBatch) {

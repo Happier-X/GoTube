@@ -16,13 +16,55 @@ import (
 var errSpecialDisabled = errors.New("本机尚未开启特殊源")
 
 // The server still decides which of these sources the account may use.
-// Keys come from the signed-in site's layout, never from a route parameter.
+// Keys come from the signed-in site's configuration, never from a route parameter.
 type sourceScope struct {
+	home       atomic.Pointer[androidHomeConfig]
 	relayOnly  atomic.Bool
 	mu         sync.Mutex
 	keys       atomic.Pointer[[]string]
 	categories []customCategory
 	until      atomic.Int64
+}
+
+type phoneBootstrap struct {
+	androidHomeConfig
+	Mobile *struct {
+		Special    []string
+		Categories []customCategory
+		Voice      string
+		Plan       *cmsPlan
+	}
+}
+
+// Called under sc.mu so the home screen and library share the same request.
+func (sc *sourceScope) bootstrap(ctx context.Context, c *apiClient) bool {
+	path := "/api/server-config?mobile=1"
+	direct := c.directEnabled()
+	if direct {
+		path += "&direct=1"
+	}
+	cfg, err := requestJSON[phoneBootstrap](ctx, c, path)
+	if err != nil {
+		return false
+	}
+	home := cfg.androidHomeConfig
+	sc.home.Store(&home)
+	m := cfg.Mobile
+	if m == nil || m.Special == nil {
+		return false
+	}
+	sc.categories = enabledCategories(m.Categories)
+	sc.relayOnly.Store(m.Voice == "server-only")
+	sc.keys.Store(&m.Special)
+	if direct && m.Plan != nil && c.directEnabled() {
+		d := c.direct
+		d.mu.Lock()
+		if d.loading == nil && d.expires.IsZero() {
+			c.installPlanLocked(*m.Plan)
+		}
+		d.mu.Unlock()
+	}
+	return true
 }
 
 func (sc *sourceScope) load(ctx context.Context, c *apiClient) error {
@@ -32,6 +74,9 @@ func (sc *sourceScope) load(ctx context.Context, c *apiClient) error {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 	if sc.keys.Load() != nil {
+		return nil
+	}
+	if c.direct != nil && sc.home.Load() == nil && sc.bootstrap(ctx, c) {
 		return nil
 	}
 	data, err := c.do(ctx, "GET", "/", nil)

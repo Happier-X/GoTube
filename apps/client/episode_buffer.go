@@ -11,28 +11,21 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Metadata and per-title skip settings are independent. Preserve the same
-// timeouts and wait for both before deciding where playback should start.
-func (c *apiClient) episodeDetails(ctx context.Context, item searchResult, index int, skip bool) (searchResult, error) {
+func (c *apiClient) episodeDetails(ctx context.Context, item searchResult, index int) (searchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return searchResult{}, err
+	}
 	if item.Source == shortDramaSource {
 		return c.shortDramaEpisode(ctx, item, index)
 	}
-	var config chan *skipConfig
-	if skip && !item.short && item.Source != "directplay" {
-		config = make(chan *skipConfig, 1)
-		go func() { config <- c.videoSkip(ctx, item.Source, item.ID) }()
+	d, reused := c.takeSearchEpisode(item, index)
+	var err error
+	if !reused {
+		d, err = c.playableDetail(ctx, item.Source, item.ID, true, index)
 	}
-	d, err := c.detail(ctx, item.Source, item.ID, true)
 	if err == nil && item.Source != "directplay" {
 		err = c.resolveScript(ctx, &d, index)
 		d.short = item.short
-		if err == nil && config != nil {
-			select {
-			case d.skip = <-config:
-			case <-ctx.Done():
-				return d, ctx.Err()
-			}
-		}
 	}
 	return d, err
 }
@@ -81,15 +74,50 @@ func (a *app) takePrepared(item searchResult, index int) *preparedEpisode {
 }
 
 type episodeBuffer struct {
-	blocked  bool
-	view     *ui.Context
-	current  searchResult
-	index    int
-	client   *apiClient
-	staged   *ui.Signal[*preparedEpisode]
-	cancel   context.CancelFunc
-	tried    bool
-	previous time.Duration
+	target     int // -1 when no eligible next episode exists
+	view       *ui.Context
+	current    searchResult
+	client     *apiClient
+	staged     *ui.Signal[*preparedEpisode]
+	cancel     context.CancelFunc
+	attempts   int
+	previous   time.Duration
+	retryAfter time.Time
+}
+
+// The network can change while the prepared player is between two routes.
+func (a *app) setPreloadWifi(allowed bool) {
+	a.preloadWifi.Set(allowed)
+	if !allowed && a.prepared != nil {
+		a.prepared.release()
+		a.prepared = nil
+	}
+}
+
+func (b *episodeBuffer) watchNetwork(wifi *ui.Signal[bool]) {
+	ui.Effect(func() {
+		if wifi == nil || !wifi.Get() {
+			b.drop()
+		}
+	})
+}
+
+// Follow the same episode as auto-next. A prepared player starts at zero,
+// so it cannot be reused when the next episode has a saved position.
+func (b *episodeBuffer) retarget(current int, episodes *phoneEpisodeView) {
+	target := nextVisible(current, len(b.current.Episodes), episodes.hidden.Get())
+	// A short-drama slot is intentionally empty until its episode is resolved.
+	canResolve := b.current.short && b.current.Source == shortDramaSource && target >= 0 && target < len(b.current.Episodes)
+	if (!canResolve && !hasPlaybackEpisode(b.current, target)) || episodes.resume(target) > 0 {
+		target = -1
+	}
+	if b.target == target {
+		return
+	}
+	b.drop()
+	b.target = target
+	b.attempts = 0
+	b.retryAfter = time.Time{}
 }
 
 func (b *episodeBuffer) drop() {
@@ -105,12 +133,12 @@ func (b *episodeBuffer) drop() {
 	p.release()
 }
 
-func (b *episodeBuffer) handoff(a *app) {
-	if b == nil {
+func (b *episodeBuffer) handoff(a *app, target int) {
+	if b == nil || target < 0 || target != b.target {
 		return
 	}
 	p := b.staged.Peek()
-	if !p.matches(a.api, b.current, b.index+1) {
+	if !p.matches(a.api, b.current, target) {
 		return
 	}
 	b.staged.Set(nil)
@@ -154,63 +182,75 @@ func preloadWindow(short bool, position, duration time.Duration, buffered int) b
 		duration-position <= 15*time.Second && buffered >= 95
 }
 
+// Measure the remaining time in wall-clock seconds at the current speed.
+// Only compete for bandwidth if eight seconds of playback (or the whole
+// remaining episode) are buffered. Never infer spare capacity from -1.
+func preloadBudget(short bool, position, duration time.Duration, buffered int, speed float64, end time.Duration) bool {
+	if buffered < 0 || buffered > 100 || speed <= 0 || end <= position || end > duration ||
+		!preloadWindow(short, position, end, buffered) {
+		return false
+	}
+	remaining := end - position
+	if remaining > time.Duration(float64(45*time.Second)*speed) {
+		return false
+	}
+	ahead := duration*time.Duration(buffered)/100 - position
+	return ahead >= min(time.Duration(float64(8*time.Second)*speed), remaining)
+}
+
 // Only one non-playing TextureView. A URL alone does not prepare MyGo's
 // MediaPlayer. Keep its Surface attached and hand that exact player over.
-func (b *episodeBuffer) tick(a *app, cur platformVideoState, buffered int) {
-	if b != nil && b.blocked {
-		return
-	}
-	if b == nil || cur.Ended {
+func (b *episodeBuffer) tick(a *app, cur platformVideoState, buffered int, speed float64, outro time.Duration) {
+	if b == nil || b.target < 0 || cur.Ended {
 		return
 	}
 	advancing := cur.Position > b.previous && b.previous > 0
 	b.previous = cur.Position
-	if !cur.Playing || !preloadWindow(b.current.short, cur.Position, cur.Duration, buffered) {
+	if !cur.Playing || a.preloadWifi == nil || !a.preloadWifi.Peek() {
 		b.drop()
 		return
 	}
-	if buffered >= 0 && buffered < 100 && cur.Duration*time.Duration(buffered)/100-cur.Position < min(8*time.Second, cur.Duration-cur.Position) {
+	end := cur.Duration
+	if outro > 0 && outro < end {
+		end -= outro
+	}
+	// Auto-skip is about to seek to the end. Preserve the handoff.
+	if cur.Position >= end {
+		return
+	}
+	if !preloadBudget(b.current.short, cur.Position, cur.Duration, buffered, speed, end) {
 		b.drop()
 		return
 	}
-	if !advancing || b.tried || a.api != b.client {
+	// A pause, seek or low buffer can interrupt the first attempt. Allow
+	// one more after playback stabilizes, never parallel or unbounded retries.
+	if !advancing || b.cancel != nil || b.attempts >= 2 || a.api != b.client || time.Now().Before(b.retryAfter) {
 		return
 	}
-	b.tried = true
+	b.attempts++
 	ctx, cancel := context.WithCancel(context.Background())
 	b.cancel = cancel
 	view := b.view
-	client, item, index := b.client, b.current, b.index+1
+	client, item, index := b.client, b.current, b.target
 	go func() {
 		work, stop := context.WithTimeout(ctx, androidSourceTimeout)
 		defer stop()
-		if !wifiForVideo(work) {
-			return
-		}
-		d := item
-		if !item.short {
-			var err error
-			d, err = client.episodeDetails(work, item, index, false)
-			if err != nil || !sameAndroidTitle(item, d) {
+		d, media := client.preloadMedia(work, item, index)
+		view.Post(func() {
+			if ctx.Err() != nil {
 				return
 			}
-		}
-		// Short episodes reuse the already loaded list, without invoking
-		// a source script or an additional resolver in the background.
-		if !hasPlaybackEpisode(d, index) {
-			return
-		}
-		d.Source, d.ID, d.skip = item.Source, item.ID, item.skip
-		media := client.vodURL(&d, index)
-		if !supportedPreload(media, client.base) || !wifiForVideo(work) {
-			return
-		}
-		view.Post(func() {
-			if ctx.Err() != nil || a.api != client || !mygo.App.IsActive() || a.inPip() {
+			if a.api != client || !a.preloadWifi.Peek() || !mygo.App.IsActive() || a.inPip() {
+				b.drop()
+				return
+			}
+			if media == "" {
+				b.failed()
 				return
 			}
 			player, err := newPlatformPlayer(a.win, media)
 			if err != nil {
+				b.failed()
 				return
 			}
 			p := &preparedEpisode{client: client, detail: d, index: index, media: media, player: player, expires: time.Now().Add(5 * time.Minute), readyBy: time.Now().Add(12 * time.Second)}
@@ -226,28 +266,53 @@ func (b *episodeBuffer) tick(a *app, cur platformVideoState, buffered int) {
 					return
 				}
 				if time.Now().After(p.expires) || p.state.Playing || p.state.Error != "" || (!p.state.Ready && time.Now().After(p.readyBy)) {
-					b.drop()
+					b.failed()
 					return
 				}
-				go func() {
-					check, end := context.WithTimeout(ctx, 2*time.Second)
-					ok := wifiForVideo(check)
-					end()
-					view.Post(func() {
-						if ctx.Err() != nil {
-							return
-						}
-						if !ok {
-							b.drop()
-							return
-						}
-						p.stop = view.After(2*time.Second, monitor)
-					})
-				}()
+				p.stop = view.After(2*time.Second, monitor)
 			}
 			p.stop = view.After(2*time.Second, monitor)
 		})
 	}()
+}
+
+func (b *episodeBuffer) failed() {
+	b.drop()
+	b.retryAfter = time.Now().Add(4 * time.Second)
+}
+
+func (c *apiClient) preloadMedia(ctx context.Context, item searchResult, index int) (searchResult, string) {
+	if wifiForVideo(ctx) {
+		if d, ok := c.preloadDetail(ctx, item, index); ok {
+			media := c.vodURL(&d, index)
+			if supportedPreload(media, c.base) && wifiForVideo(ctx) {
+				return d, media
+			}
+		}
+	}
+	return searchResult{}, ""
+}
+
+func (c *apiClient) preloadDetail(ctx context.Context, item searchResult, index int) (searchResult, bool) {
+	d := item
+	var err error
+	switch {
+	case item.short && item.Source == shortDramaSource:
+		d, err = c.resolveDramaEpisode(ctx, item, index, true)
+		if err != nil || d.Source != item.Source || d.ID != item.ID || !compatibleTitle(item, d) || !sameEpisode(item, d, index) {
+			return searchResult{}, false
+		}
+	case !item.short:
+		d, err = c.episodeDetails(ctx, item, index)
+		if err != nil || !sameAndroidTitle(item, d) {
+			return searchResult{}, false
+		}
+	}
+	if ctx.Err() != nil || !hasPlaybackEpisode(d, index) {
+		return searchResult{}, false
+	}
+	d.Source, d.ID, d.skip = item.Source, item.ID, item.skip
+	return d, true
 }
 
 func (b *episodeBuffer) draw() {

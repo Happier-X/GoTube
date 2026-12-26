@@ -1,0 +1,132 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestSinglePlaybackEntry(t *testing.T) {
+	c := newAPIClient("https://site.example", "user")
+	var calls atomic.Int32
+	c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		if r.URL.Path != playRecordsPath || r.URL.Query().Get("key") != "cms+a+b" {
+			t.Error(r.URL)
+		}
+		// Legacy servers ignore the query and include other videos.
+		return updateResponse(200, `{"cms+other":{"index":10},"cms+a+b":{"index":2,"play_time":12.5}}`), nil
+	})
+	e, err := c.playbackEntry(t.Context(), "cms", "a+b", false)
+	if err != nil || e.Source != "cms" || e.ID != "a+b" || e.Index != 2 || e.resumeSeconds() != 12 {
+		t.Fatal(e, err)
+	}
+	c.scope = &sourceScope{}
+	keys := []string{"cms"}
+	c.scope.keys.Store(&keys)
+	for _, special := range []bool{false, true} {
+		e, err = c.playbackEntry(t.Context(), "cms", "a+b", special)
+		if err != nil || e.Index != 0 || calls.Load() != 1 {
+			t.Fatal("scope mismatch", e, err)
+		}
+	}
+}
+
+func TestCatalogCardMetadata(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newAPIClient("https://site.example", "user")
+		card := doubanInfo{Title: "同名剧", Year: "2026"}
+		c.rememberCatalogCard("1", card, false)
+		if v := c.catalogCards["1"]; v.data.Title != card.Title || v.full {
+			t.Fatal(v)
+		}
+		full := card
+		full.Intro = "详细简介"
+		c.rememberCatalogCard("1", full, true)
+		c.rememberCatalogCard("1", card, false)
+		if v := c.catalogCards["1"]; !v.full || v.data.Intro != full.Intro {
+			t.Fatal(v)
+		}
+		time.Sleep(16 * time.Minute)
+		c.rememberCatalogCard("1", card, false)
+		if c.catalogCards["1"].full {
+			t.Fatal("stale details")
+		}
+	})
+}
+
+func TestPlayFromDirectSearchWhileBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newAPIClient("https://site.example", "user")
+		c.direct = newDirectCatalog()
+		c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != "/api/search/plan" {
+				t.Error("unexpected server call", r.URL)
+			}
+			return updateResponse(200, directFixture), nil
+		})
+		var hits atomic.Int32
+		c.direct.http.Transport = updateRoundTrip(func(*http.Request) (*http.Response, error) {
+			hits.Add(1)
+			return updateResponse(200, cmsFixture), nil
+		})
+		items, err := c.search(t.Context(), "剧")
+		if err != nil || len(items) != 1 {
+			t.Fatal(items, err)
+		}
+		item := items[0]
+		c.setToken("")
+		if _, ok := c.takeSearchEpisode(item, 0); ok {
+			t.Fatal("reused after sign-out")
+		}
+		c.setToken("user")
+		cancelled, stop := context.WithCancel(t.Context())
+		stop()
+		if _, err := c.episodeDetails(cancelled, item, 0); err != context.Canceled {
+			t.Fatal("cancelled playback consumed the cache")
+		}
+		for range cap(c.direct.slots) {
+			c.direct.slots <- struct{}{}
+		}
+		wrong := item
+		wrong.Year = "2024"
+		if _, ok := c.takeSearchEpisode(wrong, 0); ok {
+			t.Fatal("conflicting year")
+		}
+		if _, ok := c.takeSearchEpisode(item, 2); ok {
+			t.Fatal("missing episode")
+		}
+		start := time.Now()
+		for want := int32(1); want <= 2; want++ {
+			d, err := c.episodeDetails(t.Context(), item, 0)
+			if err != nil || !hasPlaybackEpisode(d, 0) || hits.Load() != want || time.Since(start) != 0 {
+				t.Fatal(d, err, hits.Load(), time.Since(start))
+			}
+		}
+	})
+}
+
+func TestExpiredSearchDoesNotBypassRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newAPIClient("https://site.example", "user")
+		c.direct = newDirectCatalog()
+		c.http.Transport = updateRoundTrip(func(*http.Request) (*http.Response, error) { return updateResponse(200, directFixture), nil })
+		c.direct.http.Transport = updateRoundTrip(func(*http.Request) (*http.Response, error) { return updateResponse(200, cmsFixture), nil })
+		items, err := c.search(t.Context(), "剧")
+		if err != nil || len(items) != 1 {
+			t.Fatal(items, err)
+		}
+		time.Sleep(16 * time.Second)
+		if _, ok := c.takeSearchEpisode(items[0], 0); ok {
+			t.Fatal("expired search result was reused")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := c.episodeDetails(ctx, items[0], 0); err == nil {
+			t.Fatal("cancelled request")
+		}
+	})
+}

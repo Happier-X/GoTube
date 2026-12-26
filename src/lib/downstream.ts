@@ -3,6 +3,8 @@
 import { API_CONFIG, ApiSite, getConfig } from '@/lib/config';
 import { EpisodeCache } from '@/lib/episode-freshness';
 import { parseJsonLosslessIntegers } from '@/lib/json';
+import { kindOf } from '@/lib/server/box-config';
+import { boxDetail, boxResults } from '@/lib/server/box-vod';
 import { SearchResult } from '@/lib/types';
 import { cleanHtmlTags } from '@/lib/utils';
 
@@ -131,6 +133,7 @@ export async function searchFromApi(
   refresh = false
 ): Promise<SearchResult[]> {
   try {
+    if (kindOf(apiSite.key)) return await boxResults(apiSite, 'search', query, refresh);
     const apiBaseUrl = apiSite.api;
     const apiUrl =
       apiBaseUrl + API_CONFIG.search.path + encodeURIComponent(query);
@@ -192,6 +195,7 @@ export async function getDetailFromApi(
   apiSite: ApiSite,
   id: string
 ): Promise<SearchResult> {
+  if (kindOf(apiSite.key)) return boxDetail(apiSite, id);
   if (apiSite.detail) {
     return handleSpecialSourceDetail(id, apiSite);
   }
@@ -285,6 +289,7 @@ export async function getDetailFromApiV2(
   apiSite: ApiSite,
   id: string
 ): Promise<SearchResult> {
+  if (kindOf(apiSite.key)) return boxDetail(apiSite, id);
   return sourceDetails.get(JSON.stringify([apiSite, id]), async () => {
     const result = await fetchDetailFromApiV2(apiSite, id);
     if (!result.episodes.length) throw new Error('详情没有可用剧集');

@@ -37,6 +37,12 @@ type feedRow[T any] struct {
 }
 
 func scrollFeed[T any](a *app, scroll *ui.ScrollState, fetch func(context.Context, *apiClient, int) ([]T, bool, error), card func(T)) {
+	progressiveFeed(a, scroll, func(ctx context.Context, c *apiClient, page int, _ func([]T)) ([]T, bool, error) {
+		return fetch(ctx, c, page)
+	}, card)
+}
+
+func progressiveFeed[T any](a *app, scroll *ui.ScrollState, fetch func(context.Context, *apiClient, int, func([]T)) ([]T, bool, error), card func(T)) {
 	request := &latestRequest{}
 	ui.OnCleanup(request.stop)
 	f := mobileFeed[T]{next: 1}
@@ -44,6 +50,13 @@ func scrollFeed[T any](a *app, scroll *ui.ScrollState, fetch func(context.Contex
 	status := ui.NewSignal("")
 	failed := ui.NewSignal(false)
 	loading := ui.NewSignal(false)
+	draw := func(items []T) {
+		result := make([]feedRow[T], 0, (len(items)+2)/3)
+		for row := range slices.Chunk(items, 3) {
+			result = append(result, feedRow[T]{len(result) * 3, row})
+		}
+		rows.Set(result)
+	}
 	load := func() {
 		if !f.begin() {
 			return
@@ -54,7 +67,15 @@ func scrollFeed[T any](a *app, scroll *ui.ScrollState, fetch func(context.Contex
 		page := f.next
 		ctx, cancel, token := request.start(sourceSearchTimeout)
 		a.runRequest(ctx, cancel, func(ctx context.Context, c *apiClient) func() {
-			items, more, err := fetch(ctx, c, page)
+			items, more, err := fetch(ctx, c, page, func(partial []T) {
+				a.win.Update(func() {
+					if ctx.Err() != nil || a.api != c || !request.current(token) || !f.loading || f.next != page {
+						return
+					}
+					draw(append(slices.Clone(f.items), partial...))
+					status.Set("其余内容加载中…")
+				})
+			})
 			return func() {
 				if !request.current(token) {
 					return
@@ -63,14 +84,15 @@ func scrollFeed[T any](a *app, scroll *ui.ScrollState, fetch func(context.Contex
 				loading.Set(false)
 				if err != nil {
 					failed.Set(true)
-					status.Set(humanError(err))
+					if len(items) > 0 {
+						draw(append(slices.Clone(f.items), items...))
+						status.Set("部分内容加载失败，请重试")
+					} else {
+						status.Set(humanError(err))
+					}
 					return
 				}
-				result := make([]feedRow[T], 0, (len(f.items)+2)/3)
-				for row := range slices.Chunk(f.items, 3) {
-					result = append(result, feedRow[T]{len(result) * 3, row})
-				}
-				rows.Set(result)
+				draw(f.items)
 				switch {
 				case len(f.items) == 0:
 					status.Set("暂无内容")
