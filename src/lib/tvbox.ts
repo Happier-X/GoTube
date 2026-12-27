@@ -13,6 +13,7 @@ export type PhoneRule = {
   siteKey: string;
   ext: string;
 };
+export type PhoneInspection = { sha256: string } | { error: string };
 export type PhoneApproval = { sha256: string; hosts: string[] };
 export type PhoneSpider = PhoneRule & PhoneApproval;
 export const phoneApi = 'https://mobile.tvbox.invalid/';

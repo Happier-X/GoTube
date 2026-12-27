@@ -1,16 +1,20 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
-  BoxPreview,
   BoxRow,
   BoxSubscription,
   boxNames,
   localBox,
   PhoneApproval,
 } from '@/lib/tvbox';
-import { checkPhoneJar } from '@/lib/tvbox-jar';
+import TVBoxPluginApproval from './TVBoxPluginApproval';
 
-type Preview = BoxPreview & { version: string };
+import {
+  groupPlugins,
+  Preview,
+  readPreview,
+  savedApproval,
+} from './tvbox-preview';
 const button =
   'rounded-lg border border-white/15 px-3 py-2 text-sm text-zinc-100 hover:bg-white/10 disabled:opacity-40';
 
@@ -37,16 +41,37 @@ export default function TVBoxPanel({
     setLocalBusy(value);
     onBusy?.(value);
   }
+  const [progress, setProgress] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('');
+  const [revision, setRevision] = useState(0);
   const [pins, setPins] = useState<Record<string, PhoneApproval>>({});
-  const phoneJars = Array.from(
-    new Set(preview?.rows.flatMap((r) => (r.phone ? [r.phone.jar] : [])))
+  const activePreview = useRef<AbortController>();
+  useEffect(() => () => activePreview.current?.abort(), []);
+  const plugins = useMemo(
+    () => groupPlugins(preview?.rows || []),
+    [preview?.rows]
   );
+  const savedSub = preview
+    ? subs.find((s) => s.url === new URL(url).href)
+    : undefined;
+  function trustPlugin(jar: string, group: BoxRow[], pin?: PhoneApproval) {
+    setPins((old) => {
+      const next = { ...old };
+      if (pin) next[jar] = pin;
+      else delete next[jar];
+      return next;
+    });
+    const keys = new Set(group.map((row) => row.key));
+    setSelected((old) =>
+      pin
+        ? Array.from(new Set([...old, ...Array.from(keys)]))
+        : old.filter((key) => !keys.has(key))
+    );
+  }
   const enabled = (row: BoxRow) =>
-    !row.reason ||
-    !!(row.phone && /^[a-f0-9]{64}$/.test(pins[row.phone.jar]?.sha256));
+    row.phone ? !!pins[row.phone.jar] : !row.reason;
   const checkable = selected.filter((k) =>
     preview?.rows.some((r) => r.key === k && !r.reason)
   );
@@ -63,6 +88,7 @@ export default function TVBoxPanel({
   const all =
     usable.length > 0 && usable.every((key) => selected.includes(key));
   function reset() {
+    activePreview.current?.abort();
     setPins({});
     setChecks({});
     setPreview(undefined);
@@ -74,10 +100,27 @@ export default function TVBoxPanel({
     action: string,
     target = url,
     nextAuto = auto,
-    trail: string[] = []
+    trail: string[] = [],
+    rowKey?: string
   ) {
     if (busy) return;
+    const previewRequest =
+      action === 'preview' ? new AbortController() : undefined;
+    if (previewRequest) {
+      activePreview.current?.abort();
+      activePreview.current = previewRequest;
+      setPreview((old) =>
+        old?.pending?.length ? { ...old, pending: [] } : old
+      );
+    }
     setBusy(true);
+    setProgress(
+      action === 'preview' && target !== localBox
+        ? '正在读取订阅…'
+        : action === 'inspect'
+        ? '正在识别手机插件…'
+        : ''
+    );
     setError('');
     setMessage('');
     try {
@@ -105,89 +148,107 @@ export default function TVBoxPanel({
       }
       const response = await fetch('/api/admin/tvbox', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: previewRequest ? 'application/x-ndjson' : 'application/json',
+        },
+        signal: previewRequest?.signal,
         body: JSON.stringify({
           action,
           url: target,
           auto: nextAuto,
+          rowKey,
           keys: selected,
           pins:
             action === 'import'
               ? Object.fromEntries(
-                  Object.entries(pins).map(([jar, pin]) => [
-                    jar,
-                    { ...pin, hosts: pin.hosts.filter(Boolean) },
-                  ])
+                  Object.entries(pins).filter(([jar]) =>
+                    plugins.get(jar)?.some((row) => selected.includes(row.key))
+                  )
                 )
               : undefined,
           version: preview?.version,
         }),
       });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || '请求失败');
-      if (action === 'preview') {
+      if (!response.ok)
+        throw new Error((await response.json()).error || '请求失败');
+      if (previewRequest) {
+        const { snapshot, follow } = await readPreview(response);
+        if (previewRequest.signal.aborted) return;
         const saved = subs.find((s) => s.url === new URL(target).href);
+        const groups = groupPlugins(snapshot.rows);
+        const restored: Record<string, PhoneApproval> = {};
+        groups.forEach((group, jar) => {
+          const pin = savedApproval(group, snapshot.inspections?.[jar], saved);
+          if (pin) restored[jar] = pin;
+        });
+        setRevision((value) => value + 1);
         setAuto(target !== localBox && (saved?.auto ?? true));
         setUrl(target);
         setChecks({});
-        setPreview(result);
-        const restored: Record<string, PhoneApproval> = {};
-        const active = new Set<string>();
-        for (const row of result.rows as BoxRow[]) {
-          const prior = saved?.android?.[row.key];
-          if (
-            !row.phone ||
-            !prior ||
-            row.phone.jar !== prior.jar ||
-            row.phone.ext !== prior.ext ||
-            row.phone.siteKey !== prior.siteKey ||
-            row.phone.spider !== prior.spider
-          )
-            continue;
-          const { sha256, hosts, jar } = prior;
-          const existing = restored[jar];
-          if (
-            existing &&
-            (existing.sha256 !== sha256 ||
-              existing.hosts.join(',') !== hosts.join(','))
-          )
-            continue;
-          restored[jar] = { sha256, hosts };
-          active.add(row.key);
-        }
+        setPreview(snapshot);
         setPins(restored);
         setPath(trail);
         setFilter('');
         setSelected(
-          result.rows
+          snapshot.rows
             .filter(
-              (r: BoxPreview['rows'][number]) =>
-                (!r.reason || active.has(r.key)) &&
+              (r) =>
+                (r.phone ? !!restored[r.phone.jar] : !r.reason) &&
                 saved?.keys.includes(r.reuse?.key ?? r.key)
             )
-            .map((r: BoxPreview['rows'][number]) => r.key)
+            .map((r) => r.key)
         );
-      } else {
-        setMessage(
-          target === localBox && action === 'remove'
-            ? '已撤销本地迁移，原片源和启停设置已保留'
-            : target === localBox && action === 'import'
-            ? '已将所选片源纳入本地 TVBox 列表'
-            : action === 'import'
-            ? '已同步 ' + selected.length + ' 个源'
-            : action === 'remove'
-            ? '已取消订阅，手机插件授权已撤销，其他已导入的源仍保留'
-            : '订阅已更新'
-        );
-        reset();
-        setUrl('');
-        await refresh();
+        void follow?.((jar, inspection) => {
+          const group = groups.get(jar);
+          if (!group || previewRequest.signal.aborted) return;
+          setPreview((old) =>
+            old
+              ? {
+                  ...old,
+                  pending: old.pending?.filter((item) => item !== jar),
+                  inspections: { ...old.inspections, [jar]: inspection },
+                }
+              : old
+          );
+          const pin = savedApproval(group, inspection, saved);
+          if (pin) trustPlugin(jar, group, pin);
+        });
+        return;
       }
+      const result = await response.json();
+      if (action === 'inspect') {
+        setPreview((old) =>
+          old
+            ? {
+                ...old,
+                inspections: { ...old.inspections, ...result.inspections },
+              }
+            : old
+        );
+        return;
+      }
+      setMessage(
+        target === localBox && action === 'remove'
+          ? '已撤销本地迁移，原片源和启停设置已保留'
+          : target === localBox && action === 'import'
+          ? '已将所选片源纳入本地 TVBox 列表'
+          : action === 'import'
+          ? '已同步 ' + selected.length + ' 个源'
+          : action === 'remove'
+          ? '已取消订阅，手机插件授权已撤销，其他已导入的源仍保留'
+          : '订阅已更新'
+      );
+      reset();
+      setUrl('');
+      await refresh();
     } catch (err) {
+      if (previewRequest?.signal.aborted) return;
       setMessage('');
       setError(err instanceof Error ? err.message : '操作失败');
       if (action === 'refresh') await refresh();
     } finally {
+      setProgress('');
       setBusy(false);
     }
   }
@@ -236,7 +297,9 @@ export default function TVBoxPanel({
             </button>
           )}
         </form>
-        {busy && <p role='status'>正在处理…</p>}
+        {busy && !message && (
+          <p role='status'>{progress || '正在处理，请稍候…'}</p>
+        )}
         {error && (
           <p role='alert' className='text-red-400'>
             {error}
@@ -281,96 +344,35 @@ export default function TVBoxPanel({
                 </p>
               </div>
             )}
-            {phoneJars.length > 0 && (
-              <div className='space-y-3 rounded-lg border border-white/10 p-3'>
+            {plugins.size > 0 && (
+              <div className='space-y-3'>
                 <h4 className='font-semibold'>Android 本地爬虫</h4>
-                <p className='text-xs text-zinc-400'>
-                  选择已审核的插件文件，或填写 SHA-256，再勾选要导入的源。同一个
-                  JAR 只需确认一次。
-                  插件地址和初始化参数会发送给有权限的用户，请勿包含密钥或个人登录信息。
-                  网页不运行这些插件，手机需开启「TVBox 本地爬虫」。
+                <p className='text-xs leading-5 text-zinc-400'>
+                  请核实插件来源，自动识别无法判断代码是否安全。手机需开启「片源直连」和「TVBox
+                  本地爬虫」。
                 </p>
-                {phoneJars.map((jar) => {
-                  const pin = pins[jar] ?? { sha256: '', hosts: [] };
-                  const patch = (value: Partial<PhoneApproval>) =>
-                    setPins((old) => ({
-                      ...old,
-                      [jar]: { ...(old[jar] || pin), ...value },
-                    }));
-                  return (
-                    <div key={jar} className='space-y-2'>
-                      <p className='break-all text-xs'>{jar}</p>
-                      <label className='block text-xs text-zinc-300'>
-                        选择本地 JAR 计算指纹（不上传，最大 8 MiB）
-                        <input
-                          type='file'
-                          className='mt-2 block w-full'
-                          onChange={async (e) => {
-                            const file = e.currentTarget.files?.[0];
-                            e.currentTarget.value = '';
-                            if (!file) return;
-                            setBusy(true);
-                            setError('');
-                            patch({ sha256: '' });
-                            try {
-                              if (file.size > 8 * 1024 * 1024)
-                                throw new Error('插件超过 8 MiB');
-                              const bytes = await file.arrayBuffer();
-                              checkPhoneJar(bytes);
-                              const digest = await crypto.subtle.digest(
-                                'SHA-256',
-                                bytes
-                              );
-                              patch({
-                                sha256: Array.from(
-                                  new Uint8Array(digest),
-                                  (x) => x.toString(16).padStart(2, '0')
-                                ).join(''),
-                              });
-                            } catch (err) {
-                              setError(
-                                err instanceof Error
-                                  ? err.message
-                                  : '指纹计算失败'
-                              );
-                            } finally {
-                              setBusy(false);
-                            }
-                          }}
-                        />
-                      </label>
-                      <input
-                        aria-label={'插件 SHA-256 ' + jar}
-                        placeholder='已审核 JAR 的 SHA-256（64 位）'
-                        autoComplete='off'
-                        className='w-full rounded-lg bg-black/20 px-3 py-2'
-                        value={pin.sha256}
-                        onChange={(e) =>
-                          patch({ sha256: e.target.value.trim().toLowerCase() })
-                        }
-                      />
-                      <input
-                        aria-label={'允许访问的域名 ' + jar}
-                        placeholder='允许 HTTPS GET 的域名，逗号分隔，留空禁用联网'
-                        className='w-full rounded-lg bg-black/20 px-3 py-2'
-                        value={pin.hosts.join(',')}
-                        onChange={(e) =>
-                          patch({
-                            hosts: e.target.value
-                              .toLowerCase()
-                              .replace(/\s/g, '')
-                              .split(/[,，]/),
-                          })
-                        }
-                      />
-                      <p className='text-xs text-zinc-400'>
-                        只允许插件通过标准 HTTPS GET
-                        读取指定域名。未填写时禁用插件联网。视频播放和封面加载使用
-                        App 自身的网络连接。
-                      </p>
-                    </div>
-                  );
-                })}
+                {Array.from(plugins, ([jar, group]) => (
+                  <TVBoxPluginApproval
+                    key={JSON.stringify([
+                      revision,
+                      jar,
+                      preview.inspections?.[jar],
+                    ])}
+                    jar={jar}
+                    rows={group}
+                    pending={!!preview.pending?.includes(jar)}
+                    inspection={preview.inspections?.[jar]}
+                    approved={pins[jar]}
+                    previous={group
+                      .map((r) => savedSub?.android?.[r.key])
+                      .find(Boolean)}
+                    setBusy={setBusy}
+                    onTrust={(pin) => trustPlugin(jar, group, pin)}
+                    onInspect={() =>
+                      void request('inspect', url, auto, [], group[0].key)
+                    }
+                  />
+                ))}
               </div>
             )}
             <div className='flex flex-wrap items-center gap-3'>
@@ -418,13 +420,15 @@ export default function TVBoxPanel({
                       {boxNames[row.kind]}
                     </span>
                   </label>
-                  <div className='ml-6 break-all text-xs text-zinc-400'>
-                    {row.rule
-                      ? row.rule + ' · ' + row.key
-                      : local
-                      ? row.reuse?.key
-                      : row.url}
-                  </div>
+                  {!row.phone && (
+                    <div className='ml-6 break-all text-xs text-zinc-400'>
+                      {row.rule
+                        ? row.rule + ' · ' + row.key
+                        : local
+                        ? row.reuse?.key
+                        : row.url}
+                    </div>
+                  )}
                   {row.reuse && (
                     <p className='ml-6 break-all text-xs text-zinc-300'>
                       {local
@@ -442,11 +446,11 @@ export default function TVBoxPanel({
                     </p>
                   )}
                   {row.phone ? (
-                    <p className='ml-6 break-all text-xs text-amber-300'>
+                    <p className='ml-6 break-all text-xs text-zinc-400'>
                       {enabled(row)
                         ? '仅 Android 本地运行'
-                        : '需在上方确认 Android 插件 SHA-256'}
-                      {row.phone.ext && ' · 初始化参数 ' + row.phone.ext}
+                        : '请先在上方确认信任插件'}{' '}
+                      · {new URL(row.phone.jar).hostname}
                     </p>
                   ) : (
                     row.reason && (

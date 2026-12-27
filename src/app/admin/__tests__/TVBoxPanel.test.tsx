@@ -84,10 +84,13 @@ it('requires a reviewed plugin pin before a phone-only source can be imported', 
     fireEvent.click(screen.getByText('预览订阅'));
     const box = await screen.findByLabelText(/本地视频/);
     expect(box).toBeDisabled();
+    fireEvent.click(screen.getByText('高级设置与插件详情'));
     fireEvent.change(screen.getByLabelText('插件 SHA-256 ' + jar), {
       target: { value: 'b'.repeat(64) },
     });
-    fireEvent.click(box);
+    expect(box).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('信任此版本并选中关联片源'));
+    expect(box).toBeChecked();
     expect(screen.getByText('检测所选')).toBeDisabled();
     fireEvent.click(screen.getByText('导入所选 (1)'));
     await waitFor(() => expect(refresh).toHaveBeenCalled());

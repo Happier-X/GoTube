@@ -5,6 +5,7 @@ import type { AdminConfig } from '@/lib/admin.types';
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getConfig, setCachedConfig } from '@/lib/config';
 import { readBox } from '@/lib/server/box-http';
+import { inspectPhonePlugins } from '@/lib/server/box-plugin';
 import { refreshBoxSubscriptions } from '@/lib/server/box-subscription';
 import { localBox } from '@/lib/tvbox';
 import { activeLiveSources, activeVideoSources } from '@/lib/tvbox-policy';
@@ -38,6 +39,9 @@ jest.mock('@/lib/db', () => ({
     getUserInfoV2: async () => ({ role: 'admin', banned: false }),
   },
 }));
+jest.mock('@/lib/server/box-plugin', () => ({
+  inspectPhonePlugins: jest.fn(async () => ({})),
+}));
 jest.mock('@/lib/server/box-http', () => ({
   ...jest.requireActual('@/lib/server/box-http'),
   readBox: jest.fn(),
@@ -69,6 +73,8 @@ async function send(action: string, extra: Record<string, unknown> = {}) {
 it('does not fetch for non-owners', async () => {
   (getAuthInfoFromCookie as jest.Mock).mockReturnValue({ username: 'admin' });
   expect((await send('preview')).status).toBe(403);
+  expect((await send('inspect')).status).toBe(403);
+  expect(inspectPhonePlugins).not.toHaveBeenCalled();
   expect((await send('preview', { url: localBox })).status).toBe(403);
   expect(readBox).not.toHaveBeenCalled();
   expect((await send('policy', { only: false })).status).toBe(403);
@@ -225,12 +231,21 @@ it('binds an approved JAR to Android only and revokes it on unsubscribe', async 
       sites: [{ api: 'csp_Example', name: '示例' }],
     }),
   });
-  const { rows, version } = await (await send('preview')).json();
+  const jar = 'https://site.example/example.jar';
+  jest
+    .mocked(inspectPhonePlugins)
+    .mockResolvedValueOnce({ [jar]: { sha256: 'a'.repeat(64) } });
+  const { rows, version, inspections } = await (await send('preview')).json();
+  expect(inspections[jar].sha256).toBe('a'.repeat(64));
   const keys = [rows[0].key];
+  expect(
+    (await send('inspect', { rowKey: keys[0], version: 'stale' })).status
+  ).toBe(400);
   expect((await send('import', { keys, version })).status).toBe(400);
   expect((await send('check', { keys, version })).status).toBe(400);
   const pins = { [rows[0].phone.jar]: { sha256: 'a'.repeat(64), hosts: [] } };
   expect((await send('import', { keys, version, pins })).status).toBe(200);
+  expect(inspectPhonePlugins).toHaveBeenCalledTimes(1);
   expect(cfg.TVBoxSubscriptions?.[0].android?.[keys[0]]?.spider).toBe(
     'Example'
   );
@@ -283,7 +298,9 @@ it('protects imported addresses from old direct editing and batch deletion', asy
   expect((await changeLive(request('edit', keys[1]))).status).toBe(409);
   expect((await changeVideo(request('add', 'other'))).status).toBe(409);
   expect((await changeLive(request('add', 'other'))).status).toBe(409);
-  expect((await changeVideo(request('batch_enable', 'other'))).status).toBe(409);
+  expect((await changeVideo(request('batch_enable', 'other'))).status).toBe(
+    409
+  );
   expect((await changeLive(request('enable', 'other'))).status).toBe(409);
   expect((await changeVideo(request('batch_delete', keys[0]))).status).toBe(
     409

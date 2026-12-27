@@ -33,6 +33,7 @@ export function publicHttp(value: unknown, base?: string): string {
 // bypass public DNS checks. Never follow redirects from a bound runtime.
 type BoxOptions = {
   runtime?: boolean;
+  noRedirect?: boolean;
   ua?: string;
   timeout?: number;
   limit?: number;
@@ -55,7 +56,12 @@ export async function boxResponse(url: string, opts: BoxOptions = {}) {
       cache: 'no-store',
       headers: { 'User-Agent': opts.ua || 'okhttp/4.12.0' },
     });
-    if (!opts.runtime && res.status >= 300 && res.status < 400) {
+    if (
+      !opts.runtime &&
+      !opts.noRedirect &&
+      res.status >= 300 &&
+      res.status < 400
+    ) {
       await res.body?.cancel();
       const next = publicHttp(res.headers.get('location'), url);
       if (!next) throw new Error('无效的跳转地址');

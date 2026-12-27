@@ -1,4 +1,9 @@
 /** @jest-environment node */
+import { createHash } from 'crypto';
+import { ReadableStream } from 'node:stream/web';
+
+import { inspectPhonePlugins, streamBoxPreview } from '../server/box-plugin';
+import type { BoxRow } from '../tvbox';
 import { checkPhoneJar } from '../tvbox-jar';
 
 // Minimal stored ZIP directory. No executable DEX is needed for this check.
@@ -45,4 +50,140 @@ it('rejects truncated, encrypted, oversized and conflicting ZIP entries', () => 
   data.writeUInt32LE(112, start + 24);
   data[30] = 0;
   expect(() => checkPhoneJar(bytes)).toThrow();
+});
+
+jest.mock('@/lib/server/ssrf', () => ({
+  isPrivateIP: (host: string) => host === '127.0.0.1',
+  validateProxyUrlServerSide: async () => true,
+}));
+const jar = 'https://cdn.example/art.jpg';
+function phoneRow(key: string, url = jar): BoxRow {
+  return {
+    key,
+    name: key,
+    kind: 'jar',
+    url: '',
+    phone: { jar: url, siteKey: key, spider: 'Example', ext: '' },
+  };
+}
+function response(bytes: Uint8Array, status = 200) {
+  return {
+    ok: status === 200,
+    status,
+    headers: { get: () => null },
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, 12));
+        controller.enqueue(bytes.subarray(12));
+        controller.close();
+      },
+    }),
+  };
+}
+describe('Android plugin inspection', () => {
+  const original = global.fetch;
+  beforeEach(() => {
+    global.fetch = jest.fn();
+  });
+  afterEach(() => {
+    global.fetch = original;
+  });
+  it('measures the actual binary once per address regardless of suffix, and never uses a feed-supplied digest', async () => {
+    const { data } = archive('classes.dex');
+    const fetchMock = global.fetch as jest.Mock;
+    fetchMock.mockResolvedValueOnce(response(data));
+    const result = await inspectPhonePlugins({
+      folders: [],
+      rows: [phoneRow('a'), phoneRow('b')],
+    });
+    expect(result[jar]).toEqual({
+      sha256: createHash('sha256').update(data).digest('hex'),
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      jar,
+      expect.objectContaining({ redirect: 'manual', cache: 'no-store' })
+    );
+  });
+  it('rejects redirects, oversized streams, non-DEX archives and non-public addresses', async () => {
+    const call = global.fetch as jest.Mock;
+    const preview = { folders: [], rows: [phoneRow('a')] };
+    call
+      .mockResolvedValueOnce(response(Buffer.alloc(0), 302))
+      .mockResolvedValueOnce(response(Buffer.alloc(8 * 1024 * 1024 + 1)))
+      .mockResolvedValueOnce(response(archive('res/classes.dex').data));
+    for (let i = 0; i < 3; i++)
+      expect((await inspectPhonePlugins(preview))[jar]).toHaveProperty('error');
+    for (const url of [
+      'http://cdn.example/plugin.jar',
+      'https://127.0.0.1/x',
+      'https://cdn.example/file?key=v',
+    ])
+      expect(
+        (
+          await inspectPhonePlugins({ folders: [], rows: [phoneRow('a', url)] })
+        )[url]
+      ).toHaveProperty('error');
+    expect(call).toHaveBeenCalledTimes(3);
+  });
+  it('bounds automatic work and only retries a plugin in this preview', async () => {
+    const rows = ['a', 'b', 'c', 'd'].map((key) => phoneRow(key, jar + key));
+    const preview = { folders: [], rows };
+    (global.fetch as jest.Mock).mockImplementation(async () =>
+      response(archive('classes.dex').data)
+    );
+    expect(Object.keys(await inspectPhonePlugins(preview))).toHaveLength(3);
+    expect(Object.keys(await inspectPhonePlugins(preview, 'd'))).toEqual([
+      jar + 'd',
+    ]);
+    await expect(
+      inspectPhonePlugins(preview, 'https://other.example/file')
+    ).rejects.toThrow();
+    expect(global.fetch).toHaveBeenCalledTimes(4);
+  });
+});
+
+it('streams the list before downloads finish and reports the fastest plugin first', async () => {
+  const { runInThisContext } =
+    jest.requireActual<typeof import('node:vm')>('node:vm');
+  Object.assign(
+    global,
+    runInThisContext('({ReadableStream,Response,TextEncoder})')
+  );
+  const previous = global.fetch;
+  let finish!: (value: ReturnType<typeof response>) => void;
+  const slow = new Promise<ReturnType<typeof response>>((resolve) => {
+    finish = resolve;
+  });
+  global.fetch = jest
+    .fn()
+    .mockReturnValueOnce(slow)
+    .mockResolvedValueOnce(response(archive('classes.dex').data));
+  try {
+    const other = jar + '2';
+    const res = streamBoxPreview(
+      {
+        folders: [],
+        rows: [phoneRow('a'), phoneRow('b', other), phoneRow('c', other)],
+      },
+      'version'
+    );
+    const reader = res.body!.getReader();
+    const read = async () =>
+      JSON.parse(new TextDecoder().decode((await reader.read()).value));
+    expect(await read()).toMatchObject({
+      version: 'version',
+      pending: [jar, other],
+    });
+    expect((await read()).jar).toBe(other);
+    finish(response(Buffer.alloc(0)));
+    expect(await read()).toMatchObject({
+      jar,
+      inspection: { error: expect.any(String) },
+    });
+    expect((await reader.read()).done).toBe(true);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    global.fetch = previous;
+  }
 });

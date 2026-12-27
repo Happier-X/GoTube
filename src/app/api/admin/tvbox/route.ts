@@ -11,6 +11,7 @@ import {
   mergeBox,
 } from '@/lib/server/box-config';
 import { publicHttp } from '@/lib/server/box-http';
+import { inspectPhonePlugins, streamBoxPreview } from '@/lib/server/box-plugin';
 import { refreshBox, saveBoxConfig } from '@/lib/server/box-subscription';
 import { checkBoxRow } from '@/lib/server/box-vod';
 import { localBox, phoneApi } from '@/lib/tvbox';
@@ -35,25 +36,45 @@ export async function POST(request: NextRequest) {
       keys,
       version,
       pins,
+      rowKey,
     } = await request.json();
     const local = raw === localBox;
     const url = local ? localBox : publicHttp(raw);
     if (!url) throw new Error('请输入有效的公网 HTTP 或 HTTPS 订阅地址');
     if (local && !['preview', 'check', 'import', 'remove'].includes(action))
       throw new Error('本地列表不支持远程更新');
-    if (action === 'preview' || action === 'import' || action === 'check') {
+    if (['preview', 'import', 'check', 'inspect'].includes(action)) {
       const remote = local ? undefined : await loadBox(url);
       const cfg = await getConfig();
       const preview = markDuplicates(remote ?? localPreview(cfg), cfg, url);
       const digest = createHash('sha256')
         .update(JSON.stringify(preview))
         .digest('hex');
+      if (
+        action === 'preview' &&
+        request.headers.get('accept') === 'application/x-ndjson' &&
+        preview.rows.some((row) => row.phone)
+      ) {
+        return streamBoxPreview(preview, digest);
+      }
       if (action === 'preview')
         return NextResponse.json(
-          { ...preview, version: digest },
+          {
+            ...preview,
+            version: digest,
+            inspections: await inspectPhonePlugins(preview),
+          },
           { headers: { 'Cache-Control': 'no-store' } }
         );
       if (digest !== version) throw new Error('订阅内容已变化，请重新预览');
+      if (action === 'inspect') {
+        if (typeof rowKey !== 'string' || !rowKey)
+          throw new Error('缺少插件标识');
+        return NextResponse.json(
+          { inspections: await inspectPhonePlugins(preview, rowKey) },
+          { headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
       if (
         !Array.isArray(keys) ||
         !keys.length ||

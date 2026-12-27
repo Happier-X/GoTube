@@ -1,11 +1,12 @@
 // Check the ZIP directory without extracting or executing untrusted code.
 // The isolated Android runtime verifies the actual DEX bytes on each use.
+export const MAX_PHONE_JAR_BYTES = 8 * 1024 * 1024;
 export function checkPhoneJar(bytes: ArrayBuffer): void {
   const data = new DataView(bytes);
   const u16 = (pos: number) => data.getUint16(pos, true);
   const u32 = (pos: number) => data.getUint32(pos, true);
   const invalid = new Error('插件包损坏或格式不兼容，请选择原始 Android JAR');
-  if (bytes.byteLength > 8 * 1024 * 1024) throw new Error('插件超过 8 MiB');
+  if (bytes.byteLength > MAX_PHONE_JAR_BYTES) throw new Error('插件超过 8 MiB');
   if (bytes.byteLength < 22 || u32(0) !== 0x04034b50) throw invalid;
   let end = bytes.byteLength - 22;
   const earliest = Math.max(0, end - 65535);
