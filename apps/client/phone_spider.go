@@ -15,6 +15,7 @@ import (
 )
 
 type phoneSpider struct {
+	Engine  string   `json:"engine,omitempty"`
 	Jar     string   `json:"jar"`
 	SHA256  string   `json:"sha256"`
 	Spider  string   `json:"spider"`
@@ -26,7 +27,7 @@ type spiderEpisode struct{ flag, id, pin string }
 type spiderRunner func(context.Context, phoneSpider, string, string, string) (string, error)
 
 var (
-	spiderKey    = regexp.MustCompile("^tb_jar_[a-f0-9]{20}$")
+	spiderKey    = regexp.MustCompile("^tb_(jar|drpy|js)_[a-f0-9]{20}$")
 	spiderClass  = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]{0,95}$")
 	spiderDigest = regexp.MustCompile("^[a-f0-9]{64}$")
 	spiderDomain = regexp.MustCompile("^[a-z0-9.-]{1,245}[.][a-z]{2,}$")
@@ -56,8 +57,18 @@ func (s cmsSite) validSpider() bool {
 		!spiderDigest.MatchString(p.SHA256) || len(p.Hosts) > 12 || len(p.SiteKey) > 1024 || len(p.Ext) > 16384 || len(p.Jar) > 4096 {
 		return false
 	}
+	kind := "jar"
+	if p.Engine != "" {
+		if (p.Engine != "drpy" && p.Engine != "js") || p.Spider != p.Engine {
+			return false
+		}
+		kind = p.Engine
+	}
+	if !strings.HasPrefix(s.Key, "tb_"+kind+"_") {
+		return false
+	}
 	u, err := url.Parse(p.Jar)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.RawQuery != "" || u.Fragment != "" || !spiderDomain.MatchString(u.Hostname()) {
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || !spiderDomain.MatchString(u.Hostname()) {
 		return false
 	}
 	for _, host := range append([]string{u.Hostname()}, p.Hosts...) {
@@ -89,6 +100,8 @@ func (issue spiderIssue) Error() string {
 		return "插件下载失败，请检查网络或插件地址"
 	case "digest":
 		return "插件指纹不符，已拦截，请联系站长重新审核"
+	case "script":
+		return "JS 规则不兼容，请检查规则格式或改用独立运行服务"
 	case "archive":
 		return "插件包损坏或缺少 Android DEX"
 	case "class":

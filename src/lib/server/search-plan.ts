@@ -5,7 +5,11 @@ import { yellowWords } from '@/lib/yellow';
 
 // Only share public CMS paths and owner-approved phone plugins. The caller
 // filters site keys by account and device capability before building the plan.
-export function mobileSources(sites: ApiSite[], config: AdminConfig) {
+export function mobileSources(
+  sites: ApiSite[],
+  config: AdminConfig,
+  scripts = false
+) {
   const ads = new Set(config.ClientAdSourceApis || []);
   const weights = new Map(
     config.SourceConfig.map((s) => [s.key, s.weight ?? 0])
@@ -32,10 +36,16 @@ export function mobileSources(sites: ApiSite[], config: AdminConfig) {
         return [];
       if (
         site.api === phoneApi + site.key &&
-        /^tb_jar_[a-f0-9]{20}$/.test(site.key)
+        /^tb_(jar|drpy|js)_[a-f0-9]{20}$/.test(site.key)
       ) {
         const plugin = approved.get(site.key);
-        if (!plugin || config.SpecialSourceApis?.includes(site.key)) return [];
+        if (
+          !plugin ||
+          config.SpecialSourceApis?.includes(site.key) ||
+          (plugin.engine && !scripts) ||
+          !site.key.startsWith('tb_' + (plugin.engine || 'jar') + '_')
+        )
+          return [];
         return [
           {
             key: site.key,
@@ -91,8 +101,7 @@ export function mobileSources(sites: ApiSite[], config: AdminConfig) {
 export function remoteSearch(sites: ApiSite[], params: URLSearchParams) {
   const only = params.get('retryLocal');
   const omit = params.get('local');
-  if (params.get('special') === '1' || (!only && !omit))
-    return { sites };
+  if (params.get('special') === '1' || (!only && !omit)) return { sites };
   const keys = new Set((only || omit || '').split(',').slice(0, 24));
   return {
     sites: sites.filter((site) => keys.has(site.key) === Boolean(only)),

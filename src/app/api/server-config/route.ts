@@ -57,7 +57,7 @@ export async function GET(request: NextRequest) {
       ? getAvailableApiSites(auth.username, false, params.get('spider') === '1').catch(() => undefined)
       : undefined,
   ]);
-  const plan = sites && mobileSources(sites, publicConfig);
+  const plan = sites && mobileSources(sites, publicConfig, params.get('js') === '1');
   const Mobile = mobile ? {
     Special: publicConfig.SpecialSourceApis || [],
     Voice: process.env.NEXT_PUBLIC_VOICE_CHAT_STRATEGY || 'webrtc-fallback',

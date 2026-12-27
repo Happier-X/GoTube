@@ -386,3 +386,56 @@ it('rejects standalone APIs and invalid pagination before contacting an upstream
   ).rejects.toThrow();
   expect(global.fetch).not.toHaveBeenCalled();
 });
+
+it('pins the DRPY rule instead of its interpreter and gates scripts on device support', () => {
+  const preview = parseBox(raw, base);
+  const [js, dr] = preview.rows.slice(3, 5);
+  expect(js.phone).toMatchObject({
+    engine: 'js',
+    jar: 'https://site.example/dir/rule.js',
+    spider: 'js',
+  });
+  expect(dr.phone).toMatchObject({
+    engine: 'drpy',
+    jar: 'https://site.example/dir/drama.js',
+    spider: 'drpy',
+    ext: '',
+  });
+  const keys = [js.key, dr.key];
+  const pin = { sha256: 'a'.repeat(64), hosts: [] };
+  const pins = approvePhoneRows(preview, keys, {
+    [js.phone!.jar]: pin,
+    [dr.phone!.jar]: pin,
+  });
+  const cfg = {
+    ...mergeBox(config, base, preview, keys, true, false, pins),
+    SiteConfig: { DisableYellowFilter: true },
+  } as AdminConfig;
+  expect(mobileSources(cfg.SourceConfig, cfg).sources).toEqual([]);
+  expect(
+    mobileSources(cfg.SourceConfig, cfg, true).sources.map((s) => s.key)
+  ).toEqual(keys);
+  expect(() =>
+    mergeBox(
+      cfg,
+      base,
+      parseBox(raw.replace('drama.js', 'other.js'), base),
+      [dr.key],
+      true,
+      true
+    )
+  ).toThrow();
+  for (const ext of [
+    '',
+    'http://demo.example/a.js',
+    './a.js?key=secret',
+    './bad.txt',
+  ]) {
+    expect(
+      parseBox(
+        JSON.stringify({ sites: [{ api: './drpy2.min.js', ext }] }),
+        base
+      ).rows[0].phone
+    ).toBeUndefined();
+  }
+});

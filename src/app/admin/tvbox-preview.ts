@@ -39,6 +39,7 @@ export function savedApproval(
       !prior ||
       !saved.keys.includes(row.key) ||
       prior.sha256 !== inspection.sha256 ||
+      prior.engine !== rule.engine ||
       prior.jar !== rule.jar ||
       prior.spider !== rule.spider ||
       prior.siteKey !== rule.siteKey ||

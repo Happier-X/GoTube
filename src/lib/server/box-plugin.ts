@@ -1,13 +1,21 @@
 import { createHash } from 'crypto';
 
 import type { BoxPreview, PhoneInspection } from '@/lib/tvbox';
-import { checkPhoneJar, MAX_PHONE_JAR_BYTES } from '@/lib/tvbox-jar';
+import {
+  checkPhoneJar,
+  checkPhoneScript,
+  MAX_PHONE_JAR_BYTES,
+  MAX_PHONE_SCRIPT_BYTES,
+} from '@/lib/tvbox-jar';
 
 import { boxResponse, publicHttp } from './box-http';
 
 // Only inspect URLs extracted from server-parsed Spider rows. Match Android's
 // download policy, including no redirects. Never load or extract plugin code.
-async function inspectPlugin(jar: string): Promise<PhoneInspection> {
+async function inspectPlugin(
+  jar: string,
+  script: boolean
+): Promise<PhoneInspection> {
   try {
     const url = new URL(jar);
     if (
@@ -27,8 +35,9 @@ async function inspectPlugin(jar: string): Promise<PhoneInspection> {
       await res.body?.cancel();
       return { error: '插件下载不完整' };
     }
-    const oversized = '插件超过 8 MiB';
-    if (Number(res.headers.get('content-length')) > MAX_PHONE_JAR_BYTES) {
+    const limit = script ? MAX_PHONE_SCRIPT_BYTES : MAX_PHONE_JAR_BYTES;
+    const oversized = script ? '脚本超过 1 MiB' : '插件超过 8 MiB';
+    if (Number(res.headers.get('content-length')) > limit) {
       await res.body.cancel();
       return { error: oversized };
     }
@@ -39,7 +48,7 @@ async function inspectPlugin(jar: string): Promise<PhoneInspection> {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_PHONE_JAR_BYTES) {
+      if (size > limit) {
         await reader.cancel();
         return { error: oversized };
       }
@@ -51,8 +60,11 @@ async function inspectPlugin(jar: string): Promise<PhoneInspection> {
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    if (script)
+      return { sha256, suggestedHosts: checkPhoneScript(bytes.buffer) };
     checkPhoneJar(bytes.buffer);
-    return { sha256: createHash('sha256').update(bytes).digest('hex') };
+    return { sha256 };
   } catch (error) {
     return {
       error:
@@ -65,6 +77,11 @@ async function inspectPlugin(jar: string): Promise<PhoneInspection> {
 
 // Cap traffic from a single untrusted subscription. Extra plugins can be
 // inspected individually using a row key and the same preview version.
+function scriptAt(preview: BoxPreview, jar: string) {
+  return preview.rows.some(
+    (r) => r.phone?.jar === jar && r.phone.engine !== undefined
+  );
+}
 function pluginUrls(preview: BoxPreview, rowKey?: string) {
   const jars = new Set<string>();
   for (const row of preview.rows) {
@@ -83,7 +100,8 @@ export async function inspectPhonePlugins(
 ) {
   const entries = await Promise.all(
     pluginUrls(preview, rowKey).map(
-      async (jar) => [jar, await inspectPlugin(jar)] as const
+      async (jar) =>
+        [jar, await inspectPlugin(jar, scriptAt(preview, jar))] as const
     )
   );
   return Object.fromEntries(entries);
@@ -103,7 +121,7 @@ export function streamBoxPreview(preview: BoxPreview, version: string) {
       send({ ...preview, version, pending });
       await Promise.all(
         pending.map(async (jar) => {
-          const inspection = await inspectPlugin(jar);
+          const inspection = await inspectPlugin(jar, scriptAt(preview, jar));
           send({ jar, inspection });
         })
       );

@@ -65,3 +65,44 @@ export function checkPhoneJar(bytes: ArrayBuffer): void {
   if (!names.has('classes.dex'))
     throw new Error('缺少 classes.dex，请选择 Android 版插件');
 }
+
+// Inspection never evaluates code. Extract only domain suggestions for the
+// owner to review. A rule cannot grant itself any network access.
+export const MAX_PHONE_SCRIPT_BYTES = 1024 * 1024;
+export function checkPhoneScript(bytes: ArrayBuffer) {
+  if (bytes.byteLength > MAX_PHONE_SCRIPT_BYTES)
+    throw new Error('脚本超过 1 MiB');
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim();
+  } catch {
+    throw new Error('脚本必须使用 UTF-8 编码');
+  }
+  if (
+    !text ||
+    text.startsWith('<') ||
+    text.includes('\0') ||
+    !/\b(?:rule|function|search|searchContent|__jsEvalReturn|export)\b/.test(
+      text
+    )
+  )
+    throw new Error('未找到兼容的 JS 规则');
+  const domains = new Set<string>();
+  for (const match of text.match(
+    /https:\/\/[a-z0-9.-]+(?=[:/?#'"\s\x60]|$)/gi
+  ) || []) {
+    try {
+      const host = new URL(match).hostname;
+      if (
+        /^[a-z0-9.-]{1,245}\.[a-z]{2,}$/.test(host) &&
+        !/\.(local|localhost|internal)$/.test(host) &&
+        !host.includes('..')
+      )
+        domains.add(host);
+      if (domains.size >= 12) break;
+    } catch {
+      continue;
+    }
+  }
+  return Array.from(domains);
+}

@@ -92,7 +92,7 @@ abstract class SpiderServiceBase extends Service {
             if (!url.isHttps() || url.port() != 443 || !url.username().isEmpty() ||
                     !url.password().isEmpty() || !allowed.contains(url.host())) throw new Failure("denied");
             okhttp3.Call call = client.newCall(req);
-            if (limit == JAR_LIMIT) call.timeout().timeout(18, TimeUnit.SECONDS);
+            if (limit != RESPONSE_LIMIT) call.timeout().timeout(18, TimeUnit.SECONDS);
             try (Response res = call.execute()) {
                 if (res.code() != 200 || res.body() == null) throw new IOException();
                 return read(res.body().byteStream(), limit);
@@ -121,20 +121,21 @@ abstract class SpiderServiceBase extends Service {
 
     private static File loadArtifact(Context ctx, JSONObject plugin) throws Exception {
         String pin = plugin.getString("sha256");
+        int limit = artifactLimit(plugin);
         if (!pin.matches("[a-f0-9]{64}")) throw new IOException();
         File folder = new File(ctx.getCacheDir(), "tvbox-pins");
         if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException();
         File file = new File(folder, pin);
         if (file.isFile()) {
             try (InputStream in = new FileInputStream(file)) {
-                if (matches(read(in, JAR_LIMIT), pin)) return file;
+                if (matches(read(in, limit), pin)) return file;
             }
             if (!file.delete()) throw new IOException();
         }
         String url = plugin.getString("jar");
         URI uri = new URI(url);
         if (uri.getQuery() != null || uri.getUserInfo() != null || uri.getFragment() != null) throw new IOException();
-        byte[] data = Network.get(url, Collections.singleton(uri.getHost()), JAR_LIMIT);
+        byte[] data = Network.get(url, Collections.singleton(uri.getHost()), limit);
         if (!matches(data, pin)) throw new Failure("digest");
         return store(folder, file, data);
     }
@@ -207,7 +208,7 @@ abstract class SpiderServiceBase extends Service {
                     if (raw != null && !raw.isEmpty() && raw.length() <= RESPONSE_LIMIT) result.complete(raw);
                     else {
                         String stage = in.readString();
-                        if (!Arrays.asList("archive","class","init","library","call","reply").contains(stage)) stage = "reply";
+                        if (!Arrays.asList("archive","class","init","library","script","timeout","call","reply").contains(stage)) stage = "reply";
                         result.completeExceptionally(new Failure(deniedRequest.get() ? "denied" : stage));
                     }
                     return true;
@@ -259,7 +260,8 @@ abstract class SpiderServiceBase extends Service {
                 IBinder callback = input.readStrongBinder();
                 String result = null, stage = "reply";
                 try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(fd)) {
-                    result = execute(read(in, JAR_LIMIT), new JSONObject(args), callback);
+                    JSONObject request = new JSONObject(args);
+                    result = execute(read(in, artifactLimit(request.getJSONObject("plugin"))), request, callback);
                 } catch (Throwable failure) {
                     if (failure instanceof Failure) stage = ((Failure)failure).stage;
                     else if (failure instanceof LinkageError) stage = "library";
@@ -279,12 +281,29 @@ abstract class SpiderServiceBase extends Service {
         };
     }
 
+    private static int artifactLimit(JSONObject plugin) {
+        return plugin.optString("engine", "").isEmpty() ? JAR_LIMIT : MoonScriptEngine.LIMIT;
+    }
+
     private String execute(byte[] jar, JSONObject args, IBinder callback) throws Exception {
         if (!Process.isIsolated()) throw new SecurityException();
         JSONObject plugin = args.getJSONObject("plugin");
         String name = plugin.getString("spider");
         if (!name.matches("[A-Za-z_][A-Za-z0-9_]{0,95}") ||
                 !matches(jar, plugin.getString("sha256"))) throw new SecurityException();
+        String engine = plugin.optString("engine", "");
+        if (!engine.isEmpty()) {
+            if (!engine.equals(name)) throw new Failure("script");
+            try {
+                return MoonScriptEngine.run(jar, args, raw -> {
+                    BrokerConnection conn = new BrokerConnection(new URL(raw), callback);
+                    try (InputStream stream = conn.getInputStream()) {
+                        return new String(read(stream, RESPONSE_LIMIT), java.nio.charset.StandardCharsets.UTF_8);
+                    }
+                });
+            } catch (MoonScriptEngine.Timeout timeout) { throw new Failure("timeout"); }
+            catch (Exception error) { throw new Failure("script"); }
+        }
         List<ByteBuffer> dex = new ArrayList<>();
         int left = 24 << 20, count = 0;
         Set<String> names = new HashSet<>();

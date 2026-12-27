@@ -29,7 +29,7 @@
 
 - 单仓支持 sites、lives，多仓支持 urls、storeHouse 和 warehouses。支持 JSON、JSON5、普通 Base64、相对地址以及独立的 M3U 和分组 TXT 直播列表。加密文件需由提供方提供可读取的配置。
 - 苹果 CMS 的 JSON 和 XML 源使用 videolist 搜索和详情接口，取直连分集。T4 使用 wd、ac=detail、ids、flag、play 等参数。
-- JS、DRPY 和网页端 Spider JAR 使用站长预先配置的独立服务。主站不会下载运行订阅指定的代码。未绑定服务的兼容 Spider JAR 可单独导入 Android 客户端。
+- 网页端的 JS、DRPY 和 Spider JAR 需要站长预先配置独立服务。未绑定服务的兼容规则可单独导入 Android 客户端。主站只检查文件并计算指纹，不执行订阅代码。
 
 ## 浏览、播放与导出
 
@@ -39,21 +39,36 @@
 
 ## Android 本地爬虫
 
-1. 站长在「TVBox 片源」预览配置。支持 `csp_类名`、`com.github.catvod.spider.类名` 和类型 3 的简单类名。将 `site.jar` 或顶层 `spider` 指向公开 HTTPS 地址，要求端口 443、无账号、无查询参数、无需重定向。文件后缀不限，内容须是根目录带有 `classes.dex` 的标准 JAR，最大 8 MiB，最多 512 个条目，解压后不超过 24 MiB。选择本地文件时浏览器会预检目录。加密包、普通 JVM JAR 和纯脚本不支持。
+1. 站长在「TVBox 片源」预览配置。支持 `csp_类名`、`com.github.catvod.spider.类名` 和类型 3 的简单类名。将 `site.jar` 或顶层 `spider` 指向公开 HTTPS 地址，要求端口 443、无账号、无查询参数、无需重定向。文件后缀不限，内容须是根目录带有 `classes.dex` 的标准 JAR，最大 8 MiB，最多 512 个条目，解压后不超过 24 MiB。选择本地文件时浏览器会预检目录。不支持加密包和普通 JVM JAR。脚本规则的要求见下文。
 2. 预览先列出片源，普通源可以直接勾选。网站按插件地址去重，在同一次请求中并行下载前 3 个插件，检查文件结构并计算 SHA-256，完成一个就显示一个。其余插件可点「识别插件」。网站不会运行插件。站长审核来源和初始化参数后，勾选「信任此版本并选中关联片源」，按需取消不需要的片源，再点击「导入所选」。同一地址的插件内容变化后需重新确认，定时更新不会替换已信任的文件指纹。自动识别不能证明插件安全。插件地址和初始化参数会发送到有权限的手机，请勿包含密钥或登录信息。
-3. 插件默认禁止联网。可勾选从初始化参数识别的 HTTPS 域名，或在「高级设置与插件详情」中填写允许访问的域名。手动填写时用逗号分隔，例如 `catalog.example.org,media.example.org`。留空时插件不能联网。如自动识别失败，可在高级设置中选择审核过的本地 JAR 计算指纹（文件不会上传），或填写可信指纹。手机专用源不参与网页搜索和站点检测。编辑用户或用户组的片源权限后，仅有权限的账号能同步。若使用权重排序，请确保目标源在前 24 个直连源中。
+3. 插件默认禁止联网。可勾选从脚本或初始化参数识别的 HTTPS 域名，或在「高级设置与插件详情」中填写允许访问的域名。手动填写时用逗号分隔，例如 `catalog.example.org,media.example.org`。留空时插件不能联网。如自动识别失败，可在高级设置中选择审核过的本地 JAR 或 JS 计算指纹（文件不会上传），或填写可信指纹。手机专用源不参与网页搜索和站点检测。编辑用户或用户组的片源权限后，仅有权限的账号能同步。若使用权重排序，请确保目标源在前 24 个直连源中。
 4. Android 10 及以上，在「设置 → 播放设置」打开「片源直连」并确认「TVBox 本地爬虫」。默认关闭，授权仅适用于当前 HTTPS 站点。搜索和播放时按需直接取插件，最多缓存 8 份，每次使用时校验。变更插件指纹、入口类、下载地址、联网域名或初始化参数须重新审核导入。
 5. 兼容 `com.github.catvod.spider` 下继承 `com.github.catvod.crawler.Spider` 的无参实现，支持 init、searchContent、detailContent、playerContent。每次调用使用独立的 Android 隔离进程，插件不能依赖上一次调用的内存状态。仅为标准 URLConnection 提供受限的 HTTPS GET，最多 5 次，每次响应上限 192 KiB。不开放任意套接字、OkHttp 直连、WebView、Cookie、私有协议或额外请求头。播放器仅接收已解析的 HTTPS 媒体地址，封面和媒体由 App 自身获取。
 
+### 手机端 JS 和 DRPY
+
+支持脚本的 Android 客户端会主动声明能力，旧版只接收已兼容的源。JS 取站点的 `api`，DRPY 只取 `ext` 指向的规则文件，不加载订阅的解释器。文件须为公开 HTTPS 的 UTF-8 `.js` 或 `.mjs`，最长 1 MiB，无查询参数和重定向。请逐个核实建议域名，勾选后再信任对应版本。
+
+- 支持同步 JS 的 search、detail、play 及对应的 searchContent、detailContent、playerContent，支持全局函数、CommonJS、简单的 export default 对象和 __jsEvalReturn。
+- DRPY 支持 searchUrl 关键词替换、基础 CSS 或 JSON 列表、二级星号单集或简单列表，以及使用 fetch 和 jsp.pdfh 的 lazy 解析。只支持搜索、详情和播放，不提供完整 drpy2 环境。
+- 每次调用都重新初始化。只允许通过 App 代理向已授权域名发送 HTTPS GET，沿用 JAR 的请求和响应限制。脚本指定的请求头不会转发。依赖登录、POST、自定义请求头、外部模块、异步接口或二次嗅探的规则需另配运行服务。
+
 ### 开发验证
 
-在 Windows 的 `apps/client` 目录运行 `./build-android.ps1` 后，可对一次性 Android 10+ 模拟器运行 `./testdata/spider/smoke.ps1 -Serial emulator-5594`（替换为实际测试模拟器序列号）。使用 Android SDK 35 和本地调试签名，测试程序自行生成离线 DEX，检查隔离、全局初始化、站点键、搜索、详情、播放、拒绝未授权请求和文件篡改。不要针对日常设备运行。
+在 Windows 的 `apps/client` 目录运行 `./build-android.ps1` 后，可对一次性 Android 10+ 模拟器运行 `./testdata/spider/smoke.ps1 -Serial emulator-5594`（替换为实际测试模拟器序列号）。使用 Android SDK 35 和本地调试签名，测试程序自行生成离线 DEX 和脚本，检查隔离、全局初始化、站点键、搜索、详情、DRPY 播放解析、拒绝未授权请求、脚本超时和文件篡改。不要针对日常设备运行。
+
+在 JDK 17 及以上可单独运行离线规则测试。将 mygo-plugin.json 指定版本的 Rhino、jsoup 及 org.json:json:20250517 放在本机 `build/js-check` 下，然后在 `apps/client` 运行以下 PowerShell 命令。
+
+```powershell
+javac -encoding UTF-8 --release 17 -cp "build/js-check/*" -d build/js-check MoonScriptEngine.java testdata/spider/ScriptProbe.java
+java -cp "build/js-check;build/js-check/*" dev.mygo.ScriptProbe
+```
 
 手机搜索一次后，可在「设置 → 播放设置 → 查看本机插件状态」查看当前账号各插件源的最近一次结果。此操作只读本机状态，不会触发新请求。首次下载时共用相同指纹的请求会合并。正在加载、忙碌或网络超时可以重试。指纹不符时应由站长重新审核插件。若提示依赖不兼容，可能需要改用独立运行服务。
 
 手机端参考了 [MyDouyin 的 Android 插件加载](https://github.com/margbug01/MyDouyin/blob/main/tv/android/app/src/main/java/dev/margbug/mydouyin/tv/core/LocalSpider.kt) 和 [调用状态管理](https://github.com/margbug01/MyDouyin/blob/main/internal/tvbox/android_spider.go)。GoTube 在隔离进程中先调用可选的静态 `Init.init(Context/Application)`，再构造爬虫、设置原订阅的 `siteKey` 并调用实例初始化。插件需要原生库、跨调用状态、额外联网方式时仍可能无法运行。
 
-## JS、DRPY 和 Spider JAR
+## 为网页端或不兼容的规则配置独立服务
 
 在隔离环境中部署并审核相应规则。为每个源准备一个固定接口，限制服务可访问的网络和文件，避免挂载主站配置、密钥或 Docker 套接字。不要将服务管理接口暴露到公网。
 

@@ -43,7 +43,7 @@ func (sc *sourceScope) bootstrap(ctx context.Context, c *apiClient) bool {
 	if direct {
 		path += "&direct=1"
 		if c.spiderEnabled() {
-			path += "&spider=1"
+			path += "&spider=1&js=1"
 		}
 	}
 	cfg, err := requestJSON[phoneBootstrap](ctx, c, path)

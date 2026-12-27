@@ -125,7 +125,7 @@ func (a *app) playbackOptions(phone bool) {
 				confirm.Set(true)
 			}
 		})
-		ui.Text("Android 10 及以上可用。需开启片源直连，仅对当前站点有效。").Style(mutedStyle)
+		ui.Text("Android 10 及以上支持 JAR、DRPY 和 JS。需开启片源直连，仅对当前站点有效。").Style(mutedStyle)
 		ui.Show(func() bool { return trusted.Get() && direct.Get() }, func() {
 			summary := ui.NewSignal("")
 			ui.Button("查看本机插件状态").Style(touchStyle).OnClick(func() {

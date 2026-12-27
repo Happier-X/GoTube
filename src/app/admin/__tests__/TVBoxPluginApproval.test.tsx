@@ -210,3 +210,48 @@ it('ignores a late approval for a previous preview of the same plugin', async ()
   expect(trust()).not.toBeChecked();
   expect(screen.getByLabelText(/电影站/)).toBeDisabled();
 });
+
+it('asks for separate host approval before importing a DRPY rule', async () => {
+  const ruleUrl = 'https://cdn.example/demo.js';
+  const call = jest
+    .fn()
+    .mockResolvedValueOnce(
+      reply({
+        version: 'snapshot',
+        folders: [],
+        rows: [
+          {
+            ...row,
+            kind: 'drpy',
+            phone: {
+              ...phone,
+              jar: ruleUrl,
+              engine: 'drpy',
+              spider: 'drpy',
+              ext: '',
+            },
+          },
+        ],
+        inspections: {
+          [ruleUrl]: { sha256, suggestedHosts: ['demo.example'] },
+        },
+      })
+    )
+    .mockResolvedValueOnce(reply({ count: 1 }));
+  const source = await open(call);
+  expect(screen.getByText(/DRPY · cdn.example/)).toBeVisible();
+  expect(screen.queryByText(/需绑定独立运行服务/)).toBeNull();
+  const domain = screen.getByLabelText('demo.example');
+  expect(domain).not.toBeChecked();
+  expect(source).toBeDisabled();
+  fireEvent.click(domain);
+  fireEvent.click(trust());
+  expect(source).toBeChecked();
+  fireEvent.click(screen.getByText('导入所选 (1)'));
+  await waitFor(() => expect(call).toHaveBeenCalledTimes(2));
+  expect(JSON.parse(call.mock.calls[1][1].body)).toMatchObject({
+    action: 'import',
+    keys: ['one'],
+    pins: { [ruleUrl]: { sha256, hosts: ['demo.example'] } },
+  });
+});

@@ -8,12 +8,16 @@ export type BoxKind =
   | 'live'
   | 'unknown';
 export type PhoneRule = {
+  // The original jar field is the pinned artifact URL for all Android engines.
+  engine?: 'drpy' | 'js';
   jar: string;
   spider: string;
   siteKey: string;
   ext: string;
 };
-export type PhoneInspection = { sha256: string } | { error: string };
+export type PhoneInspection =
+  | { sha256: string; suggestedHosts?: string[] }
+  | { error: string };
 export type PhoneApproval = { sha256: string; hosts: string[] };
 export type PhoneSpider = PhoneRule & PhoneApproval;
 export const phoneApi = 'https://mobile.tvbox.invalid/';

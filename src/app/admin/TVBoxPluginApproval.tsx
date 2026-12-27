@@ -1,7 +1,12 @@
 import { useState } from 'react';
 
 import type { BoxRow, PhoneApproval, PhoneInspection } from '@/lib/tvbox';
-import { checkPhoneJar, MAX_PHONE_JAR_BYTES } from '@/lib/tvbox-jar';
+import {
+  checkPhoneJar,
+  checkPhoneScript,
+  MAX_PHONE_JAR_BYTES,
+  MAX_PHONE_SCRIPT_BYTES,
+} from '@/lib/tvbox-jar';
 
 const field = 'w-full rounded-lg border border-white/10 bg-black/20 px-3 py-2';
 
@@ -60,7 +65,16 @@ export default function TVBoxPluginApproval({
   const valid = /^[a-f0-9]{64}$/.test(sha256);
   const changed = previous && valid && previous.sha256 !== sha256;
   const hosts = Array.from(new Set(hostText.split(/[,，\s]+/).filter(Boolean)));
-  const suggestions = suggestedHosts(rows);
+  const engine = rows[0]?.phone?.engine;
+  const scripts = !!engine;
+  const suggestions = Array.from(
+    new Set([
+      ...(inspection && 'suggestedHosts' in inspection
+        ? inspection.suggestedHosts || []
+        : []),
+      ...suggestedHosts(rows),
+    ])
+  ).slice(0, 12);
   const invalidHost = hosts.some(
     (host) =>
       !/^[a-z0-9.-]{1,245}\.[a-z]{2,}$/.test(host) ||
@@ -80,9 +94,11 @@ export default function TVBoxPluginApproval({
     updateManual('');
     setBusy(true);
     try {
-      if (file.size > MAX_PHONE_JAR_BYTES) throw new Error('插件超过 8 MiB');
+      if (file.size > (scripts ? MAX_PHONE_SCRIPT_BYTES : MAX_PHONE_JAR_BYTES))
+        throw new Error(scripts ? '脚本超过 1 MiB' : '插件超过 8 MiB');
       const bytes = await file.arrayBuffer();
-      checkPhoneJar(bytes);
+      if (scripts) checkPhoneScript(bytes);
+      else checkPhoneJar(bytes);
       const digest = await crypto.subtle.digest('SHA-256', bytes);
       setManual(
         Array.from(new Uint8Array(digest), (x) =>
@@ -115,6 +131,7 @@ export default function TVBoxPluginApproval({
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <div className='min-w-0'>
           <span className='break-all font-semibold'>
+            {engine ? engine.toUpperCase() + ' · ' : ''}
             {new URL(jar).hostname}
           </span>
           <span className='ml-2 text-xs text-zinc-400'>
@@ -140,6 +157,11 @@ export default function TVBoxPluginApproval({
         </span>
       </div>
       <p className='truncate text-xs text-zinc-400'>{names}</p>
+      {scripts && (
+        <p className='text-xs text-zinc-400'>
+          需要支持 JS 的新版 Android 客户端。脚本仅在手机隔离进程中运行。
+        </p>
+      )}
       {!valid && manual === undefined && (
         <div className='flex flex-wrap items-center gap-2'>
           {inspection && 'error' in inspection && (
@@ -229,7 +251,7 @@ export default function TVBoxPluginApproval({
             </button>
           )}
           <label className='block'>
-            使用本地文件计算指纹（不上传，最大 8 MiB）
+            使用本地文件计算指纹（不上传，最大 {scripts ? '1' : '8'} MiB）
             <input
               type='file'
               className='mt-2 block w-full'

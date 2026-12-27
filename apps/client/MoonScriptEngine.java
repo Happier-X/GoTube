@@ -1,0 +1,201 @@
+package dev.mygo;
+
+import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Element;
+import org.mozilla.javascript.BaseFunction;
+import org.mozilla.javascript.Context;
+import org.mozilla.javascript.ContextFactory;
+import org.mozilla.javascript.ScriptRuntime;
+import org.mozilla.javascript.Scriptable;
+import org.mozilla.javascript.ScriptableObject;
+
+/** Runs a single pinned rule in the isolated service. No shared state between calls. */
+final class MoonScriptEngine {
+    static final int LIMIT = 1 << 20;
+    interface Fetch { String get(String url) throws Exception; }
+    static final class Timeout extends Error {}
+
+    private static final class Budget extends ContextFactory {
+        final long start = System.nanoTime();
+        int remaining = 5_000_000;
+
+        @Override protected void observeInstructionCount(Context cx, int count) {
+            remaining -= count;
+            if (remaining < 0 || System.nanoTime() - start > 4_800_000_000L) throw new Timeout();
+        }
+    }
+
+    private static String url(String base, String path) {
+        URI uri = URI.create(base).resolve(path);
+        if (!"https".equals(uri.getScheme()) || uri.getHost() == null ||
+                uri.getUserInfo() != null || uri.getPort() != -1) throw new IllegalArgumentException();
+        return uri.toASCIIString();
+    }
+
+    private static String select(String html, String query, boolean all) {
+        if (html.length() > LIMIT || query.length() > 512) throw new IllegalArgumentException();
+        org.jsoup.nodes.Document doc = Jsoup.parse(html);
+        int cut = query.lastIndexOf("&&");
+        String attr = all ? "" : query.substring(cut < 0 ? 0 : cut + 2).trim();
+        String css = (all ? query : cut < 0 ? "" : query.substring(0, cut)).replace("&&", " ").trim();
+        if (all) {
+            JSONArray list = new JSONArray();
+            int size = 0;
+            for (Element item : doc.select(css)) {
+                String s = item.outerHtml();
+                size += s.length();
+                if (size > LIMIT) throw new IllegalArgumentException();
+                list.put(s);
+                if (list.length() >= 100) break;
+            }
+            return list.toString();
+        }
+        Element item = css.isEmpty() ? doc.body().children().first() : doc.selectFirst(css);
+        if (item == null) return "";
+        if ("Text".equalsIgnoreCase(attr)) return item.text();
+        if ("Html".equalsIgnoreCase(attr)) return item.html();
+        return item.attr(attr);
+    }
+
+    // Only strings cross this boundary. All network requests still go through
+    // the parent process's exact host list, DNS validation and request budget.
+    private static BaseFunction bridge(Scriptable scope, Fetch fetch) {
+        return new BaseFunction(scope, ScriptableObject.getFunctionPrototype(scope)) {
+            @Override public Object call(Context cx, Scriptable global, Scriptable self, Object[] args) {
+                if (args.length != 3) throw ScriptRuntime.typeError("arguments");
+                String op = Context.toString(args[0]);
+                String raw = Context.toString(args[1]);
+                String key = Context.toString(args[2]);
+                try {
+                    switch (op) {
+                        case "get": return fetch.get(url("", raw));
+                        case "join": return url(raw, key);
+                        case "one": return select(raw, key, false);
+                        case "all": return select(raw, key, true);
+                        default: throw new IllegalArgumentException();
+                    }
+                } catch (Exception failure) { throw ScriptRuntime.typeError("rule operation failed"); }
+            }
+        };
+    }
+
+    static String run(byte[] bytes, JSONObject args, Fetch fetch) throws Exception {
+        JSONObject plugin = args.getJSONObject("plugin");
+        String engine = plugin.getString("engine");
+        if (bytes.length > LIMIT || !("drpy".equals(engine) || "js".equals(engine)))
+            throw new IllegalArgumentException();
+        String source = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+            .replaceFirst("^\uFEFF", "")
+            .replaceFirst("(?m)^\\s*export\\s+default\\s+", "module.exports = ")
+            .replaceAll("(?m)^\\s*export\\s+(?=function\\s+)", "");
+        JSONObject input = new JSONObject().put("op", args.getString("op"))
+            .put("value", args.getString("value")).put("flag", args.optString("flag", ""))
+            .put("ext", plugin.optString("ext", "")).put("siteKey", plugin.optString("siteKey", ""));
+        try (Context cx = new Budget().enterContext()) {
+            cx.setLanguageVersion(Context.VERSION_ES6);
+            cx.setInterpretedMode(true);
+            cx.setMaximumInterpreterStackDepth(128);
+            cx.setInstructionObserverThreshold(10000);
+            cx.setClassShutter(name -> false);
+            ScriptableObject scope = cx.initSafeStandardObjects();
+            int attrs = ScriptableObject.READONLY | ScriptableObject.PERMANENT | ScriptableObject.DONTENUM;
+            scope.defineProperty("__bridge", bridge(scope, fetch), attrs);
+            scope.defineProperty("__params", input.toString(), attrs);
+            cx.evaluateString(scope, HELPERS, "helpers", 1, null);
+            Object result = cx.evaluateString(scope, source + "\n;__dispatch(JSON.parse(__params));", "rule", 1, null);
+            if (!(result instanceof CharSequence) || ((CharSequence)result).length() > 192 * 1024)
+                throw new IllegalArgumentException();
+            return result.toString();
+        }
+    }
+
+    // A deliberately small synchronous TVBox interface. The subscription's
+    // interpreter, imports and request headers are never loaded or forwarded.
+    private static final String HELPERS = """
+        var module = {exports:{}}, exports = module.exports;
+        var IOS_UA = '', MOBILE_UA = '', PC_UA = '', fetch_params = {headers:{}};
+        function fetch(raw, opts) {
+            if (opts && ((opts.method && String(opts.method).toUpperCase() !== 'GET') || opts.body))
+                throw Error('GET only');
+            return __bridge('get',raw,'');
+        }
+        var request = fetch;
+        function req(raw, opts) { return {content:fetch(raw,opts),code:200,headers:{}}; }
+        function urljoin(base,path) { return path ? __bridge('join',base,path) : ''; }
+        function pdfa(html,css) { return JSON.parse(__bridge('all',html,css)); }
+        function pdfh(html,css) { return css ? __bridge('one',html,css) : ''; }
+        function pd(html,css,base) { return urljoin(base || rule.host,pdfh(html,css)); }
+        var jsp = {pdfa:pdfa,pdfh:pdfh,pd:pd};
+        function __search(r,word) {
+            var path = r.searchUrl.split('**').join(encodeURIComponent(word)).split('fypage').join('1');
+            var base = urljoin(r.host,path), html = fetch(base);
+            var fields = (!r.搜索 || r.搜索 === '*' ? r.一级 : r.搜索).split(';');
+            var json = fields[0].indexOf('json:') === 0;
+            function read(obj,path) {
+                return path.split('.').reduce(function(v,k){return v == null ? '' : v[k];},obj);
+            }
+            var items = json ? read(JSON.parse(html),fields[0].slice(5)) : pdfa(html,fields[0]);
+            var list = [];
+            items.slice(0,100).forEach(function(row) {
+                function field(i) { return json ? read(row,fields[i]) : pdfh(row,fields[i]); }
+                var title = field(1), link = field(4);
+                if (!title || link == null || link === '') return;
+                var path = String(link);
+                if (r.detailUrl && !/^(https:|\\/)/.test(path)) path = r.detailUrl.split('fyid').join(path);
+                var page = urljoin(base,path), pic = '';
+                try { pic = urljoin(base,field(2)); } catch (ignored) {}
+                list.push({vod_id:JSON.stringify([page,title,pic]),vod_name:title,vod_pic:pic,
+                           vod_remarks:String(field(3) || '')});
+            });
+            return {list:list};
+        }
+        function __detail(r,id) {
+            var data = JSON.parse(id), page = data[0], spec = r.二级;
+            var row = {vod_id:id,vod_name:data[1],vod_pic:data[2],vod_play_from:r.title || '默认'};
+            if (spec === '*') row.vod_play_url = '正片$' + page;
+            else {
+                var html = fetch(page);
+                row.vod_content = pdfh(html,spec.content);
+                row.vod_play_url = pdfa(html,spec.lists.replace(/#id/g,'0')).map(function(a) {
+                    return pdfh(a,'Text').replace(/[$#]/g,'') + '$' + pd(a,'href',page);
+                }).join('#');
+            }
+            return {list:[row]};
+        }
+        function __lazy(r,input) {
+            if (r.lazy) {
+                if (typeof r.lazy !== 'string' || r.lazy.indexOf('js:') !== 0) throw Error('lazy');
+                eval(r.lazy.slice(3));
+            } else if (r.play_parse) throw Error('missing lazy');
+            return input;
+        }
+        function __dispatch(p) {
+            var value = p.value, result;
+            if (typeof rule !== 'undefined' && rule.searchUrl) {
+                if (p.op === 'search') result = __search(rule,value);
+                if (p.op === 'detail') result = __detail(rule,value);
+                if (p.op === 'play') result = __lazy(rule,value);
+            } else {
+                var api = typeof __jsEvalReturn === 'function' ? __jsEvalReturn() : module.exports;
+                if (!api.search && !api.searchContent && !api.detail && !api.detailContent &&
+                    !api.play && !api.playerContent) api = this;
+                if (typeof api.init === 'function') api.init(p.ext,p.siteKey);
+                if (p.op === 'search') result = (api.search || api.searchContent).call(api,value,false,1);
+                if (p.op === 'detail') result = api.detail ? api.detail(value) : api.detailContent([value]);
+                if (p.op === 'play') result = (api.play || api.playerContent).call(api,p.flag,value,[]);
+            }
+            if (typeof result === 'string') {
+                if (p.op === 'play' && result.indexOf('https://') === 0) result = {parse:0,url:result};
+                else result = JSON.parse(result);
+            }
+            if (Array.isArray(result)) result = {list:result};
+            if (p.op === 'play' ? !(result && result.url) : !Array.isArray(result.list)) throw Error('result');
+            return JSON.stringify(result);
+        }
+        """;
+}

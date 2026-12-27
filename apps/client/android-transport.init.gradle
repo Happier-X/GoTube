@@ -16,3 +16,26 @@ if (generatedManifest && appId in ['com.moontvplus.phone', 'com.moontvplus.mygo.
     if (xml.count(host) != 1) throw new GradleException('Unexpected MyGo activity manifest')
     if (!xml.contains(pip)) manifest.setText(xml.replace(host, host + ' ' + pip), 'UTF-8')
 }
+
+// Rhino's optional JavaBean-to-JSON converter references desktop-only classes.
+// GoTube exposes no Java beans to rules. Keep Rhino's reflective built-ins.
+if (appId in ['com.moontvplus.phone', 'com.moontvplus.mygo.preview']) {
+    gradle.beforeProject { project ->
+        project.pluginManager.withPlugin('com.android.application') {
+            def rules = new File(project.buildDir, 'gotube-script.pro')
+            rules.parentFile.mkdirs()
+            rules.text = '''-dontwarn java.beans.BeanDescriptor
+-dontwarn java.beans.BeanInfo
+-dontwarn java.beans.IntrospectionException
+-dontwarn java.beans.Introspector
+-dontwarn java.beans.PropertyDescriptor
+-keep class org.mozilla.javascript.jdk18.VMBridge_jdk18 { *; }
+-keep class org.mozilla.javascript.typedarrays.Native* { *; }
+-keep class org.mozilla.javascript.Native* { *; }
+-keep class org.mozilla.javascript.regexp.** { *; }
+-keep class org.mozilla.javascript.Interpreter { *; }
+'''
+            project.android.buildTypes.getByName('release').proguardFile(rules)
+        }
+    }
+}

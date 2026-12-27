@@ -92,7 +92,7 @@ func (c *apiClient) refreshDirectPlan(ctx context.Context) {
 	defer cancel()
 	path := "/api/search/plan"
 	if c.spiderEnabled() {
-		path += "?spider=1"
+		path += "?spider=1&js=1"
 	}
 	plan, err := requestJSON[cmsPlan](check, c, path)
 	enabled := c.directEnabled()

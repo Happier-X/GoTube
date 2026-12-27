@@ -88,6 +88,22 @@ describe('Android plugin inspection', () => {
   afterEach(() => {
     global.fetch = original;
   });
+  it('inspects a pinned script as text and only suggests domains', async () => {
+    const url = 'https://cdn.example/demo.js';
+    const row = phoneRow('demo', url);
+    row.kind = 'drpy';
+    row.phone = { ...row.phone!, engine: 'drpy', spider: 'drpy' };
+    const data = Buffer.from(
+      "throw Error(); var rule={host:'https://media.example',pic:'https://127.0.0.1'};"
+    );
+    (global.fetch as jest.Mock).mockResolvedValueOnce(response(data));
+    const result = await inspectPhonePlugins({ folders: [], rows: [row] });
+    expect(result[url]).toEqual({
+      sha256: createHash('sha256').update(data).digest('hex'),
+      suggestedHosts: ['media.example'],
+    });
+    expect(row.phone).not.toHaveProperty('hosts');
+  });
   it('measures the actual binary once per address regardless of suffix, and never uses a feed-supplied digest', async () => {
     const { data } = archive('classes.dex');
     const fetchMock = global.fetch as jest.Mock;

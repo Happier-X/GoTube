@@ -5,6 +5,7 @@
       "sources": [
         "MoonAndroidPlugin.kt",
         "MoonSpiderService.java",
+        "MoonScriptEngine.java",
         "Spider.kt",
         "MoonUpdate.kt",
         "MoonMediaTracks.java",
@@ -32,6 +33,8 @@
       ],
       "dependencies": [
         "com.squareup.okhttp3:okhttp:4.12.0",
+        "org.mozilla:rhino:1.8.1",
+        "org.jsoup:jsoup:1.21.2",
         "io.getstream:stream-webrtc-android:1.3.10",
         "io.github.peerless2012:ass-kt:0.5.1"
       ],

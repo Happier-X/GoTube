@@ -144,16 +144,25 @@ export function parseBox(
       const spider = api
         .replace(/^csp_/, '')
         .replace(/^com\.github\.catvod\.spider\./, '');
+      // DRPY runs the referenced rule with our bundled helpers, never the feed's interpreter.
+      const engine = kind === 'jar' ? undefined : kind;
       const phone =
-        kind === 'jar' &&
+        (!engine || ((engine === 'js' || !!ext) && /\.m?js$/i.test(jar))) &&
         !runtimeEndpoint(key) &&
-        /^[a-zA-Z_][a-zA-Z0-9_]{0,95}$/.test(spider) &&
+        (engine || /^[a-zA-Z_][a-zA-Z0-9_]{0,95}$/.test(spider)) &&
         id.length <= 256 &&
         jar.startsWith('https://') &&
         !new URL(jar).port &&
-        !new URL(jar).search &&
+        !jar.includes('?') &&
+        /^[a-z0-9.-]{1,245}\.[a-z]{2,}$/.test(new URL(jar).hostname) &&
         init.length <= 4096
-          ? { jar, spider, siteKey: id, ext: init }
+          ? {
+              jar,
+              ...(engine ? { engine } : {}),
+              spider: engine || spider,
+              siteKey: id,
+              ext: engine === 'drpy' ? '' : init,
+            }
           : undefined;
       add(
         kind,
@@ -403,6 +412,7 @@ export function mergeBox(
     if (pin) {
       if (
         !row.phone ||
+        pin.engine !== row.phone.engine ||
         pin.jar !== row.phone.jar ||
         pin.spider !== row.phone.spider ||
         pin.siteKey !== row.phone.siteKey ||

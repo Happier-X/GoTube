@@ -8,6 +8,12 @@ import (
 )
 
 func TestPhoneSpiderFlow(t *testing.T) {
+	for _, kind := range []string{"jar", "js", "drpy"} {
+		t.Run(kind, func(t *testing.T) { testPhoneSpiderFlow(t, kind) })
+	}
+}
+
+func testPhoneSpiderFlow(t *testing.T, kind string) {
 	c := newAPIClient("https://site.example", "token")
 	c.direct = newDirectCatalog()
 	store := &deviceStore{dir: t.TempDir()}
@@ -18,19 +24,24 @@ func TestPhoneSpiderFlow(t *testing.T) {
 	if err := store.saveSettings(settings{TrustedSpiderSite: c.base}); err != nil {
 		t.Fatal(err)
 	}
-	const key = "tb_jar_0123456789abcdefabcd"
-	const jar = "https://plugin.example/provider.jar"
+	key := "tb_" + kind + "_0123456789abcdefabcd"
+	jar := "https://plugin.example/provider.jar"
+	name, engine := "Demo", ""
+	if kind != "jar" {
+		name, engine = kind, kind
+		jar = "https://plugin.example/provider.js"
+	}
 	calls := 0
 	c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path != "/api/search/plan" || r.URL.Query().Get("spider") != "1" {
+		if r.URL.Path != "/api/search/plan" || r.URL.Query().Get("spider") != "1" || r.URL.Query().Get("js") != "1" {
 			t.Error("server received a phone-only query", r.URL)
 			return updateResponse(500, ""), nil
 		}
-		return updateResponse(200, `{"version":1,"server":false,"sources":[{"key":"`+key+`","name":"本地","api":"","plugin":{"jar":"`+jar+`","sha256":"`+strings.Repeat("a", 64)+`","hosts":["media.example"],"spider":"Demo","ext":"test"}}]}`), nil
+		return updateResponse(200, `{"version":1,"server":false,"sources":[{"key":"`+key+`","name":"本地","api":"","plugin":{"jar":"`+jar+`","sha256":"`+strings.Repeat("a", 64)+`","hosts":["media.example"],"engine":"`+engine+`","spider":"`+name+`","ext":"test"}}]}`), nil
 	})
 	c.direct.runSpider = func(ctx context.Context, p phoneSpider, op, value, flag string) (string, error) {
 		calls++
-		if p.Spider != "Demo" || p.Ext != "test" || p.Jar != jar {
+		if p.Spider != name || p.Engine != engine || p.Ext != "test" || p.Jar != jar {
 			t.Error(p)
 		}
 		switch op {

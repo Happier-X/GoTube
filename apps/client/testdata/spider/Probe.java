@@ -48,12 +48,43 @@ public class Probe extends Instrumentation {
                 plugin.put("spider","Example");
                 check(plugin,"search","film","issue:download");
             } finally { local.delete(); }
+            scriptChecks(dir,"js");
+            scriptChecks(dir,"drpy");
             data.putString("result","SPIDER_SMOKE_OK");
             finish(-1,data);
         } catch (Throwable t) {
             data.putString("error",android.util.Log.getStackTraceString(t));
             finish(0,data);
         }
+    }
+    private void scriptChecks(File dir, String engine) throws Exception {
+        String script = "function search(w){if(typeof Packages!='undefined')throw Error();"
+            + "if(w=='denied')fetch('https://blocked.invalid/');"
+            + "if(w=='loop')while(true){};"
+            + "return [{vod_name:pdfh('<div>film</div>','div&&Text'),vod_id:w}];}"
+            + "function play(f,v){return 'https://example.org/'+v;}";
+        if ("drpy".equals(engine)) script = "var rule={searchUrl:'/search?q=**',"
+            + "lazy:\"js:input=jsp.pdfh(input,'body&&#clip&&video-src');\"};";
+        byte[] bytes = script.getBytes("UTF-8");
+        StringBuilder pin = new StringBuilder();
+        for (byte b : MessageDigest.getInstance("SHA-256").digest(bytes))
+            pin.append(String.format("%02x", b & 255));
+        File local = new File(dir, pin.toString());
+        if (!local.createNewFile()) throw new IOException("fixture already present");
+        try {
+            try (OutputStream out = new FileOutputStream(local)) { out.write(bytes); }
+            JSONObject plugin = new JSONObject().put("jar","https://test.invalid/demo.js")
+                .put("sha256",pin.toString()).put("hosts",new JSONArray()).put("engine",engine).put("spider",engine);
+            if ("drpy".equals(engine)) {
+                check(plugin,"play","<div id=clip video-src='https://example.org/film.mp4'></div>",
+                    "{\"parse\":0,\"url\":\"https://example.org/film.mp4\"}");
+                return;
+            }
+            check(plugin,"search","123","{\"list\":[{\"vod_name\":\"film\",\"vod_id\":\"123\"}]}");
+            check(plugin,"play","film.mp4","{\"parse\":0,\"url\":\"https://example.org/film.mp4\"}");
+            check(plugin,"search","denied","issue:denied");
+            check(plugin,"search","loop","issue:timeout");
+        } finally { local.delete(); }
     }
     private void check(JSONObject plugin,String op,String value,String expected) throws Exception {
         JSONObject args = new JSONObject().put("plugin",plugin).put("op",op).put("flag","hls").put("value",value);

@@ -17,10 +17,12 @@ export async function GET(request: NextRequest) {
     ),
     getConfig(),
   ]);
-  const plan = mobileSources(sites, config);
-  const server =
-    plan.sources.length !== sites.length ||
-    !plan.sources.length;
+  const plan = mobileSources(
+    sites,
+    config,
+    request.nextUrl.searchParams.get('js') === '1'
+  );
+  const server = plan.sources.length !== sites.length || !plan.sources.length;
   return NextResponse.json(
     { version: 1, ...plan, server },
     { headers: { 'Cache-Control': 'private, no-store' } }
