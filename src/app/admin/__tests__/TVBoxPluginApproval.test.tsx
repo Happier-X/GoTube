@@ -51,7 +51,7 @@ function preview(inspection: PhoneInspection, rows = [row]) {
     inspections: { [jar]: inspection },
   });
 }
-const trust = () => screen.getByLabelText('信任此版本并选中关联片源');
+const trust = () => screen.getByLabelText('选中此版本及关联片源');
 async function open(call: jest.Mock, subs?: BoxSubscription[]) {
   global.fetch = call;
   render(<TVBoxPanel refresh={jest.fn()} subs={subs} />);
@@ -64,24 +64,27 @@ async function open(call: jest.Mock, subs?: BoxSubscription[]) {
 afterEach(() => {
   global.fetch = original;
 });
-it('requires explicit trust once per plugin and submits only the selected rows with no implicit network grants', async () => {
+it('preselects a verified plugin and its domains, leaving final consent and edits to the owner', async () => {
   const call = jest
     .fn()
     .mockResolvedValueOnce(preview({ sha256 }, [row, second]))
     .mockResolvedValueOnce(reply({ success: true }));
   const first = await open(call);
-  expect(first).toBeDisabled();
+  expect(first).toBeChecked();
   expect(
     screen.getByText('高级设置与插件详情').parentElement
   ).not.toHaveAttribute('open');
-  expect(screen.getByLabelText('catalog.example')).not.toBeChecked();
-  expect(screen.getByText('导入所选 (0)')).toBeDisabled();
-  fireEvent.click(trust());
+  expect(screen.getByLabelText('catalog.example')).toBeChecked();
+  expect(screen.getByText('信任插件并导入 (2)')).toBeEnabled();
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(trust()).toBeChecked();
   expect(first).toBeChecked();
   const other = screen.getByLabelText(/电视站/);
   expect(other).toBeChecked();
   fireEvent.click(other);
-  fireEvent.click(screen.getByText('导入所选 (1)'));
+  fireEvent.click(screen.getByLabelText('catalog.example'));
+  expect(other).not.toBeChecked();
+  fireEvent.click(screen.getByText('信任插件并导入 (1)'));
   await screen.findByText('已同步 1 个源');
   expect(JSON.parse(call.mock.calls[1][1].body)).toMatchObject({
     action: 'import',
@@ -89,7 +92,7 @@ it('requires explicit trust once per plugin and submits only the selected rows w
     pins: { [jar]: { sha256, hosts: [] } },
   });
 });
-it('never transfers trust after the plugin changes or network access is edited', async () => {
+it('never transfers trust to a changed plugin', async () => {
   const call = jest
     .fn()
     .mockResolvedValueOnce(preview({ sha256 }))
@@ -101,12 +104,10 @@ it('never transfers trust after the plugin changes or network access is edited',
   await screen.findByText('插件版本已变更，请重新确认');
   expect(trust()).not.toBeChecked();
   expect(screen.getByLabelText('catalog.example')).not.toBeChecked();
-  fireEvent.click(trust());
-  fireEvent.click(screen.getByLabelText('catalog.example'));
-  expect(trust()).not.toBeChecked();
+  expect(item).toBeDisabled();
   expect(screen.getByText('导入所选 (0)')).toBeDisabled();
 });
-it('keeps a failed lookup untrusted, retries by row key, and grants only explicitly chosen domains', async () => {
+it('skips a failed plugin and preselects the source on successful retry', async () => {
   const call = jest
     .fn()
     .mockResolvedValueOnce(preview({ error: '插件下载失败' }))
@@ -123,10 +124,9 @@ it('keeps a failed lookup untrusted, retries by row key, and grants only explici
     rowKey: 'one',
     version: 'snapshot',
   });
-  expect(item).toBeDisabled();
-  fireEvent.click(screen.getByLabelText('catalog.example'));
-  fireEvent.click(trust());
-  fireEvent.click(screen.getByText('导入所选 (1)'));
+  expect(item).toBeChecked();
+  expect(screen.getByLabelText('catalog.example')).toBeChecked();
+  fireEvent.click(screen.getByText('信任插件并导入 (1)'));
   await screen.findByText('已同步 1 个源');
   expect(JSON.parse(call.mock.calls[2][1].body).pins[jar]).toEqual({
     sha256,
@@ -181,12 +181,14 @@ it('shows usable sources before the plugin is ready and preserves edits when the
   expect(plugin).toBeDisabled();
   expect(screen.getByText(/正在识别插件/)).toBeVisible();
   const cms = screen.getByLabelText(/普通源/);
-  fireEvent.click(cms);
-  expect(screen.getByText('导入所选 (1)')).toBeEnabled();
-  await act(async () => stream.push({ jar, inspection: { sha256 } }));
   expect(cms).toBeChecked();
-  expect(trust()).toBeEnabled();
-  expect(trust()).not.toBeChecked();
+  expect(screen.getByText('导入所选 (1)')).toBeDisabled();
+  fireEvent.click(cms);
+  await act(async () => stream.push({ jar, inspection: { sha256 } }));
+  expect(cms).not.toBeChecked();
+  expect(trust()).toBeChecked();
+  expect(plugin).toBeChecked();
+  expect(screen.getByText('信任插件并导入 (1)')).toBeEnabled();
   expect(call).toHaveBeenCalledTimes(1);
 });
 it('keeps a partial preview usable when the plugin stream stops', async () => {
@@ -211,7 +213,7 @@ it('ignores a late approval for a previous preview of the same plugin', async ()
   expect(screen.getByLabelText(/电影站/)).toBeDisabled();
 });
 
-it('asks for separate host approval before importing a DRPY rule', async () => {
+it('preselects DRPY and suggested domains without importing before confirmation', async () => {
   const ruleUrl = 'https://cdn.example/demo.js';
   const call = jest
     .fn()
@@ -242,16 +244,25 @@ it('asks for separate host approval before importing a DRPY rule', async () => {
   expect(screen.getByText(/DRPY · cdn.example/)).toBeVisible();
   expect(screen.queryByText(/需绑定独立运行服务/)).toBeNull();
   const domain = screen.getByLabelText('demo.example');
-  expect(domain).not.toBeChecked();
-  expect(source).toBeDisabled();
-  fireEvent.click(domain);
-  fireEvent.click(trust());
+  expect(domain).toBeChecked();
+  expect(call).toHaveBeenCalledTimes(1);
   expect(source).toBeChecked();
-  fireEvent.click(screen.getByText('导入所选 (1)'));
+  fireEvent.click(screen.getByText('信任插件并导入 (1)'));
   await waitFor(() => expect(call).toHaveBeenCalledTimes(2));
   expect(JSON.parse(call.mock.calls[1][1].body)).toMatchObject({
     action: 'import',
     keys: ['one'],
     pins: { [ruleUrl]: { sha256, hosts: ['demo.example'] } },
   });
+});
+
+it('keeps deselect-all in effect for pending plugins', async () => {
+  const stream = streamedPreview();
+  const plugin = await open(jest.fn().mockResolvedValueOnce(stream.reply));
+  fireEvent.click(screen.getByText('取消全选'));
+  await act(async () => stream.push({ jar, inspection: { sha256 } }));
+  expect(plugin).not.toBeChecked();
+  expect(screen.getByText('导入所选 (0)')).toBeDisabled();
+  fireEvent.click(screen.getByText('全选可导入项'));
+  expect(screen.getByText('信任插件并导入 (2)')).toBeEnabled();
 });

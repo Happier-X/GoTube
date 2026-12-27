@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { suggestedHosts } from './tvbox-preview';
 
 import type { BoxRow, PhoneApproval, PhoneInspection } from '@/lib/tvbox';
 import {
@@ -10,31 +11,6 @@ import {
 
 const field = 'w-full rounded-lg border border-white/10 bg-black/20 px-3 py-2';
 
-// Only suggest explicit HTTPS endpoints in the initialization data. A feed
-// cannot enable network access or add a domain to an existing approval.
-function suggestedHosts(rows: BoxRow[]) {
-  const hosts = new Set<string>();
-  for (const row of rows) {
-    for (const raw of row.phone?.ext.match(/https:\/\/[^\s"'<>\\]+/gi) || []) {
-      try {
-        const url = new URL(raw);
-        if (
-          !url.port &&
-          !url.username &&
-          !url.password &&
-          /^[a-z0-9.-]{1,245}\.[a-z]{2,}$/.test(url.hostname) &&
-          !/[.](local|internal|localhost)$/.test(url.hostname)
-        )
-          hosts.add(url.hostname);
-        if (hosts.size >= 12) return Array.from(hosts);
-      } catch {
-        continue;
-      }
-    }
-  }
-  return Array.from(hosts);
-}
-
 export default function TVBoxPluginApproval({
   jar,
   rows,
@@ -43,6 +19,7 @@ export default function TVBoxPluginApproval({
   approved,
   previous,
   onTrust,
+  onHosts,
   onInspect,
   setBusy,
 }: {
@@ -53,6 +30,7 @@ export default function TVBoxPluginApproval({
   approved?: PhoneApproval;
   previous?: PhoneApproval;
   onTrust: (pin?: PhoneApproval) => void;
+  onHosts: (pin: PhoneApproval) => void;
   onInspect: () => void;
   setBusy: (value: boolean) => void;
 }) {
@@ -67,22 +45,25 @@ export default function TVBoxPluginApproval({
   const hosts = Array.from(new Set(hostText.split(/[,，\s]+/).filter(Boolean)));
   const engine = rows[0]?.phone?.engine;
   const scripts = !!engine;
-  const suggestions = Array.from(
-    new Set([
-      ...(inspection && 'suggestedHosts' in inspection
-        ? inspection.suggestedHosts || []
-        : []),
-      ...suggestedHosts(rows),
-    ])
-  ).slice(0, 12);
-  const invalidHost = hosts.some(
-    (host) =>
-      !/^[a-z0-9.-]{1,245}\.[a-z]{2,}$/.test(host) ||
-      host.includes('..') ||
-      /\.(local|localhost|internal)$/.test(host)
-  );
+  const suggestions = suggestedHosts(rows, inspection);
+  const invalidDomain = (host: string) =>
+    !/^[a-z0-9.-]{1,245}\.[a-z]{2,}$/.test(host) ||
+    host.includes('..') ||
+    /\.(local|localhost|internal)$/.test(host);
+  const invalidHost = hosts.some(invalidDomain);
   function updateHosts(value: string) {
-    if (approved) onTrust();
+    const next = Array.from(
+      new Set(
+        value
+          .toLowerCase()
+          .split(/[,，\s]+/)
+          .filter(Boolean)
+      )
+    );
+    if (approved) {
+      if (next.length > 12 || next.some(invalidDomain)) onTrust();
+      else onHosts({ ...approved, hosts: next });
+    }
     setHostText(value.toLowerCase());
   }
   function updateManual(value?: string) {
@@ -144,7 +125,7 @@ export default function TVBoxPluginApproval({
           }
         >
           {approved
-            ? '已信任此版本'
+            ? '已选中'
             : changed
             ? '插件版本已变更，请重新确认'
             : valid
@@ -290,7 +271,7 @@ export default function TVBoxPluginApproval({
             onTrust(e.target.checked ? { sha256, hosts } : undefined)
           }
         />
-        信任此版本并选中关联片源
+        选中此版本及关联片源
       </label>
     </div>
   );

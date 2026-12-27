@@ -10,13 +10,21 @@ import {
 
 import { boxResponse, publicHttp } from './box-http';
 
+const concurrency = 3;
+// Keep the original three-JAR download budget across all streamed batches.
+type ScanBudget = { bytesLeft: number; deadline: number };
+const paused = { error: '本次自动识别已达上限，可单独识别' };
+
 // Only inspect URLs extracted from server-parsed Spider rows. Match Android's
 // download policy, including no redirects. Never load or extract plugin code.
 async function inspectPlugin(
   jar: string,
-  script: boolean
+  script: boolean,
+  budget?: ScanBudget
 ): Promise<PhoneInspection> {
   try {
+    if (budget && (budget.bytesLeft <= 0 || Date.now() >= budget.deadline))
+      return paused;
     const url = new URL(jar);
     if (
       publicHttp(jar) !== jar ||
@@ -47,6 +55,13 @@ async function inspectPlugin(
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (budget) {
+        budget.bytesLeft -= value.byteLength;
+        if (budget.bytesLeft < 0 || Date.now() >= budget.deadline) {
+          await reader.cancel();
+          return paused;
+        }
+      }
       size += value.byteLength;
       if (size > limit) {
         await reader.cancel();
@@ -82,12 +97,12 @@ function scriptAt(preview: BoxPreview, jar: string) {
     (r) => r.phone?.jar === jar && r.phone.engine !== undefined
   );
 }
-function pluginUrls(preview: BoxPreview, rowKey?: string) {
+function pluginUrls(preview: BoxPreview, rowKey?: string, limit = concurrency) {
   const jars = new Set<string>();
   for (const row of preview.rows) {
     if (row.phone && (rowKey === undefined || row.key === rowKey))
       jars.add(row.phone.jar);
-    if (jars.size === 3) break;
+    if (jars.size === limit) break;
   }
   if (rowKey !== undefined && !jars.size)
     throw new Error('未找到可识别的手机插件');
@@ -109,7 +124,7 @@ export async function inspectPhonePlugins(
 
 // One subscription read, followed by independent results in completion order.
 export function streamBoxPreview(preview: BoxPreview, version: string) {
-  const pending = pluginUrls(preview);
+  const pending = pluginUrls(preview, undefined, preview.rows.length);
   const encoder = new TextEncoder();
   let closed = false;
   const stream = new ReadableStream<Uint8Array>({
@@ -119,12 +134,25 @@ export function streamBoxPreview(preview: BoxPreview, version: string) {
           controller.enqueue(encoder.encode(JSON.stringify(value) + '\n'));
       }
       send({ ...preview, version, pending });
-      await Promise.all(
-        pending.map(async (jar) => {
-          const inspection = await inspectPlugin(jar, scriptAt(preview, jar));
+      const budget = {
+        bytesLeft: concurrency * MAX_PHONE_JAR_BYTES,
+        deadline: Date.now() + 20000,
+      };
+      const queue = pending.values();
+      async function worker() {
+        while (!closed) {
+          const next = queue.next();
+          if (next.done) return;
+          const jar = next.value;
+          const inspection = await inspectPlugin(
+            jar,
+            scriptAt(preview, jar),
+            budget
+          );
           send({ jar, inspection });
-        })
-      );
+        }
+      }
+      await Promise.all(pending.slice(0, concurrency).map(worker));
       if (!closed) controller.close();
     },
     cancel() {

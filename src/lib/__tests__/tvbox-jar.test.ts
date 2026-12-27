@@ -203,3 +203,37 @@ it('streams the list before downloads finish and reports the fastest plugin firs
     global.fetch = previous;
   }
 });
+
+it('streams additional plugins without exceeding three active downloads', async () => {
+  const { runInThisContext } =
+    jest.requireActual<typeof import('node:vm')>('node:vm');
+  Object.assign(
+    global,
+    runInThisContext('({ReadableStream,Response,TextEncoder})')
+  );
+  const original = global.fetch;
+  const rows = ['a', 'b', 'c', 'd', 'e'].map((key) => phoneRow(key, jar + key));
+  let active = 0,
+    high = 0;
+  const call = jest.fn().mockImplementation(async () => {
+    active++;
+    high = Math.max(high, active);
+    await Promise.resolve();
+    active--;
+    return response(archive('classes.dex').data);
+  });
+  global.fetch = call;
+  try {
+    const res = streamBoxPreview({ folders: [], rows }, 'p');
+    const [snapshot, ...results] = (await res.text())
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    expect(snapshot.pending).toEqual(rows.map((row) => row.phone!.jar));
+    expect(results).toHaveLength(5);
+    expect(results.every((row) => row.inspection.sha256)).toBe(true);
+    expect(high).toBe(3);
+  } finally {
+    global.fetch = original;
+  }
+});

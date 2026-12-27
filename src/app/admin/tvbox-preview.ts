@@ -23,6 +23,32 @@ export function groupPlugins(rows: BoxRow[]) {
   return groups;
 }
 
+export function suggestedHosts(rows: BoxRow[], inspection?: PhoneInspection) {
+  const hosts = new Set<string>(
+    inspection && 'sha256' in inspection ? inspection.suggestedHosts : []
+  );
+  for (const row of rows) {
+    for (const raw of row.phone?.ext.match(/https:\/\/[^\s"'<>\\]+/gi) || []) {
+      try {
+        const url = new URL(raw);
+        if (
+          !url.port &&
+          !url.username &&
+          !url.password &&
+          /^[a-z0-9.-]{1,245}\.[a-z]{2,}$/.test(url.hostname) &&
+          !url.hostname.includes('..') &&
+          !/[.](local|internal|localhost)$/.test(url.hostname)
+        )
+          hosts.add(url.hostname);
+        if (hosts.size >= 12) return Array.from(hosts).slice(0, 12);
+      } catch {
+        continue;
+      }
+    }
+  }
+  return Array.from(hosts).slice(0, 12);
+}
+
 // A digest alone must not grant a different class, site, or initialization data access.
 export function savedApproval(
   group: BoxRow[],
@@ -50,6 +76,26 @@ export function savedApproval(
     restored = { sha256: prior.sha256, hosts: prior.hosts };
   }
   return restored;
+}
+
+// Propose defaults only for a new subscription. A changed or previously
+// excluded plugin on an existing subscription needs a fresh decision.
+export function initialPin(
+  group: BoxRow[],
+  inspection?: PhoneInspection,
+  saved?: BoxSubscription
+): PhoneApproval | undefined {
+  if (saved) return savedApproval(group, inspection, saved);
+  if (
+    !inspection ||
+    !('sha256' in inspection) ||
+    !/^[a-f0-9]{64}$/.test(inspection.sha256)
+  )
+    return;
+  return {
+    sha256: inspection.sha256,
+    hosts: suggestedHosts(group, inspection),
+  };
 }
 
 export async function readPreview(response: Response) {

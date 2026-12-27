@@ -89,10 +89,10 @@ it('requires a reviewed plugin pin before a phone-only source can be imported', 
       target: { value: 'b'.repeat(64) },
     });
     expect(box).toBeDisabled();
-    fireEvent.click(screen.getByLabelText('信任此版本并选中关联片源'));
+    fireEvent.click(screen.getByLabelText('选中此版本及关联片源'));
     expect(box).toBeChecked();
     expect(screen.getByText('检测所选')).toBeDisabled();
-    fireEvent.click(screen.getByText('导入所选 (1)'));
+    fireEvent.click(screen.getByText('信任插件并导入 (1)'));
     await waitFor(() => expect(refresh).toHaveBeenCalled());
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({
       keys: ['spider'],
@@ -145,7 +145,8 @@ it('previews, checks and imports only selected sources', async () => {
     fireEvent.click(screen.getByText('预览订阅'));
     fireEvent.click(await screen.findByText('第一仓 ›'));
     expect(await screen.findByLabelText(/未绑定/)).toBeDisabled();
-    fireEvent.click(screen.getByText('全选可导入项'));
+    expect(screen.getByLabelText(/电影源/)).toBeChecked();
+    expect(screen.getByText('取消全选')).toBeEnabled();
     fireEvent.click(screen.getByText('检测所选'));
     await screen.findByText('响应 30 ms');
     fireEvent.click(screen.getByText('导入所选 (1)'));
@@ -155,6 +156,48 @@ it('previews, checks and imports only selected sources', async () => {
       url: 'https://site.example/sub',
       version: '2',
       keys: ['a'],
+    });
+  } finally {
+    global.fetch = original;
+  }
+});
+
+it('previews a pasted URL once and defaults to all usable VOD and live sources', async () => {
+  const original = global.fetch;
+  const url = 'https://feed.example/box';
+  const call = jest
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        version: 'v',
+        folders: [],
+        rows: [
+          { key: 'a', kind: 'cms', name: '影片' },
+          { key: 'b', kind: 'live', name: '频道' },
+          { key: 'c', kind: 'live', name: '冲突', reason: '冲突' },
+        ],
+      }),
+    })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true }) });
+  global.fetch = call;
+  try {
+    render(<TVBoxPanel refresh={jest.fn()} />);
+    fireEvent.paste(screen.getByLabelText('TVBox 订阅地址'), {
+      clipboardData: { getData: () => url },
+    });
+    expect(await screen.findByLabelText(/影片/)).toBeChecked();
+    expect(screen.getByLabelText(/频道/)).toBeChecked();
+    expect(screen.getByLabelText(/冲突/)).not.toBeChecked();
+    expect(screen.getByLabelText('定时更新')).toBeChecked();
+    expect(call).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('导入所选 (2)'));
+    await screen.findByText('已同步 2 个源');
+    expect(JSON.parse(call.mock.calls[1][1].body)).toMatchObject({
+      action: 'import',
+      url,
+      keys: ['a', 'b'],
+      auto: true,
     });
   } finally {
     global.fetch = original;
