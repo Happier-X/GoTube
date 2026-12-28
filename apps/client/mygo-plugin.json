@@ -8,6 +8,9 @@
         "MoonSpiderService.java",
         "MoonScriptEngine.java",
         "Spider.kt",
+        "SpiderDebug.kt",
+        "CatvodInit.kt",
+        "CatvodRootProxy.kt",
         "MoonUpdate.kt",
         "MoonMediaTracks.java",
         "MoonVideoEffect.kt",
@@ -40,7 +43,7 @@
         "io.github.peerless2012:ass-kt:0.5.1"
       ],
       "application": [
-        "<service android:name=\"dev.mygo.MoonSpiderService\" android:exported=\"false\" android:isolatedProcess=\"true\" android:process=\":spider\" />",
+        "<service android:name=\"dev.mygo.MoonSpiderService\" android:exported=\"false\" android:process=\":spider\" />",
         "<service android:name=\"dev.mygo.MoonInboxJob\" android:permission=\"android.permission.BIND_JOB_SERVICE\" android:exported=\"true\" />",
         "<service android:name=\"dev.mygo.MoonProjection\" android:exported=\"false\" android:foregroundServiceType=\"mediaProjection\" />"
       ]
