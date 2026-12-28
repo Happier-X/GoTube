@@ -110,8 +110,10 @@ type playRecord struct {
 }
 
 type apiError struct {
-	Status  int
-	Message string
+	Status      int
+	Message     string
+	Path        string
+	SourceParam string
 }
 
 func (e *apiError) Error() string {
@@ -411,7 +413,8 @@ func (c *apiClient) doOnce(ctx context.Context, method, path string, in any) ([]
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &apiError{Status: resp.StatusCode, Message: serverMessage(data)}
+		q := resp.Request.URL.Query()
+		return nil, &apiError{Status: resp.StatusCode, Message: serverMessage(data), Path: resp.Request.URL.Path, SourceParam: firstNonempty(q.Get("source"), q.Get("key"))}
 	}
 	return data, nil
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -121,16 +123,15 @@ func playbackFailure(err error, fallback string) string {
 		switch site.Status {
 		case 400, 403, 404:
 
-			switch site.Message {
-			case "无效的API来源", "无权使用此源":
-				return "这个片源不在当前账号可用列表中，或不支持服务端解析"
-			case "缺少必要参数", "缺少参数", "无效的 episodeIndex":
-				return "播放请求缺少影片或分集信息，请重新搜索这部影片"
+			msg := site.Message
+			if msg == "" {
+				msg = http.StatusText(site.Status)
 			}
-			if strings.HasPrefix(site.Message, "请求失败 HTTP") {
-				return "片源站接口不可用（" + site.Message + "）"
+			where := strings.TrimPrefix(site.Path, "/api") + " HTTP " + strconv.Itoa(site.Status)
+			if site.SourceParam != "" {
+				where += " [" + truncateRunes(site.SourceParam, 36) + "]"
 			}
-			return "片源或影片不可用，请刷新片源或换源"
+			return truncateRunes(msg+" · "+where, 150)
 		case 429:
 			return "片源请求过于频繁，请稍后重试"
 		case 500:
