@@ -63,7 +63,11 @@ function applyClientAdProxyToEpisodes(
   }
 
   const ua = (request.headers.get('user-agent') || '').toLowerCase();
-  if (!ua.includes('gotube app') && !ua.includes('moontvplus app') && !ua.includes('oriontv')) {
+  if (
+    !ua.includes('gotube app') &&
+    !ua.includes('moontvplus app') &&
+    !ua.includes('oriontv')
+  ) {
     return episodes;
   }
 
@@ -120,7 +124,6 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: '缺少必要参数' }, { status: 400 });
   }
 
-
   // 对于其他采集源，直接按 id 获取详情。
   try {
     const apiSites = await getAvailableApiSites(authInfo.username, specialOnly);
@@ -130,8 +133,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: '无效的API来源' }, { status: 400 });
     }
 
-    // Linked CMS sources retain the raw catalogue ID used by existing history.
-    if (id.length > 8192 || (!apiSite.tvboxKey && !/^[\w-]+$/.test(id))) {
+    // Catalogue IDs may contain slashes, dots or non-ASCII characters.
+    if (id.length > 8192 || /[\u0000-\u001f\u007f]/.test(id)) {
       return NextResponse.json({ error: '无效的视频ID格式' }, { status: 400 });
     }
     const result = await getDetailFromApiV2(apiSite, id);

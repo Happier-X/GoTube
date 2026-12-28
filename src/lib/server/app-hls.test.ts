@@ -205,13 +205,13 @@ test('沿用客户端 UA 兼容分支并补齐公开 token 和源 key', async ()
   expect(proxy.searchParams.get('token')).toBe(token);
 });
 
-test('retains the original video ID only for a linked legacy source', async () => {
+test('accepts catalogue IDs with slashes and non-ASCII characters', async () => {
   const id = '旧剧/2+3';
   const path = detailPath(false).replace(
     'id=1',
     'id=' + encodeURIComponent(id)
   );
-  expect((await getDetail(playbackRequest(path))).status).toBe(400);
+  expect((await getDetail(playbackRequest(path))).status).toBe(200);
   const linked = {
     key: source,
     name: 'linked',

@@ -542,19 +542,26 @@ func (c *apiClient) fastDetail(ctx context.Context, source, id string, fresh boo
 	if err := ctx.Err(); err != nil {
 		return searchResult{}, err
 	}
-	if spiderKey.MatchString(source) && c.spiderEnabled() {
-		if p := c.directPlan(ctx); p != nil {
-			if site := p.site(source); site != nil && site.Plugin != nil {
-				items, err := c.direct.lookup(ctx, p, *site, "ids", id, fresh)
-				if err != nil {
-					return searchResult{}, err
-				}
-				if len(items) == 0 || items[0].ID != id || (index >= 0 && !hasPlaybackEpisode(items[0], index)) {
-					return searchResult{}, errCMS
-				}
-				return items[0], nil
-			}
+	if spiderKey.MatchString(source) {
+		if !c.spiderEnabled() {
+			return searchResult{}, errSpider
 		}
+		p := c.directPlan(ctx)
+		if p == nil {
+			return searchResult{}, errSpider
+		}
+		site := p.site(source)
+		if site == nil || site.Plugin == nil {
+			return searchResult{}, errSpider
+		}
+		items, err := c.direct.lookup(ctx, p, *site, "ids", id, fresh)
+		if err != nil {
+			return searchResult{}, err
+		}
+		if len(items) == 0 || items[0].ID != id || (index >= 0 && !hasPlaybackEpisode(items[0], index)) {
+			return searchResult{}, errCMS
+		}
+		return items[0], nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

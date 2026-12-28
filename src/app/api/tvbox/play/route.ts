@@ -46,7 +46,8 @@ export async function GET(request: NextRequest) {
     const source = key.slice(6);
     const available = await getAvailableApiSites(
       authInfo.username,
-      searchParams.get('special') === '1'
+      searchParams.get('special') === '1',
+      true
     );
     const api = available.find((s) => s.key === source);
     if (!api)

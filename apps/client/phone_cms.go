@@ -101,7 +101,7 @@ func cmsMediaURL(raw string) bool {
 }
 func (v cmsVideo) result(site cmsSite) searchResult {
 	id := string(v.ID)
-	if strings.HasPrefix(site.Key, "tb_") && (!cmsID.MatchString(id) || strings.HasPrefix(id, "tb64_")) {
+	if !cmsID.MatchString(id) || strings.HasPrefix(id, "tb64_") {
 		id = "tb64_" + base64.RawURLEncoding.EncodeToString([]byte(id))
 	}
 	d := searchResult{ID: id, Title: normalizeSearchQuery(v.Title), TypeName: v.Type, Class: v.Class, Year: cmsYear.FindString(string(v.Year)), Remarks: v.Remarks, Source: site.Key, SourceName: site.Name, Weight: site.Weight, Desc: plainDescription(v.Desc)}
@@ -196,7 +196,7 @@ func (d *directCatalog) fetch(ctx context.Context, site cmsSite, plan *cmsPlan, 
 	if !cmsEndpoint.MatchString(site.API) {
 		return nil, errCMS
 	}
-	if field == "ids" && strings.HasPrefix(site.Key, "tb_") && strings.HasPrefix(value, "tb64_") {
+	if field == "ids" && strings.HasPrefix(value, "tb64_") {
 		raw, err := base64.RawURLEncoding.DecodeString(value[5:])
 		if err != nil {
 			return nil, errCMS

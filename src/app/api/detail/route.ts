@@ -21,7 +21,6 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: '缺少必要参数' }, { status: 400 });
   }
 
-
   try {
     const apiSites = await getAvailableApiSites(authInfo.username, specialOnly);
     const apiSite = apiSites.find((site) => site.key === sourceCode);
@@ -30,8 +29,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: '无效的API来源' }, { status: 400 });
     }
 
-    // Linked CMS sources retain the raw catalogue ID used by existing history.
-    if (id.length > 8192 || (!apiSite.tvboxKey && !/^[\w-]+$/.test(id))) {
+    // Catalogue IDs may contain slashes, dots or non-ASCII characters.
+    if (id.length > 8192 || /[\u0000-\u001f\u007f]/.test(id)) {
       return NextResponse.json({ error: '无效的视频ID格式' }, { status: 400 });
     }
     const result = await getDetailFromApi(apiSite, id);
