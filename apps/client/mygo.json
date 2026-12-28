@@ -2,13 +2,13 @@
   "name": "GoTube",
   "slug": "moontvplus-phone",
   "identifier": "com.moontvplus.mygo.preview",
-  "version": "1.9.67",
+  "version": "1.9.68",
   "icon": "resources/icon.png",
   "out": "build",
   "ios": { "minimumSystemVersion": "17.0" },
   "android": {
     "identifier": "com.moontvplus.phone",
-    "versionCode": 79,
+    "versionCode": 80,
     "minSdk": 26,
     "permissions": ["android.permission.REQUEST_INSTALL_PACKAGES"],
     "abis": ["arm64", "amd64"]
