@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getAvailableApiSites, getCacheTime } from '@/lib/config';
 import { getDetailFromApi } from '@/lib/downstream';
+import { findUsableSource } from '@/lib/server/source-fallback';
 
 export const runtime = 'nodejs';
 
@@ -23,7 +24,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const apiSites = await getAvailableApiSites(authInfo.username, specialOnly);
-    const apiSite = apiSites.find((site) => site.key === sourceCode);
+    const apiSite = await findUsableSource(sourceCode, apiSites);
 
     if (!apiSite) {
       return NextResponse.json({ error: '无效的API来源' }, { status: 400 });
@@ -34,6 +35,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: '无效的视频ID格式' }, { status: 400 });
     }
     const result = await getDetailFromApi(apiSite, id);
+    result.source = sourceCode;
 
     // 添加 proxyMode 到返回结果
     const resultWithProxy = {

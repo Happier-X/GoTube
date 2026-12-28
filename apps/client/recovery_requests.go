@@ -90,6 +90,9 @@ type androidResolved struct {
 // nothing about the source's ability to serve the next title.
 func sourceUnavailable(err error) bool {
 	if site, ok := errors.AsType[*apiError](err); ok {
+		if site.Status == 400 || site.Status == 403 {
+			return site.Message == "无效的API来源" || site.Message == "无权使用此源"
+		}
 		return site.Status == 429 || site.Status >= 500 && site.Status < 600 && site.Message != "该源无可用分集"
 	}
 	if issue, ok := errors.AsType[spiderIssue](err); ok {

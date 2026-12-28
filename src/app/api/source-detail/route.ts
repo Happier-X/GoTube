@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { getDetailFromApiV2 } from '@/lib/downstream';
+import { findUsableSource } from '@/lib/server/source-fallback';
 import { EPISODE_RESPONSE_HEADERS } from '@/lib/episode-freshness';
 import { appHlsPlaybackURL, appPlaybackAdBlock } from '@/lib/server/app-hls';
 
@@ -127,7 +128,7 @@ export async function GET(request: NextRequest) {
   // 对于其他采集源，直接按 id 获取详情。
   try {
     const apiSites = await getAvailableApiSites(authInfo.username, specialOnly);
-    const apiSite = apiSites.find((site) => site.key === sourceCode);
+    const apiSite = await findUsableSource(sourceCode, apiSites);
 
     if (!apiSite) {
       return NextResponse.json({ error: '无效的API来源' }, { status: 400 });
@@ -138,6 +139,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: '无效的视频ID格式' }, { status: 400 });
     }
     const result = await getDetailFromApiV2(apiSite, id);
+    result.source = sourceCode;
 
     // 添加 proxyMode 到返回结果
     const resultWithProxy = {
