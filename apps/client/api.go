@@ -413,8 +413,13 @@ func (c *apiClient) doOnce(ctx context.Context, method, path string, in any) ([]
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		q := resp.Request.URL.Query()
-		return nil, &apiError{Status: resp.StatusCode, Message: serverMessage(data), Path: resp.Request.URL.Path, SourceParam: firstNonempty(q.Get("source"), q.Get("key"))}
+		var reqPath, sourceParam string
+		if resp.Request != nil && resp.Request.URL != nil {
+			reqPath = resp.Request.URL.Path
+			q := resp.Request.URL.Query()
+			sourceParam = firstNonempty(q.Get("source"), q.Get("key"))
+		}
+		return nil, &apiError{Status: resp.StatusCode, Message: serverMessage(data), Path: reqPath, SourceParam: sourceParam}
 	}
 	return data, nil
 }
