@@ -829,7 +829,7 @@ func (c *apiClient) hybridSearch(ctx context.Context, p *cmsPlan, query string, 
 			}
 		}
 	}
-	if found && !isSessionFailure(lastErr) {
+	if found {
 		return nil
 	}
 	return lastErr

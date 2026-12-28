@@ -99,6 +99,14 @@ func cmsMediaURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && u.Scheme == "https" && u.User == nil && strings.Contains(u.Hostname(), ".") && !privateHost(u.Hostname()) && isAllowedPlaybackURL(raw)
 }
+
+func cmsEpisodeLink(raw string) bool {
+	if cmsMediaURL(raw) {
+		return true
+	}
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "http" && u.User == nil && strings.Contains(u.Hostname(), ".") && !privateHost(u.Hostname())
+}
 func (v cmsVideo) result(site cmsSite) searchResult {
 	id := string(v.ID)
 	if !cmsID.MatchString(id) || strings.HasPrefix(id, "tb64_") {
@@ -119,12 +127,7 @@ func (v cmsVideo) result(site cmsSite) searchResult {
 				title = ""
 			}
 			link = strings.TrimSpace(link)
-			if !cmsMediaURL(link) {
-				if strings.HasPrefix(link, "http://") {
-					urls = nil
-					titles = nil
-					break
-				}
+			if !cmsEpisodeLink(link) {
 				continue
 			}
 			if title == "" {
