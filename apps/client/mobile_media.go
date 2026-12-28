@@ -33,7 +33,7 @@ func (c *apiClient) resolveTVBoxEpisode(ctx context.Context, d *searchResult, in
 	raw := d.Episodes[index]
 	u, err := url.Parse(raw)
 	if err != nil || (u.Path != "/api/tvbox/play" && u.Path != "/api/source-script/play") {
-		return nil
+		return c.ensureDirectMediaURL(ctx, d, index)
 	}
 	site, err := url.Parse(c.base)
 	if err != nil {

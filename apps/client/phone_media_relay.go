@@ -8,10 +8,32 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
 )
+
+// Only URLs returned by this process may bypass HTTPS playback policy.
+var relayRoots struct {
+	sync.Mutex
+	urls [256]string
+	next int
+}
+
+func registeredRelay(raw string) bool {
+	if !strings.HasPrefix(raw, "http://127.0.0.1:") {
+		return false
+	}
+	relayRoots.Lock()
+	defer relayRoots.Unlock()
+	for _, v := range relayRoots.urls {
+		if v == raw {
+			return true
+		}
+	}
+	return false
+}
 
 var mediaRelayWrap = defaultMediaRelayWrap
 var jsonParseGet = defaultJSONParseGet
@@ -73,8 +95,11 @@ func (c *apiClient) preparePlayableMedia(ctx context.Context, raw string, header
 		return "", spiderIssue("play")
 	}
 
-	if u.Scheme == "http" && (strings.EqualFold(u.Hostname(), "127.0.0.1") || strings.EqualFold(u.Hostname(), "localhost")) && strings.HasPrefix(u.Path, "/m/") {
+	if registeredRelay(cleanURL) {
 		return cleanURL, nil
+	}
+	if !cmsEpisodeLink(cleanURL) {
+		return "", spiderIssue("play")
 	}
 	if len(merged) == 0 && u.Scheme == "https" {
 		return cleanURL, nil
@@ -83,6 +108,10 @@ func (c *apiClient) preparePlayableMedia(ctx context.Context, raw string, header
 	if err != nil || wrapped == "" {
 		return "", spiderIssue("play")
 	}
+	relayRoots.Lock()
+	relayRoots.urls[relayRoots.next] = wrapped
+	relayRoots.next = (relayRoots.next + 1) % len(relayRoots.urls)
+	relayRoots.Unlock()
 	return wrapped, nil
 }
 

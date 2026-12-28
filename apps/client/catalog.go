@@ -291,7 +291,7 @@ func (c *apiClient) vodURL(detail *searchResult, index int) string {
 		parsed = site.ResolveReference(parsed)
 		raw = parsed.String()
 	}
-	if parsed.Scheme == "http" && (strings.EqualFold(parsed.Hostname(), "127.0.0.1") || strings.EqualFold(parsed.Hostname(), "localhost")) && strings.HasPrefix(parsed.Path, "/m/") {
+	if registeredRelay(raw) {
 		return raw
 	}
 	if !detail.ProxyMode || parsed.User != nil || isDirectVideoFile(parsed.Path) ||

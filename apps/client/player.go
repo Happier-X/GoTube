@@ -42,7 +42,7 @@ func mediaURLProblem(raw, site string) string {
 		return problem
 	}
 	target, _ := url.Parse(raw)
-	if target.Scheme != "https" {
+	if target.Scheme != "https" && !registeredRelay(raw) {
 		return "官方播放器仅支持 HTTPS 媒体地址，请选择 HTTPS 片源。"
 	}
 	base, _ := url.Parse(site)

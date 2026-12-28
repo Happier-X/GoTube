@@ -46,8 +46,7 @@ object MoonMediaRelay {
         val target = normalizeTarget(rawUrl) ?: return null
         val clean = cleanHeaders(headers)
         val s = ensureServer() ?: return null
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest((target + "|" + clean.toString()).toByteArray(StandardCharsets.UTF_8))
-        val id = digest.take(12).joinToString("") { "%02x".format(it.toInt() and 255) }
+        val id = UUID.randomUUID().toString() + if (URL(target).path.endsWith(".m3u8", true)) ".m3u8" else ""
         entries[id] = Entry(target, clean)
         return "$baseUrl/m/$id"
     }
@@ -69,7 +68,7 @@ object MoonMediaRelay {
         if (!trimmed.startsWith("http://", true) && !trimmed.startsWith("https://", true)) return null
         return try {
             val u = URL(trimmed)
-            if (u.host.isNullOrBlank() || u.userInfo != null || isLoopback(u.host.lowercase())) null else trimmed
+            if (trimmed.any { it <= ' ' } || u.host.isNullOrBlank() || u.userInfo != null || isLoopback(u.host.lowercase())) null else trimmed
         } catch (_: Exception) {
             null
         }
@@ -144,20 +143,20 @@ object MoonMediaRelay {
                 }
                 val target = if (subUrl != null) {
                     val resolved = normalizeTarget(subUrl)
-                    if (resolved == null) {
+                    if (resolved == null || query != childQuery(id, resolved)) {
                         writeSimple(out, 403, "Forbidden")
                         return
                     }
                     resolved
                 } else entry.url
-                relay(out, target, entry.headers, range, method == "HEAD", 0)
+                relay(id, out, target, entry.headers, range, method == "HEAD", 0)
             } catch (_: Exception) {
                 // Client disconnected or upstream timed out; close quietly.
             }
         }
     }
 
-    private fun relay(out: OutputStream, rawUrl: String, headers: Map<String, String>, range: String?, head: Boolean, depth: Int) {
+    private fun relay(id: String, out: OutputStream, rawUrl: String, headers: Map<String, String>, range: String?, head: Boolean, depth: Int) {
         if (depth > 3) throw IOException("too many redirects")
         val u = URL(rawUrl)
         if (!isPublicHostName(u.host.lowercase()) || isLoopback(u.host.lowercase())) throw IOException("forbidden upstream")
@@ -171,6 +170,7 @@ object MoonMediaRelay {
             rawSocket.connect(InetSocketAddress(addr.first(), port), 10000)
             if (u.protocol.equals("https", ignoreCase = true)) {
                 val ssl = SSLSocketFactoryHolder.factory.createSocket(rawSocket, u.host, port, true) as SSLSocket
+                ssl.sslParameters = ssl.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
                 ssl.startHandshake()
                 socket = ssl
             }
@@ -204,7 +204,7 @@ object MoonMediaRelay {
                 val loc = respHeaders["location"] ?: throw IOException("redirect without location")
                 socket.close()
                 val next = URL(u, loc).toString()
-                relay(out, next, headers, range, head, depth + 1)
+                relay(id, out, normalizeTarget(next) ?: throw IOException("invalid redirect"), headers, range, head, depth + 1)
                 return
             }
             val contentType = (respHeaders["content-type"] ?: "").lowercase()
@@ -216,7 +216,7 @@ object MoonMediaRelay {
                 socket.close()
                 val text = String(bytes, StandardCharsets.UTF_8)
                 if (text.trimStart().startsWith("#EXTM3U")) {
-                    val rewritten = rewritePlaylist(text, rawUrl, headers)
+                    val rewritten = rewritePlaylist(text, rawUrl, id)
                     val body = rewritten.toByteArray(StandardCharsets.UTF_8)
                     val h = StringBuilder("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: ")
                         .append(body.size).append("\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
@@ -249,7 +249,7 @@ object MoonMediaRelay {
         val factory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
     }
 
-    private fun rewritePlaylist(text: String, base: String, headers: Map<String, String>): String {
+    private fun rewritePlaylist(text: String, base: String, id: String): String {
         val out = StringBuilder()
         val lines = text.split(Regex("\r?\n"))
         for (line in lines) {
@@ -257,12 +257,12 @@ object MoonMediaRelay {
             when {
                 trimmed.isEmpty() -> { out.append('\n') }
                 !trimmed.startsWith("#") -> {
-                    out.append(playlistChild(base, trimmed, headers)).append('\n')
+                    out.append(playlistChild(base, trimmed, id)).append('\n')
                 }
                 trimmed.startsWith("#EXT-X-KEY:") || trimmed.startsWith("#EXT-X-MAP:") || trimmed.startsWith("#EXT-X-MEDIA:") -> {
                     val m = Regex("URI=\"([^\"]+)\"").find(trimmed)
                     if (m != null) {
-                        out.append(trimmed.replace(m.value, "URI=\"" + playlistChild(base, m.groupValues[1], headers) + "\"")).append('\n')
+                        out.append(trimmed.replace(m.value, "URI=\"" + playlistChild(base, m.groupValues[1], id) + "\"")).append('\n')
                     } else out.append(line).append('\n')
                 }
                 else -> out.append(line).append('\n')
@@ -271,19 +271,18 @@ object MoonMediaRelay {
         return out.toString()
     }
 
-    private fun playlistChild(base: String, uri: String, headers: Map<String, String>): String {
-        val abs = try { URL(URL(base), uri).toString() } catch (_: Exception) { return uri }
-        if (normalizeTarget(abs) == null) return uri
-        val parent = entries.entries.firstOrNull { (_, e) -> e.url == base }
-        val id: String
-        if (parent != null) {
-            id = parent.key
-        } else {
-            val entryId = UUID.randomUUID().toString().replace("-", "")
-            entries[entryId] = Entry(base, headers)
-            id = entryId
-        }
-        return baseUrl + "/m/" + id + "?u=" + URLEncoder.encode(abs, "UTF-8")
+    // A child URL is valid only for the playlist that supplied it.
+    private val key = javax.crypto.spec.SecretKeySpec(java.security.SecureRandom().generateSeed(32), "HmacSHA256")
+    private fun childQuery(id: String, target: String): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(key)
+        val tag = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal("$id\n$target".toByteArray()))
+        return "u=" + URLEncoder.encode(target, "UTF-8") + "&tag=" + tag
+    }
+
+    private fun playlistChild(base: String, uri: String, id: String): String {
+        val abs = normalizeTarget(URL(URL(base), uri).toString()) ?: throw IOException("invalid playlist URI")
+        return "$baseUrl/m/$id?" + childQuery(id, abs)
     }
 
     private fun InputStream.readLine(): String {

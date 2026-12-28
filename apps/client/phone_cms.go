@@ -43,15 +43,19 @@ var errCMS = errors.New("片源直连不可用")
 // GoTube's authenticated transport or follow redirects from a provider.
 func publicCMSAddress(address string) bool {
 	a, err := netip.ParseAddrPort(address)
-	if err != nil || a.Port() != 443 {
+	return err == nil && a.Port() == 443 && publicMediaAddress(a)
+}
+func publicMediaAddress(a netip.AddrPort) bool {
+	if !a.IsValid() || (a.Port() != 80 && a.Port() != 443) {
 		return false
 	}
 	ip := a.Addr().Unmap()
 	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) && !netip.MustParsePrefix("198.18.0.0/15").Contains(ip)
 }
-func newCMSHTTP() *http.Client {
+func newCMSHTTP() *http.Client { return newPublicHTTP(publicCMSAddress) }
+func newPublicHTTP(allowed func(string) bool) *http.Client {
 	dialer := &net.Dialer{Timeout: 3 * time.Second, Control: func(_, addr string, _ syscall.RawConn) error {
-		if !publicCMSAddress(addr) {
+		if !allowed(addr) {
 			return errCMS
 		}
 		return nil

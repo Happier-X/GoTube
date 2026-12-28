@@ -46,60 +46,6 @@ abstract class SpiderServiceBase extends Service {
     }
     private static final int RUN = IBinder.FIRST_CALL_TRANSACTION, GET = RUN + 1, DONE = RUN + 2;
 
-    /** Loopback endpoint port reported to plugins via com.github.catvod.Proxy. */
-    private static volatile int loopbackPort = -1;
-    private static synchronized int loopbackProxyPort() {
-        if (loopbackPort > 0) return loopbackPort;
-        try {
-            final java.net.ServerSocket server = new java.net.ServerSocket(0, 64, java.net.InetAddress.getByName("127.0.0.1"));
-            loopbackPort = server.getLocalPort();
-            Thread acceptor = new Thread(() -> {
-                while (!server.isClosed()) {
-                    try (java.net.Socket s = server.accept()) {
-                        s.setSoTimeout(2000);
-                        java.io.OutputStream out = s.getOutputStream();
-                        out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
-                        out.flush();
-                    } catch (Exception ignored) { if (server.isClosed()) break; }
-                }
-            }, "spider-loopback");
-            acceptor.setDaemon(true);
-            acceptor.start();
-            return loopbackPort;
-        } catch (Exception e) {
-            return -1;
-        }
-    }
-
-    private static boolean hostSharedClass(String name) {
-        if (name.startsWith("java.") || name.startsWith("javax.") || name.startsWith("android.") || name.startsWith("androidx.")
-                || name.startsWith("dalvik.") || name.startsWith("org.json.") || name.startsWith("org.w3c.")
-                || name.startsWith("org.xml.") || name.startsWith("org.xmlpull.")) return true;
-        return name.equals("com.github.catvod.crawler.Spider")
-                || name.equals("com.github.catvod.crawler.SpiderDebug")
-                || name.equals("com.github.catvod.Proxy")
-                || name.equals("com.github.catvod.spider.Init")
-                || name.equals("com.github.catvod.spider.Proxy");
-    }
-
-    /** Child-first for plugin classes so bundled OkHttp/Kotlin versions win over the host. */
-    private static final class ProviderClassLoader extends dalvik.system.DexClassLoader {
-        ProviderClassLoader(String path, String optDir, ClassLoader parent) {
-            super(path, optDir, null, parent);
-        }
-        @Override public Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-            if (hostSharedClass(name)) return super.loadClass(name, resolve);
-            synchronized (this) {
-                Class<?> loaded = findLoadedClass(name);
-                if (loaded == null) {
-                    try { loaded = findClass(name); } catch (ClassNotFoundException ignored) { }
-                }
-                if (loaded == null) loaded = super.loadClass(name, false);
-                if (resolve) resolveClass(loaded);
-                return loaded;
-            }
-        }
-    }
     private static final int JAR_LIMIT = 8 << 20, RESPONSE_LIMIT = 192 << 10;
     private static final AtomicInteger serial = new AtomicInteger();
     private static final ThreadPoolExecutor workers = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS,
@@ -453,6 +399,7 @@ abstract class SpiderServiceBase extends Service {
     }
 
     private String execute(byte[] jar, JSONObject args, IBinder callback) throws Exception {
+        if (!Process.isIsolated()) throw new SecurityException();
         JSONObject plugin = args.getJSONObject("plugin");
         String name = plugin.getString("spider");
         if (!name.matches("[A-Za-z_][A-Za-z0-9_]{0,95}") ||
@@ -488,21 +435,13 @@ abstract class SpiderServiceBase extends Service {
             }
         } catch (IOException e) { throw new Failure("archive"); }
         if (!names.contains("classes.dex")) throw new Failure("archive");
-        File dexDir = new File(getCodeCacheDir(), "tvbox-dex");
-        if (!dexDir.isDirectory() && !dexDir.mkdirs() && !dexDir.isDirectory()) throw new Failure("archive");
-        File cachedJar = new File(dexDir, digest(jar) + ".jar");
-        if (!cachedJar.isFile() || cachedJar.length() != jar.length) {
-            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(cachedJar)) { fos.write(jar); }
-        }
-        ClassLoader loader = new ProviderClassLoader(cachedJar.getAbsolutePath(), dexDir.getAbsolutePath(), Spider.class.getClassLoader());
+        URL.setURLStreamHandlerFactory(protocol -> "https".equals(protocol) ? new URLStreamHandler() {
+            @Override protected URLConnection openConnection(URL url) {
+                return new BrokerConnection(url, callback);
+            }
+        } : null);
+        ClassLoader loader = new InMemoryDexClassLoader(dex.toArray(new ByteBuffer[0]), getClassLoader());
         Context context = getApplicationContext();
-        // Host Init and Proxy must be live before any plugin class loads: constructors
-        // and JNI bridges often read Init.context() or Proxy.getPort() immediately.
-        com.github.catvod.spider.Init.init(context);
-        int proxyPort = loopbackProxyPort();
-        if (proxyPort > 0) com.github.catvod.Proxy.set(proxyPort);
-        // Some JARs ship their own Init: warm it up too, but tolerate failures the way
-        // TVBox and MyDouyin do instead of rejecting the whole provider.
         try {
             Class<?> boot = loader.loadClass("com.github.catvod.spider.Init");
             for (Class<?> type : new Class<?>[]{Context.class, android.app.Application.class}) {
