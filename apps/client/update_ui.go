@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"syscall"
@@ -201,6 +202,7 @@ func (a *app) checkAppRelease(startup bool) {
 				st.current.Set(d.Version)
 			}
 			if err != nil {
+				var dns *net.DNSError
 				switch {
 				case d.Build == 0:
 					st.status.Set("无法读取正式版安装信息")
@@ -208,8 +210,12 @@ func (a *app) checkAppRelease(startup bool) {
 					st.status.Set("更新渠道版本低于当前安装版本，请稍后重试")
 				case errors.Is(err, errUpdateManifest):
 					st.status.Set("暂时无法验证更新清单，请稍后重试")
+				case errors.As(err, &dns):
+					st.status.Set("无法解析更新地址，请检查网络或 DNS 设置")
+				case errors.Is(err, context.DeadlineExceeded):
+					st.status.Set("更新服务器连接超时，请切换网络后重试")
 				default:
-					st.status.Set("检查更新失败，请稍后重试")
+					st.status.Set("暂时无法获取版本信息，请稍后重试")
 				}
 				return
 			}
@@ -231,12 +237,20 @@ func (a *app) beginReleaseDownload(automatic, reset bool) {
 	st.automatic = automatic
 	st.busy.Set(true)
 	st.progress.Set(0)
-	st.status.Set("正在选择下载线路…")
+	st.status.Set("正在检查本地安装包…")
 	st.downloading.Set(true)
 	go func() {
 		var previous int64
 		var last time.Time
-		path, err := downloadRelease(ctx, m, reset, func(host string, count int64) {
+		status := func(label string) {
+			previous, last = 0, time.Time{}
+			a.win.Update(func() {
+				if ctx.Err() == nil {
+					st.status.Set(label)
+				}
+			})
+		}
+		path, err := downloadRelease(ctx, m, reset, status, func(host string, count int64) {
 			speed := float64(0)
 			now := time.Now()
 			if !last.IsZero() && count > previous && now.Sub(last) > 50*time.Millisecond {

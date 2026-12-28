@@ -59,7 +59,11 @@ func TestReleaseRouteRecovery(t *testing.T) {
 			})}
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
-			err = downloadFromSource(ctx, client, m, source, f, func(string, int64) {}, mode == "stall", 25*time.Millisecond)
+			backups := make(chan releaseProbe, 1)
+			if mode == "stall" {
+				backups <- source
+			}
+			err = downloadFromSource(ctx, client, m, source, f, func(string, int64) {}, backups, 50*time.Millisecond)
 			switch mode {
 			case "stall":
 				info, statErr := f.Stat()
@@ -233,5 +237,93 @@ func TestReleaseStartupDialog(t *testing.T) {
 	tt.Advance(time.Second)
 	if st.prompt.Peek() || st.busy.Peek() || st.release.Peek().Version == "" {
 		t.Fatal("dismissal must keep update available")
+	}
+}
+
+func TestReleaseRoutesStartBeforeSlowProbes(t *testing.T) {
+	sample := bytes.Repeat([]byte("a"), probeBytes)
+	hash := fmt.Sprintf("%x", sha256.Sum256(sample))
+	for _, mode := range []string{"website", "mirror", "legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			m := releaseManifest{Version: "1.9.68", Size: probeBytes + 1, fromWebsite: mode == "website"}
+			if mode == "mirror" {
+				m.PrefixSHA256 = hash
+			}
+			client := &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
+				if mode == "website" || (mode == "mirror" && req.URL.Hostname() != "ghfast.top") {
+					<-req.Context().Done()
+					return nil, req.Context().Err()
+				}
+				data := string(sample)
+				if mode == "legacy" && req.URL.Hostname() != "github.com" {
+					data = string(bytes.Repeat([]byte("b"), probeBytes))
+				}
+				res := updateResponse(206, data)
+				res.Header.Set("Content-Range", fmt.Sprintf("bytes 0-262143/%d", m.Size))
+				return res, nil
+			})}
+			routes := releaseRoutes(ctx, client, client, m)
+			first, ok := <-routes
+			if !ok || ctx.Err() != nil {
+				t.Fatal("waited for slow probes")
+			}
+			switch mode {
+			case "website":
+				if first.address != websiteAPKURL {
+					t.Fatal(first)
+				}
+			case "mirror":
+				if first.digest != hash || first.index != 2 {
+					t.Fatal(first)
+				}
+			case "legacy":
+				if first.index != 0 || first.digest != hash {
+					t.Fatal(first)
+				}
+				if extra, ok := <-routes; ok {
+					t.Fatal("untrusted mirror", extra)
+				}
+			}
+		})
+	}
+}
+
+func TestFallbackReleaseMirrors(t *testing.T) {
+	sample := bytes.Repeat([]byte("a"), probeBytes)
+	m := releaseManifest{Version: "1.9.68", Size: probeBytes + 1, PrefixSHA256: fmt.Sprintf("%x", sha256.Sum256(sample))}
+	for _, healthy := range []bool{true, false} {
+		client := &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
+			fallback := false
+			for _, prefix := range fallbackReleaseSources {
+				if req.URL.String() == prefix+m.assetURL(m.apkName()) {
+					fallback = true
+				}
+			}
+			if healthy && fallback {
+				t.Error("unnecessary fallback probe")
+			}
+			if !healthy && !fallback {
+				return updateResponse(503, ""), nil
+			}
+			res := updateResponse(206, string(sample))
+			res.Header.Set("Content-Range", fmt.Sprintf("bytes 0-262143/%d", m.Size))
+			return res, nil
+		})}
+		seen := map[string]bool{}
+		for route := range releaseRoutes(t.Context(), client, client, m) {
+			if route.digest != m.PrefixSHA256 || seen[route.address] {
+				t.Fatal(route)
+			}
+			seen[route.address] = true
+		}
+		want := len(fallbackReleaseSources)
+		if healthy {
+			want = len(releaseSources)
+		}
+		if len(seen) != want {
+			t.Fatalf("healthy=%v got %d routes, want %d", healthy, len(seen), want)
+		}
 	}
 }

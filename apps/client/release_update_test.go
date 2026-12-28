@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type updateRoundTrip func(*http.Request) (*http.Response, error)
@@ -57,7 +58,7 @@ func TestCheckReleaseSources(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			github := &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
 				if req.Header.Get("Authorization") != "" || req.Header.Get("Accept-Encoding") != "identity" ||
-				req.Header.Get("User-Agent") != "GoTube Android Updater" {
+					req.Header.Get("User-Agent") != "GoTube Android Updater" {
 					t.Fatalf("unexpected request headers: %v", req.Header)
 				}
 				switch req.URL.String() {
@@ -146,5 +147,33 @@ func TestWebsiteDownloadChecksFullDigest(t *testing.T) {
 				t.Fatalf("download error = %v, want error = %t", err, test.wantErr)
 			}
 		})
+	}
+}
+
+func TestUpdateSlowGitHubAndTransientWebsiteFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	stopped := make(chan struct{})
+	github := &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
+		<-req.Context().Done()
+		close(stopped)
+		return nil, req.Context().Err()
+	})}
+	attempts := 0
+	website := &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			return updateResponse(503, ""), nil
+		}
+		return updateResponse(200, fmt.Sprintf(`{"version":"1.9.68","versionCode":80,"apk":{"name":%q,"url":%q,"size":81429248,"sha256":%q}}`, websiteAPKName, websiteAPKURL, updateTestHash)), nil
+	})}
+	got, err := checkReleaseSources(ctx, github, website, 79)
+	if err != nil || got.VersionCode != 80 || attempts != 2 {
+		t.Fatalf("got %+v err %v attempts %d", got, err, attempts)
+	}
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		t.Fatal("GitHub request not canceled")
 	}
 }

@@ -69,7 +69,7 @@ func cachedRelease(ctx context.Context, d updateDevice, m releaseManifest) strin
 	return ""
 }
 
-func downloadRelease(ctx context.Context, m releaseManifest, reset bool, progress func(string, int64)) (string, error) {
+func downloadRelease(ctx context.Context, m releaseManifest, reset bool, status func(string), progress func(string, int64)) (string, error) {
 	d, err := readUpdateDevice(ctx)
 	if err != nil {
 		return "", err
@@ -98,6 +98,7 @@ func downloadRelease(ctx context.Context, m releaseManifest, reset bool, progres
 		}
 	}
 	finish := func() (string, error) {
+		status("正在校验安装包…")
 		if err := validateUpdate(ctx, part, m); err != nil {
 			return "", err
 		}
@@ -113,9 +114,22 @@ func downloadRelease(ctx context.Context, m releaseManifest, reset bool, progres
 		return finish()
 	}
 	mirror := updateClient(nil)
-	sources := rankReleaseSources(ctx, mirror, m)
+	direct := updateClient(githubUpdateHost)
+	defer direct.CloseIdleConnections()
+	defer mirror.CloseIdleConnections()
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	status("正在测速，优先使用最快可用线路…")
+	sources := releaseRoutes(probeCtx, direct, mirror, m)
+	attempts := 0
 	var lastErr error
-	for i, source := range sources {
+	for source := range sources {
+		attempts++
+		if attempts == 1 {
+			status("正在连接下载线路…")
+		} else {
+			status("正在切换下载线路…")
+		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -124,13 +138,13 @@ func downloadRelease(ctx context.Context, m releaseManifest, reset bool, progres
 		case source.address == websiteAPKURL:
 			client = updateClient(websiteDownloadHost)
 		case source.index == 0:
-			client = updateClient(githubUpdateHost)
+			client = direct
 		}
 		file, err := os.OpenFile(part, os.O_RDWR|os.O_CREATE, 0600)
 		if err != nil {
 			return "", err
 		}
-		err = downloadFromSource(ctx, client, m, source, file, progress, i+1 < len(sources), 15*time.Second)
+		err = downloadFromSource(ctx, client, m, source, file, progress, sources, 8*time.Second)
 		closeErr := file.Close()
 		if closeErr != nil {
 			return "", closeErr
@@ -154,33 +168,42 @@ func downloadRelease(ctx context.Context, m releaseManifest, reset bool, progres
 }
 
 // Measure new bytes only. A saved partial file must not count as progress.
-func downloadFromSource(ctx context.Context, client *http.Client, m releaseManifest, source releaseProbe, file *os.File, progress func(string, int64), hasBackup bool, window time.Duration) error {
+func downloadFromSource(ctx context.Context, client *http.Client, m releaseManifest, source releaseProbe, file *os.File, progress func(string, int64), backups <-chan releaseProbe, window time.Duration) error {
 	req, stop := context.WithTimeout(ctx, 5*time.Minute)
 	defer stop()
-	if !hasBackup {
-		info, err := file.Stat()
-		if err != nil {
-			return err
+	// Probe results may arrive after the first connection starts.
+	first := time.AfterFunc(window/2, func() {
+		if len(backups) > 0 {
+			stop()
 		}
-		err = fetchReleaseAPK(req, client, m, source, file, progress)
-		// On the last route, recover once from a bad partial file or rejected range.
-		if req.Err() == nil && info.Size() >= probeBytes && info.Size() < m.Size &&
-			(errors.Is(err, errResumeInvalid) || errors.Is(err, errUpdateIntegrity)) {
-			if err := file.Truncate(0); err != nil {
-				return err
-			}
-			return fetchReleaseAPK(req, client, m, source, file, progress)
-		}
-		return err
-	}
-	timer := time.AfterFunc(window, stop)
-	defer timer.Stop()
+	})
+	defer first.Stop()
+	idle := time.AfterFunc(20*time.Second, stop)
+	defer idle.Stop()
 	var checkpoint int64
-	return fetchReleaseAPK(req, client, m, source, file, func(host string, total int64) {
-		if checkpoint == 0 || total-checkpoint >= probeBytes {
-			timer.Reset(window)
+	report := func(host string, total int64) {
+		first.Stop()
+		if len(backups) == 0 {
+			idle.Reset(20 * time.Second)
+		} else if checkpoint == 0 || total-checkpoint >= probeBytes {
+			idle.Reset(window)
 			checkpoint = total
 		}
 		progress(host, total)
-	})
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	err = fetchReleaseAPK(req, client, m, source, file, report)
+	// Recover once from a corrupt partial file or rejected range on the last route.
+	if len(backups) == 0 && req.Err() == nil && info.Size() >= probeBytes && info.Size() < m.Size &&
+		(errors.Is(err, errResumeInvalid) || errors.Is(err, errUpdateIntegrity)) {
+		if err := file.Truncate(0); err != nil {
+			return err
+		}
+		idle.Reset(20 * time.Second)
+		return fetchReleaseAPK(req, client, m, source, file, report)
+	}
+	return err
 }

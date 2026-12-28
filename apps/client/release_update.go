@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -44,6 +43,12 @@ var releaseSources = [...]string{
 	"https://gh-proxy.org/",
 	"https://ghproxy.net/",
 	"https://ghfile.geekertao.top/",
+}
+
+var fallbackReleaseSources = [...]string{
+	"https://ghproxy.053000.xyz/",
+	"https://ghproxy.vip/",
+	"https://ghproxy.monkeyray.net/",
 }
 
 type releaseManifest struct {
@@ -115,7 +120,7 @@ func updateClient(allowHost func(string) bool) *http.Client {
 	dialer := &net.Dialer{Timeout: 8 * time.Second}
 	transport := &http.Transport{
 		DisableCompression:    true,
-		DisableKeepAlives:     true,
+		IdleConnTimeout:       15 * time.Second,
 		TLSHandshakeTimeout:   8 * time.Second,
 		ResponseHeaderTimeout: 10 * time.Second,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -357,11 +362,26 @@ func githubWebUpdate(ctx context.Context, client *http.Client, installed int64) 
 }
 
 func websiteUpdate(ctx context.Context, client *http.Client, installed int64) (releaseManifest, error) {
-	data, _, err := releaseMetadata(ctx, client, websiteManifestURL, 64*1024)
+	read := func() ([]byte, int, error) {
+		attempt, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		return releaseMetadata(attempt, client, websiteManifestURL, 64*1024)
+	}
+	data, status, err := read()
+	var networkErr net.Error
+	if err != nil && (status >= 500 || errors.As(err, &networkErr) || errors.Is(err, io.ErrUnexpectedEOF)) {
+		select {
+		case <-ctx.Done():
+			return releaseManifest{}, ctx.Err()
+		case <-time.After(350 * time.Millisecond):
+			data, _, err = read()
+		}
+	}
 	if err != nil {
 		return releaseManifest{}, err
 	}
 	var feed struct {
+		Notes       string
 		Version     string
 		VersionCode int64
 		APK         struct {
@@ -374,7 +394,7 @@ func websiteUpdate(ctx context.Context, client *http.Client, installed int64) (r
 	}
 	return newerRelease(releaseManifest{
 		Version: feed.Version, VersionCode: feed.VersionCode, Size: feed.APK.Size,
-		SHA256: feed.APK.SHA256, fromWebsite: true,
+		SHA256: feed.APK.SHA256, fromWebsite: true, notes: releaseNotes(feed.Notes),
 	}, installed)
 }
 
@@ -424,27 +444,59 @@ func checkReleaseUpdate(ctx context.Context, installed int64) (releaseManifest, 
 }
 
 func checkReleaseSources(ctx context.Context, github, website *http.Client, installed int64) (releaseManifest, error) {
-	api, cancel := context.WithTimeout(ctx, 8*time.Second)
-	m, apiErr := githubAPIUpdate(api, github, installed)
-	cancel()
-	if apiErr == nil {
-		return m, nil
-	}
-
-	web, cancel := context.WithTimeout(ctx, 8*time.Second)
-	m, webErr := githubWebUpdate(web, github, installed)
-	cancel()
-	if webErr == nil {
-		return m, nil
-	}
-
-	site, cancel := context.WithTimeout(ctx, 8*time.Second)
+	// Give GitHub a short head start for its signed APK metadata, but do
+	// not make the small website feed wait for two GitHub timeouts.
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	m, siteErr := websiteUpdate(site, website, installed)
-	if siteErr == nil {
-		return m, nil
+	type result struct {
+		m   releaseManifest
+		err error
 	}
-	return releaseManifest{}, errors.Join(apiErr, webErr, siteErr)
+	results := make(chan result, 2)
+	go func() {
+		api, stop := context.WithTimeout(ctx, 6*time.Second)
+		m, err := githubAPIUpdate(api, github, installed)
+		stop()
+		if err != nil && ctx.Err() == nil {
+			var webErr error
+			m, webErr = githubWebUpdate(ctx, github, installed)
+			if webErr == nil {
+				err = nil
+			} else {
+				err = errors.Join(err, webErr)
+			}
+		}
+		results <- result{m, err}
+	}()
+	var failure error
+	select {
+	case <-ctx.Done():
+		return releaseManifest{}, ctx.Err()
+	case r := <-results:
+		if r.err == nil {
+			return r.m, nil
+		}
+		failure = r.err
+	case <-time.After(600 * time.Millisecond):
+	}
+	go func() {
+		m, err := websiteUpdate(ctx, website, installed)
+		results <- result{m, err}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return releaseManifest{}, ctx.Err()
+		case r := <-results:
+			if r.err == nil {
+				return r.m, nil
+			}
+			if failure != nil {
+				return releaseManifest{}, errors.Join(failure, r.err)
+			}
+			failure = r.err
+		}
+	}
 }
 
 func probeRelease(ctx context.Context, client *http.Client, address string, size int64) (string, int64, error) {
@@ -471,63 +523,90 @@ type releaseProbe struct {
 	index   int
 	address string
 	digest  string
-	elapsed time.Duration
 }
 
-func rankReleaseSources(ctx context.Context, client *http.Client, m releaseManifest) []releaseProbe {
+// Deliver usable routes immediately. Buffered channels let late probes finish
+// while the downloader writes the APK, even if it never needs a fallback.
+func releaseRoutes(ctx context.Context, direct, mirror *http.Client, m releaseManifest) <-chan releaseProbe {
+	const count = len(releaseSources) + len(fallbackReleaseSources)
+	routes := make(chan releaseProbe, count+1)
+	if m.fromWebsite {
+		routes <- releaseProbe{index: count, address: websiteAPKURL}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	direct := updateClient(githubUpdateHost)
-	results := make(chan releaseProbe, len(releaseSources))
-	for i, prefix := range releaseSources {
+	results := make(chan releaseProbe, count)
+	probe := func(i int, prefix string) {
 		go func() {
 			address := prefix + m.assetURL(m.apkName())
-			probeClient := client
+			client := mirror
 			if i == 0 {
-				probeClient = direct
+				client = direct
 			}
-			start := time.Now()
-			digest, _, _ := probeRelease(ctx, probeClient, address, m.Size)
-			results <- releaseProbe{i, address, digest, time.Since(start)}
+			digest, _, _ := probeRelease(ctx, client, address, m.Size)
+			results <- releaseProbe{i, address, digest}
 		}()
 	}
-	var ranked []releaseProbe
-	expected := m.PrefixSHA256
-collect:
-	for range releaseSources {
-		select {
-		case r := <-results:
-			if r.digest != "" {
-				ranked = append(ranked, r)
-				if r.index == 0 && expected == "" {
+	go func() {
+		defer close(routes)
+		defer cancel()
+		for i, prefix := range releaseSources {
+			probe(i, prefix)
+		}
+		// Avoid extra sample traffic when a usable spare is already queued.
+		timer := time.NewTimer(1200 * time.Millisecond)
+		defer timer.Stop()
+		expand := timer.C
+		remaining := len(releaseSources)
+		verified := 0
+		if m.fromWebsite {
+			verified++
+		}
+		expected := m.PrefixSHA256
+		var pending []releaseProbe
+		for remaining > 0 || expand != nil {
+			if remaining == 0 && expand != nil {
+				// Do not wait out the delay if the first batch has already finished.
+				timer.Reset(0)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-expand:
+				expand = nil
+				if verified < 2 {
+					for i, prefix := range fallbackReleaseSources {
+						probe(len(releaseSources)+i, prefix)
+					}
+					remaining += len(fallbackReleaseSources)
+				}
+			case r := <-results:
+				remaining--
+				if r.digest == "" {
+					continue
+				}
+				// Older GitHub releases need an official sample before trusting mirrors.
+				if expected == "" && !m.fromWebsite {
+					if r.index != 0 {
+						pending = append(pending, r)
+						continue
+					}
 					expected = r.digest
 				}
+				if expected == "" || r.digest == expected {
+					routes <- r
+					verified++
+				}
+				for _, p := range pending {
+					if p.digest == expected {
+						routes <- p
+						verified++
+					}
+				}
+				pending = nil
 			}
-		case <-ctx.Done():
-			break collect
 		}
-	}
-	// For older releases, GitHub direct supplies the trusted sample. Without
-	// an official sample there is no way to validate a mirror's probe.
-	if expected == "" && !m.fromWebsite {
-		return nil
-	}
-	if expected != "" {
-		ranked = slices.DeleteFunc(ranked, func(r releaseProbe) bool {
-			return r.digest != expected
-		})
-	}
-	slices.SortStableFunc(ranked, func(a, b releaseProbe) int {
-		if a.elapsed != b.elapsed {
-			return cmp.Compare(a.elapsed, b.elapsed)
-		}
-		return a.index - b.index
-	})
-	if m.fromWebsite {
-		// The website pins the complete digest, but may not support byte ranges.
-		ranked = append([]releaseProbe{{index: len(releaseSources), address: websiteAPKURL}}, ranked...)
-	}
-	return ranked
+	}()
+	return routes
 }
 
 var errUpdateIntegrity = errors.New("安装包校验失败")
