@@ -52,7 +52,12 @@ class MoonAndroidPlugin : MyGoPlugin {
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
                 else -> "other"
             }
+            val memory = activity.getSystemService(android.app.ActivityManager::class.java)
+            val state = android.app.ActivityManager.MemoryInfo()
+            memory?.getMemoryInfo(state)
             PluginHost.emit("moonandroid", "videoNetwork", JSONObject()
+                .put("memoryMB", memory?.memoryClass ?: 0)
+                .put("lowMemory", state.lowMemory || memory?.isLowRamDevice == true)
                 .put("spiderWorkers", SpiderServiceBase.tuneWorkers(activity))
                 .put("kind", kind).put("preload", canPreloadVideo(caps)))
         }

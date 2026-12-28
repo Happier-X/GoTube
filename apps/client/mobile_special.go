@@ -40,8 +40,13 @@ type phoneBootstrap struct {
 func (sc *sourceScope) bootstrap(ctx context.Context, c *apiClient) bool {
 	path := "/api/server-config?mobile=1"
 	direct := c.directEnabled()
+	var disk *cmsPlan
 	if direct {
-		path += "&direct=1&plan=2&delta=1"
+		path += "&direct=1&plan=2&delta=1&dottedKeys=1"
+		disk = c.readPlanDisk()
+		if disk != nil {
+			path += disk.planCheckParams()
+		}
 		if c.spiderEnabled() {
 			path += "&" + c.spiderParams()
 		}
@@ -60,12 +65,18 @@ func (sc *sourceScope) bootstrap(ctx context.Context, c *apiClient) bool {
 	sc.relayOnly.Store(m.Voice == "server-only")
 	sc.keys.Store(&m.Special)
 	if direct && m.Plan != nil && c.directEnabled() {
+		// Only the authenticated bootstrap can authorize a disk snapshot.
+		if m.Plan.Unchanged {
+			if !m.Plan.restoreConfirmedDisk(disk) {
+				return true
+			}
+		}
 		d := c.direct
 		d.mu.Lock()
 		if d.loading == nil && d.expires.IsZero() {
 			if m.Plan.Version == 2 && len(m.Plan.Sources) < m.Plan.Total {
 				d.loading = make(chan struct{})
-				go c.refreshDirectPlan(context.WithoutCancel(ctx), m.Plan)
+				go c.refreshDirectPlan(context.WithoutCancel(ctx), m.Plan, disk)
 			} else {
 				c.installPlanLocked(*m.Plan)
 			}

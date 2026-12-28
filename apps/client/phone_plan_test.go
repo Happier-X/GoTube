@@ -50,7 +50,7 @@ func TestColdPlanPairsKeepOrder(t *testing.T) {
 			return updateResponse(200, string(raw)), nil
 		})
 		start := time.Now()
-		got, err := c.readDirectPlan(t.Context(), &first)
+		got, err := c.readDirectPlan(t.Context(), &first, nil)
 		if err != nil || calls.Load() != 4 || peak.Load() != 2 || time.Since(start) != 200*time.Millisecond || len(got.Sources) != all.Total {
 			t.Fatal(err, calls.Load(), peak.Load(), time.Since(start), len(got.Sources))
 		}
@@ -81,7 +81,7 @@ func TestColdPlanCancelsSiblingOnRevisionChange(t *testing.T) {
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		got, err := c.readDirectPlan(ctx, &first)
+		got, err := c.readDirectPlan(ctx, &first, nil)
 		if err == nil || ctx.Err() != nil || len(got.Sources) != 0 {
 			t.Fatal("invalid partial plan", err)
 		}
@@ -112,12 +112,12 @@ func TestMobilePlanPaging(t *testing.T) {
 	if c.installPlanLocked(first) != nil {
 		t.Fatal("installed a partial plan")
 	}
-	got, err := c.readDirectPlan(t.Context(), &first)
+	got, err := c.readDirectPlan(t.Context(), &first, nil)
 	if err != nil || c.installPlanLocked(got) == nil || len(got.Sources) != 300 {
 		t.Fatal(err, len(got.Sources))
 	}
 	last.Revision = "changed"
-	if _, err := c.readDirectPlan(t.Context(), &first); err == nil {
+	if _, err := c.readDirectPlan(t.Context(), &first, nil); err == nil {
 		t.Fatal("combined different permission snapshots")
 	}
 }
@@ -161,7 +161,7 @@ func TestSkipUnchangedPlanPages(t *testing.T) {
 		}
 		return updateResponse(200, string(data)), nil
 	})
-	got, err := c.readDirectPlan(t.Context(), nil)
+	got, err := c.readDirectPlan(t.Context(), nil, nil)
 	if err != nil || len(got.Sources) != 300 || got.Sources[0].Key != "new" || got.Sources[299].Key != "s299" || len(got.Blocks) != 19 || len(got.TailBlocks) != 0 {
 		t.Fatal(err, len(got.Sources))
 	}

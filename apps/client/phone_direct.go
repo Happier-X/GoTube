@@ -14,6 +14,8 @@ import (
 )
 
 type cmsPlan struct {
+	byKey      map[string]*cmsSite
+	fromDisk   bool
 	Version    int
 	Total      int
 	Revision   string
@@ -24,6 +26,19 @@ type cmsPlan struct {
 	Sources    []cmsSite
 	Blocked    []string
 	Pages      int
+}
+
+func (p *cmsPlan) site(key string) *cmsSite {
+	if p.byKey != nil {
+		return p.byKey[key]
+	}
+	// Uninstalled snapshots have not been indexed yet.
+	for i := range p.Sources {
+		if p.Sources[i].Key == key {
+			return &p.Sources[i]
+		}
+	}
+	return nil
 }
 
 type directCatalog struct {
@@ -37,15 +52,26 @@ type directCatalog struct {
 	details                   chan struct{}
 	pendingDetails            map[detailRequest]*detailFlight
 	mu                        sync.Mutex
+	planWrites                sync.WaitGroup
 	plan                      *cmsPlan
 	expires                   time.Time
 	loading                   chan struct{}
 	cooldown                  map[string]time.Time
 	doubanRetry               map[string]time.Time
 	cache                     map[string]cmsSnapshot
+	cacheLimit                int
 	nextCMS, nextPlugin       searchCursor
 	ranking                   sourceSpeeds
 	wifiReady, preparedPlugin bool
+	warmAttempts              int
+	warmedDigest              string
+	lastWarm                  time.Time
+	warmTimer                 *time.Timer
+	warmPaused                bool
+	stopWarm                  context.CancelFunc
+	detailTiming              map[string]detailSample
+	networkEpoch              uint64
+	lastLine                  spiderLinePreference
 }
 
 type searchCursor struct {
@@ -76,6 +102,7 @@ func (c *searchCursor) visit(generation uint64, key string, total int) {
 }
 
 type cmsSnapshot struct {
+	hits          uint8
 	source        string
 	items         []searchResult
 	until         time.Time
@@ -122,7 +149,7 @@ func (c *apiClient) directPlan(ctx context.Context) *cmsPlan {
 		d.loading = make(chan struct{})
 		// The refresh belongs to the signed-in client. One quick server
 		// result must not cancel it for concurrent searches or the next tap.
-		go c.refreshDirectPlan(context.WithoutCancel(ctx), nil)
+		go c.refreshDirectPlan(context.WithoutCancel(ctx), nil, nil)
 	}
 	wait := d.loading
 	d.mu.Unlock()
@@ -136,31 +163,35 @@ func (c *apiClient) directPlan(ctx context.Context) *cmsPlan {
 	}
 }
 
-func (c *apiClient) readDirectPlan(ctx context.Context, first *cmsPlan) (cmsPlan, error) {
-	path := "/api/search/plan?plan=2&delta=1"
+func (c *apiClient) readDirectPlan(ctx context.Context, first, disk *cmsPlan) (cmsPlan, error) {
+	path := "/api/search/plan?plan=2&delta=1&dottedKeys=1"
 	if c.spiderEnabled() {
 		path += "&" + c.spiderParams()
 	}
 	var plan cmsPlan
-	var previous *cmsPlan
+	previous := disk
 	if first != nil {
 		plan = *first
 	} else {
 		c.direct.mu.Lock()
 		previous = c.direct.plan
 		c.direct.mu.Unlock()
-		firstPath := path
-		if previous != nil && previous.Version == 2 && previous.Revision != "" {
-			firstPath += "&manifest=1&known=" + url.QueryEscape(previous.Revision)
+		// A search may be the first request after restart, before bootstrap.
+		if previous == nil && c.phoneCache != nil {
+			disk = c.readPlanDisk()
+			previous = disk
 		}
 		check, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 		defer cancel()
 		var err error
-		plan, err = requestJSON[cmsPlan](check, c, firstPath+previous.blockParams(0))
+		plan, err = requestJSON[cmsPlan](check, c, path+previous.planCheckParams())
 		if err != nil {
 			return cmsPlan{}, err
 		}
 		if plan.Unchanged {
+			if disk != nil && plan.restoreConfirmedDisk(disk) {
+				return plan, nil
+			}
 			if previous == nil || plan.Version != 2 || plan.Revision == "" || plan.Revision != previous.Revision || plan.Total != len(previous.Sources) {
 				return cmsPlan{}, errors.New("片源版本已失效")
 			}
@@ -189,11 +220,11 @@ func (c *apiClient) readDirectPlan(ctx context.Context, first *cmsPlan) (cmsPlan
 	return plan, nil
 }
 
-func (c *apiClient) refreshDirectPlan(ctx context.Context, first *cmsPlan) {
+func (c *apiClient) refreshDirectPlan(ctx context.Context, first, disk *cmsPlan) {
 	d := c.direct
 	check, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	plan, err := c.readDirectPlan(check, first)
+	plan, err := c.readDirectPlan(check, first, disk)
 	enabled := c.directEnabled()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -201,6 +232,7 @@ func (c *apiClient) refreshDirectPlan(ctx context.Context, first *cmsPlan) {
 	d.loading = nil
 	if enabled && err == nil && plan.Unchanged && d.plan != nil && d.plan.Revision == plan.Revision {
 		d.expires = time.Now().Add(2 * time.Minute)
+		c.preparePluginLocked()
 		return
 	}
 	if !enabled || err != nil || plan.Unchanged {
@@ -243,11 +275,12 @@ func (c *apiClient) installPlanLocked(plan cmsPlan) *cmsPlan {
 			}
 			valid = spiders && s.validSpider()
 		}
-		if _, exists := seen[s.Key]; !cmsKey.MatchString(s.Key) || !valid || exists || c.scope.special(s.Key) {
+		if _, exists := seen[s.Key]; len(s.Key) > 64 || !cmsKey.MatchString(s.Key) || !valid || exists || c.scope.special(s.Key) {
 			return nil
 		}
 		seen[s.Key] = s
 	}
+	plan.byKey = seen
 	d.plan = &plan
 	for key, report := range d.spiderStatus {
 		if site := seen[key]; site == nil || site.Plugin == nil || site.cacheIdentity() != report.identity {
@@ -255,6 +288,10 @@ func (c *apiClient) installPlanLocked(plan cmsPlan) *cmsPlan {
 		}
 	}
 	d.reconcilePlanLocked(previous, seen, time.Now())
+	clear(d.detailTiming)
+	if !plan.fromDisk {
+		c.savePlanDiskLocked(d.plan)
+	}
 	c.preparePluginLocked()
 	return d.plan
 }
@@ -292,6 +329,10 @@ func (d *directCatalog) lookup(ctx context.Context, p *cmsPlan, s cmsSite, field
 	blocked := time.Now().Before(d.cooldown[s.Key])
 	report := d.spiderStatus[s.Key]
 	if !refresh && time.Now().Before(cached.until) {
+		if cached.hits < 8 {
+			cached.hits++
+			d.cache[key] = cached
+		}
 		d.mu.Unlock()
 		return cloneCMS(cached.items), nil
 	}
@@ -366,7 +407,20 @@ func (d *directCatalog) finishLookupLocked(ctx context.Context, p *cmsPlan, s cm
 	for _, item := range items {
 		size += len(item.Title) + len(item.Desc) + len(item.Poster) + len(item.Remarks) + len(item.ID) + 256
 		for i, ep := range item.Episodes {
-			size += len(ep) + len(item.EpisodeTitles[i]) + 32
+			size += len(ep) + 32
+			if i < len(item.EpisodeTitles) {
+				size += len(item.EpisodeTitles[i])
+			}
+		}
+		// spiderList shares one immutable configuration fingerprint across
+		// every episode and backup line in this detail response.
+		if len(item.spiderEpisodes) > 0 {
+			size += len(item.spiderEpisodes[0].pin)
+		}
+		for _, line := range [][]spiderEpisode{item.spiderEpisodes, item.spiderBackup[0], item.spiderBackup[1]} {
+			for _, ep := range line {
+				size += len(ep.id) + len(ep.flag) + 48
+			}
 		}
 		if size > 256<<10 {
 			delete(d.cache, key)
@@ -374,10 +428,18 @@ func (d *directCatalog) finishLookupLocked(ctx context.Context, p *cmsPlan, s cm
 		}
 	}
 	now := time.Now()
-	if _, exists := d.cache[key]; !exists && len(d.cache) >= 48 {
+	limit := d.cacheLimit
+	if limit <= 0 {
+		limit = 48
+	}
+	for len(d.cache) >= limit {
+		if _, exists := d.cache[key]; exists && len(d.cache) == limit {
+			break
+		}
 		// Late, empty responses must not evict a result the user can tap.
 		victim, priority := "", 4
 		var oldest time.Time
+		var hits uint8
 		for k, entry := range d.cache {
 			rank := 2
 			switch {
@@ -390,11 +452,12 @@ func (d *directCatalog) finishLookupLocked(ctx context.Context, p *cmsPlan, s cm
 			case now.Before(entry.firstPlay) || entry.playedEpisode > 0:
 				rank = 3
 			}
-			if rank < priority || rank == priority && entry.until.Before(oldest) {
+			if rank < priority || rank == priority && (entry.hits < hits || entry.hits == hits && entry.until.Before(oldest)) {
+				hits = entry.hits
 				victim, priority, oldest = k, rank, entry.until
 			}
 		}
-		if priority >= 2 && len(items) == 0 || priority == 3 && field == "wd" {
+		if len(d.cache) == limit && (priority >= 2 && len(items) == 0 || priority == 3 && field == "wd") {
 			return items, nil
 		}
 		delete(d.cache, victim)
@@ -422,10 +485,7 @@ func (c *apiClient) takeSearchEpisode(item searchResult, index int) (searchResul
 	if d.plan == nil || !now.Before(d.expires) {
 		return searchResult{}, false
 	}
-	for _, site := range d.plan.Sources {
-		if site.Key != item.Source {
-			continue
-		}
+	if site := d.plan.site(item.Source); site != nil {
 		if site.Plugin != nil {
 			key := phoneKey(site.Key, site.cacheIdentity(), "ids", item.ID)
 			entry := d.cache[key]
@@ -470,7 +530,6 @@ func (c *apiClient) takeSearchEpisode(item searchResult, index int) (searchResul
 		if !newest.IsZero() {
 			return cloneCMS([]searchResult{best})[0], true
 		}
-		break
 	}
 	return searchResult{}, false
 }
@@ -485,17 +544,15 @@ func (c *apiClient) fastDetail(ctx context.Context, source, id string, fresh boo
 	}
 	if spiderKey.MatchString(source) && c.spiderEnabled() {
 		if p := c.directPlan(ctx); p != nil {
-			for _, site := range p.Sources {
-				if site.Key == source && site.Plugin != nil {
-					items, err := c.direct.lookup(ctx, p, site, "ids", id, fresh)
-					if err != nil {
-						return searchResult{}, err
-					}
-					if len(items) == 0 || items[0].ID != id || (index >= 0 && !hasPlaybackEpisode(items[0], index)) {
-						return searchResult{}, errCMS
-					}
-					return items[0], nil
+			if site := p.site(source); site != nil && site.Plugin != nil {
+				items, err := c.direct.lookup(ctx, p, *site, "ids", id, fresh)
+				if err != nil {
+					return searchResult{}, err
 				}
+				if len(items) == 0 || items[0].ID != id || (index >= 0 && !hasPlaybackEpisode(items[0], index)) {
+					return searchResult{}, errCMS
+				}
+				return items[0], nil
 			}
 		}
 	}
@@ -509,30 +566,34 @@ func (c *apiClient) fastDetail(ctx context.Context, source, id string, fresh boo
 	replies := make(chan response, 2)
 	// Count a cold/expired plan against the same head start as the CMS
 	// request. Never use a stale endpoint while the plan is being refreshed.
-	timer := time.NewTimer(cmsHeadStart)
+	startedAt := time.Now()
+	delay, epoch := c.direct.detailDelay(source, startedAt)
+	measure := ctx.Value(spiderPreloadKey{}) == nil
+	if !measure {
+		delay = cmsHeadStart
+	}
+	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	go func() {
 		if plan := c.directPlan(ctx); plan != nil && ctx.Err() == nil {
-			for _, site := range plan.Sources {
-				if site.Key != source {
-					continue
-				}
-				items, err := c.direct.lookup(ctx, plan, site, "ids", id, fresh)
+			if site := plan.site(source); site != nil {
+				items, err := c.direct.lookup(ctx, plan, *site, "ids", id, fresh)
 				if err == nil && len(items) > 0 {
 					replies <- response{item: items[0]}
 					return
 				}
-				break
 			}
 		}
 		replies <- response{err: errCMS}
 	}()
 	started := false
+	var relayStarted time.Time
 	startRemote := func() {
 		if started || ctx.Err() != nil {
 			return
 		}
 		started = true
+		relayStarted = time.Now()
 		go func() {
 			item, err := c.remoteDetail(ctx, source, id, fresh, index)
 			replies <- response{item, err, true}
@@ -544,6 +605,9 @@ func (c *apiClient) fastDetail(ctx context.Context, source, id string, fresh boo
 		case <-ctx.Done():
 			return searchResult{}, ctx.Err()
 		case <-timer.C:
+			if measure && !started {
+				c.direct.noteDetail(source, epoch, startedAt, true)
+			}
 			startRemote()
 		case result := <-replies:
 			if ctx.Err() != nil {
@@ -555,6 +619,11 @@ func (c *apiClient) fastDetail(ctx context.Context, source, id string, fresh boo
 				result.err = errCMS
 			}
 			if result.err == nil && len(result.item.Episodes) > 0 && (index < 0 || hasPlaybackEpisode(result.item, index)) {
+				if measure && !result.remote {
+					c.direct.noteDetail(source, epoch, startedAt, false)
+				} else if measure && result.remote {
+					c.direct.noteRelay(source, epoch, relayStarted)
+				}
 				return result.item, nil
 			}
 			if result.remote {
@@ -632,8 +701,8 @@ func (c *apiClient) hybridSearch(ctx context.Context, p *cmsPlan, query string, 
 		ranking := d.ranking
 		generation, visited := cursor.begin(query)
 		d.mu.Unlock()
+		now := time.Now()
 		if len(ranking) > 0 || len(visited) > 0 {
-			now := time.Now()
 			slices.SortStableFunc(sites, func(a, b cmsSite) int {
 				if visited[a.Key] != visited[b.Key] {
 					if visited[a.Key] {
@@ -643,6 +712,11 @@ func (c *apiClient) hybridSearch(ctx context.Context, p *cmsPlan, query string, 
 				}
 				return cmp.Compare(ranking.cost(a.Key, now), ranking.cost(b.Key, now))
 			})
+		}
+		var queue *pluginQueue
+		if plugin {
+			queue = newPluginQueue(sites, ranking, visited, now)
+			request = context.WithValue(request, pluginScanKey{}, make(pluginFailures))
 		}
 		workers := min(len(sites), slots)
 		pending += workers
@@ -665,6 +739,7 @@ func (c *apiClient) hybridSearch(ctx context.Context, p *cmsPlan, query string, 
 					site := sites[next]
 					next++
 					if plugin {
+						site = queue.take()
 						active++
 					}
 					cursor.visit(generation, site.Key, len(sites))
@@ -675,6 +750,7 @@ func (c *apiClient) hybridSearch(ctx context.Context, p *cmsPlan, query string, 
 					items, err := d.lookup(request, p, site, "wd", query, refresh)
 					if plugin {
 						d.mu.Lock()
+						queue.finish(site)
 						active--
 						ready.Broadcast()
 						d.mu.Unlock()
@@ -693,7 +769,7 @@ func (c *apiClient) hybridSearch(ctx context.Context, p *cmsPlan, query string, 
 	start(spiderCtx, plugins, cap(d.spiderSlots), &d.nextPlugin)
 	if p.Server {
 		pending++
-		suffix := "&directPlan=2"
+		suffix := "&directPlan=2&dottedKeys=1"
 		if p.Version == 1 {
 			suffix = "&local=" + url.QueryEscape(strings.Join(keys, ","))
 		}

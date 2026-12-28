@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,7 +113,9 @@ func downloadRelease(ctx context.Context, m releaseManifest, reset bool, progres
 		return finish()
 	}
 	mirror := updateClient(nil)
-	for _, source := range rankReleaseSources(ctx, mirror, m) {
+	sources := rankReleaseSources(ctx, mirror, m)
+	var lastErr error
+	for i, source := range sources {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -127,19 +130,57 @@ func downloadRelease(ctx context.Context, m releaseManifest, reset bool, progres
 		if err != nil {
 			return "", err
 		}
-		req, stop := context.WithTimeout(ctx, 5*time.Minute)
-		err = fetchReleaseAPK(req, client, m, source, file, progress)
-		stop()
+		err = downloadFromSource(ctx, client, m, source, file, progress, i+1 < len(sources), 15*time.Second)
 		closeErr := file.Close()
+		if closeErr != nil {
+			return "", closeErr
+		}
 		if err == nil {
-			if closeErr != nil {
-				return "", closeErr
-			}
 			return finish()
 		}
+		var diskErr *os.PathError
+		if errors.As(err, &diskErr) {
+			return "", err
+		}
+		lastErr = err
 	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	return "", errors.New("没有成功下载并通过校验的来源")
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", errors.New("没有可用的下载线路")
+}
+
+// Measure new bytes only. A saved partial file must not count as progress.
+func downloadFromSource(ctx context.Context, client *http.Client, m releaseManifest, source releaseProbe, file *os.File, progress func(string, int64), hasBackup bool, window time.Duration) error {
+	req, stop := context.WithTimeout(ctx, 5*time.Minute)
+	defer stop()
+	if !hasBackup {
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		err = fetchReleaseAPK(req, client, m, source, file, progress)
+		// On the last route, recover once from a bad partial file or rejected range.
+		if req.Err() == nil && info.Size() >= probeBytes && info.Size() < m.Size &&
+			(errors.Is(err, errResumeInvalid) || errors.Is(err, errUpdateIntegrity)) {
+			if err := file.Truncate(0); err != nil {
+				return err
+			}
+			return fetchReleaseAPK(req, client, m, source, file, progress)
+		}
+		return err
+	}
+	timer := time.AfterFunc(window, stop)
+	defer timer.Stop()
+	var checkpoint int64
+	return fetchReleaseAPK(req, client, m, source, file, func(host string, total int64) {
+		if checkpoint == 0 || total-checkpoint >= probeBytes {
+			timer.Reset(window)
+			checkpoint = total
+		}
+		progress(host, total)
+	})
 }

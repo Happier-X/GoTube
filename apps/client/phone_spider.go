@@ -56,8 +56,10 @@ func (c *apiClient) resetSpiderPlan() {
 	if d := c.direct; d != nil {
 		d.mu.Lock()
 		defer d.mu.Unlock()
+		d.stopWarmLocked()
 		d.cancelDetailsLocked()
 		d.plan = nil
+		d.lastLine = spiderLinePreference{}
 		d.expires = time.Time{}
 		clear(d.cache)
 		clear(d.cooldown)
@@ -103,8 +105,7 @@ func (s cmsSite) validSpider() bool {
 func (s cmsSite) cacheIdentity() string {
 	if s.Plugin != nil {
 		// An old episode must not be handed to a replacement rule.
-		b, _ := json.Marshal(s.Plugin)
-		return string(b)
+		return phoneKey(s.Plugin, s.Plugin.pinSite)
 	}
 	return s.API
 }
@@ -171,6 +172,21 @@ func (d *directCatalog) recordSpiderLocked(s cmsSite, err error) {
 	d.spiderStatus[s.Key] = spiderReport{identity: s.cacheIdentity(), issue: err}
 }
 
+func (c *apiClient) sourceAvailabilityHint() string {
+	if c.playbackSettings == nil || c.direct == nil {
+		return ""
+	}
+	prefs := c.playbackSettings.loadSettings()
+	switch {
+	case prefs.DisableDirectCMS:
+		return "片源直连已关闭，本次仅查找了服务器片源。"
+	case prefs.TrustedSpiderSite != c.base || !strings.HasPrefix(c.base, "https://"):
+		return "当前站点未启用 TVBox 本地爬虫，手机插件源未参与搜索。仅对可信站点开启。"
+	default:
+		return ""
+	}
+}
+
 func (c *apiClient) spiderSummary() string {
 	if !c.spiderEnabled() {
 		return "请先开启片源直连和 TVBox 本地爬虫"
@@ -207,14 +223,24 @@ func (c *apiClient) spiderSummary() string {
 type spiderPreloadKey struct{}
 
 func (d *directCatalog) warmCandidate(now time.Time) *cmsSite {
-	if !d.wifiReady || d.preparedPlugin || d.plan == nil || !now.Before(d.expires) {
+	if d.warmPaused || !d.wifiReady || d.preparedPlugin || d.warmAttempts >= 2 || recent(now, d.lastWarm, 30*time.Second) || d.plan == nil || !now.Before(d.expires) {
 		return nil
 	}
 	var best *cmsSite
 	var bestCost time.Duration
-	for i := range d.plan.Sources {
-		s := &d.plan.Sources[i]
-		v := d.ranking[s.Key]
+	if d.warmedDigest != "" && d.spiderWorkers < 3 {
+		return nil
+	}
+	// Only sources with measured starts can qualify. The ranking is capped
+	// at 64 entries even when a subscription contains thousands of sites.
+	for key, v := range d.ranking {
+		s := d.plan.site(key)
+		if s == nil {
+			continue
+		}
+		if d.warmedDigest != "" && (s.Plugin == nil || s.Plugin.SHA256 == d.warmedDigest || v.Plays < 3 || d.ranking.cost(s.Key, now) >= unknownStart) {
+			continue
+		}
 		if s.Plugin == nil || s.Plugin.DevicePin || v.Failed || v.Start <= 0 || v.recentStalls(now) > 0 || !recent(now, v.Updated, 30*time.Minute) || !s.validSpider() {
 			continue
 		}
@@ -222,31 +248,98 @@ func (d *directCatalog) warmCandidate(now time.Time) *cmsSite {
 		agePenalty := now.Sub(v.Updated) / (time.Minute / (50 * time.Millisecond))
 		usageBonus := time.Duration(min(v.Plays, 8)) * 100 * time.Millisecond
 		cost := d.ranking.cost(s.Key, now) + agePenalty - usageBonus
-		if best == nil || cost < bestCost {
+		if best == nil || cost < bestCost || cost == bestCost && s.Key < best.Key {
 			best, bestCost = s, cost
 		}
 	}
 	return best
 }
 
-// At most one recently played, owner-pinned artifact per signed-in session.
+func (d *directCatalog) stopWarmLocked() {
+	if d.warmTimer != nil {
+		d.warmTimer.Stop()
+		d.warmTimer = nil
+	}
+	if d.stopWarm != nil {
+		d.stopWarm()
+	}
+}
+
+func (c *apiClient) pauseWarm(paused bool) {
+	if d := c.direct; d != nil {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.warmPaused = paused
+		if paused {
+			d.stopWarmLocked()
+		} else {
+			c.preparePluginLocked()
+		}
+	}
+}
+
+// The second slot is for a transient retry or a frequent, independent
+// plugin when the phone has spare capacity. Never run warmups in parallel.
 // No plugin code or title search is executed during preparation.
 func (c *apiClient) preparePluginLocked() {
 	d := c.direct
+	if !d.wifiReady || d.warmPaused {
+		d.stopWarmLocked()
+		return
+	}
+	if d.preparedPlugin || d.warmAttempts >= 2 {
+		return
+	}
+	if d.warmAttempts == 1 {
+		if wait := time.Until(d.lastWarm.Add(30 * time.Second)); wait > 0 {
+			if d.warmTimer == nil {
+				var timer *time.Timer
+				timer = time.AfterFunc(wait, func() {
+					d.mu.Lock()
+					defer d.mu.Unlock()
+					if d.warmTimer != timer {
+						return
+					}
+					d.warmTimer = nil
+					if len(d.spiderPlayback) == 0 && len(d.spiderSlots) == 0 {
+						c.preparePluginLocked()
+					}
+				})
+				d.warmTimer = timer
+			}
+			return
+		}
+	}
 	site := d.warmCandidate(time.Now())
 	if site == nil || !c.spiderEnabled() || !c.playbackSettings.loadSettings().NextEpisodePreCache {
 		return
 	}
 	plan := d.plan
 	d.preparedPlugin = true
+	d.warmAttempts++
+	d.lastWarm = time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	d.stopWarm = cancel
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		d.mu.Lock()
-		current := d.plan == plan && d.wifiReady
+		current := d.plan == plan && d.wifiReady && !d.warmPaused
 		d.mu.Unlock()
+		err := context.Canceled
 		if current && c.spiderEnabled() && c.playbackSettings.loadSettings().NextEpisodePreCache {
-			_, _ = d.invokeSpider(ctx, plan, *site, "warm", "", "")
+			_, err = d.invokeSpider(ctx, plan, *site, "warm", "", "")
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.stopWarm = nil
+		if err == nil && d.plan == plan && ctx.Err() == nil {
+			d.warmedDigest = site.Plugin.SHA256
+		}
+		if err == nil || retrySpider(err) {
+			d.preparedPlugin = false
+			if d.plan == plan && d.warmAttempts == 1 {
+				c.preparePluginLocked()
+			}
 		}
 	}()
 }
@@ -310,13 +403,34 @@ func (d *directCatalog) invokeSpider(ctx context.Context, p *cmsPlan, s cmsSite,
 		return "", ctx.Err()
 	}
 	// Trust or the active source plan may have changed while waiting for a slot.
+	scan, _ := ctx.Value(pluginScanKey{}).(pluginFailures)
+	if op != "search" {
+		scan = nil
+	}
+	key := s.Plugin.artifactKey()
 	d.mu.Lock()
 	current := p != nil && d.plan == p
+	failure := scan[key]
 	d.mu.Unlock()
 	if !current {
 		return "", errSpider
 	}
-	return d.runSpider(ctx, *s.Plugin, op, value, flag)
+	if scan == nil {
+		return d.runSpider(ctx, *s.Plugin, op, value, flag)
+	}
+	if failure != "" {
+		return "", failure
+	}
+	data, err := d.runSpider(ctx, *s.Plugin, op, value, flag)
+	d.mu.Lock()
+	switch err {
+	case spiderIssue("download"):
+		scan[key] = spiderIssue("download")
+	case nil:
+		delete(scan, key)
+	}
+	d.mu.Unlock()
+	return data, err
 }
 
 func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, field, value string) ([]searchResult, error) {
@@ -447,18 +561,112 @@ func (item *searchResult) matchSpiderBackup(lines []spiderLine) {
 			if !ok || i < 0 || j < 0 || line.episodes[j] == item.spiderEpisodes[i] {
 				continue
 			}
-			if item.spiderBackup == nil {
-				item.spiderBackup = make([]spiderEpisode, len(item.spiderEpisodes))
-			}
-			if item.spiderBackup[i].id == "" {
-				item.spiderBackup[i] = line.episodes[j]
+			for slot, backup := range item.spiderBackup {
+				if backup == nil {
+					backup = make([]spiderEpisode, len(item.spiderEpisodes))
+					item.spiderBackup[slot] = backup
+				}
+				if backup[i] == line.episodes[j] {
+					break
+				}
+				if backup[i].id == "" {
+					backup[i] = line.episodes[j]
+					break
+				}
 			}
 		}
 	}
 }
 
-func (c *apiClient) resolvePhoneSpider(ctx context.Context, item *searchResult, index int) (err error) {
-	if !c.spiderEnabled() || c.scope.special(item.Source) || index < 0 || index >= len(item.spiderEpisodes) {
+// Keep only the last confirmed line in memory. Do not retain a media URL,
+// an episode ID or a raw plugin argument in the preference.
+type spiderLinePreference struct {
+	key, flag string
+	at        time.Time
+}
+
+func (item *searchResult) lineKey(pin string) string {
+	return phoneKey(item.Source, item.ID, pin)
+}
+
+func (d *directCatalog) rememberLine(item *searchResult, index int, success bool) {
+	if d == nil || item.spiderNext == 0 || item.ID == "" {
+		return
+	}
+	ep, ok := item.spiderRoute(index, item.spiderNext-1)
+	if !ok || ep.flag == "" || len(ep.flag) > 512 {
+		return
+	}
+	key := item.lineKey(ep.pin)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if item.spiderEpoch != d.networkEpoch || d.plan == nil {
+		return
+	}
+	site := d.plan.site(item.Source)
+	if site == nil || site.Plugin == nil || site.cacheIdentity() != ep.pin {
+		return
+	}
+	if success {
+		d.lastLine = spiderLinePreference{key, ep.flag, time.Now()}
+	} else if d.lastLine.key == key && d.lastLine.flag == ep.flag {
+		d.lastLine = spiderLinePreference{}
+	}
+}
+
+func (d *directCatalog) preferLine(item *searchResult, index int, pin string) {
+	d.mu.Lock()
+	hint := d.lastLine
+	item.spiderEpoch = d.networkEpoch
+	d.mu.Unlock()
+	item.spiderPreferred, item.spiderNext = 0, 0
+	if hint.flag == "" || !recent(time.Now(), hint.at, 30*time.Minute) || hint.key != item.lineKey(pin) {
+		return
+	}
+	match := -1
+	for route := 0; route <= len(item.spiderBackup); route++ {
+		ep, ok := item.spiderRoute(index, route)
+		if ok && ep.flag == hint.flag {
+			if match >= 0 {
+				return
+			}
+			match = route
+		}
+	}
+	if match > 0 {
+		item.spiderPreferred = match
+	}
+}
+
+func (item *searchResult) spiderRoute(index, route int) (spiderEpisode, bool) {
+	if index < 0 || index >= len(item.spiderEpisodes) || route < 0 || route > len(item.spiderBackup) {
+		return spiderEpisode{}, false
+	}
+	primary := item.spiderEpisodes[index]
+	// Move the preferred line to the front without mutating cached slices.
+	// Recovery continues in this same order, never retrying a consumed line.
+	if route == 0 {
+		route = item.spiderPreferred
+	} else if route <= item.spiderPreferred {
+		route--
+	}
+	if route == 0 {
+		return primary, primary.id != ""
+	}
+	line := item.spiderBackup[route-1]
+	if index >= len(line) {
+		return spiderEpisode{}, false
+	}
+	ep := line[index]
+	return ep, ep.id != "" && ep.pin == primary.pin
+}
+
+func (c *apiClient) resolvePhoneSpider(ctx context.Context, item *searchResult, index int) error {
+	return c.resolveSpiderRoutes(ctx, item, index, 0, nil)
+}
+
+func (c *apiClient) resolveSpiderRoutes(ctx context.Context, item *searchResult, index, start int, failed map[string]bool) (err error) {
+	if !c.spiderEnabled() || c.scope.special(item.Source) || index < 0 || index >= len(item.spiderEpisodes) || index >= len(item.Episodes) {
 		return errSpider
 	}
 	ep := item.spiderEpisodes[index]
@@ -466,9 +674,10 @@ func (c *apiClient) resolvePhoneSpider(ctx context.Context, item *searchResult, 
 	if p == nil {
 		return errSpider
 	}
-	for _, s := range p.Sources {
-		if s.Key != item.Source || s.Plugin == nil || s.cacheIdentity() != ep.pin {
-			continue
+	if site := p.site(item.Source); site != nil && site.Plugin != nil && site.cacheIdentity() == ep.pin {
+		s := *site
+		if start == 0 {
+			c.direct.preferLine(item, index, ep.pin)
 		}
 		defer func() {
 			d := c.direct
@@ -491,21 +700,36 @@ func (c *apiClient) resolvePhoneSpider(ctx context.Context, item *searchResult, 
 		}()
 		request, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		media, err := c.spiderMedia(request, p, s, ep)
-		switch err {
-		case spiderIssue("play"), spiderIssue("call"), spiderIssue("reply"):
-			if index < len(item.spiderBackup) && request.Err() == nil && c.spiderEnabled() {
-				backup := item.spiderBackup[index]
-				if backup.id != "" && backup.pin == ep.pin {
-					media, err = c.spiderMedia(request, p, s, backup)
+		err = spiderIssue("play")
+		for route := start; route <= len(item.spiderBackup); route++ {
+			candidate, ok := item.spiderRoute(index, route)
+			if !ok {
+				break
+			}
+			if request.Err() != nil {
+				return request.Err()
+			}
+			if !c.spiderEnabled() {
+				return errSpider
+			}
+			var media string
+			media, err = c.spiderMedia(request, p, s, candidate)
+			switch err {
+			case spiderIssue("play"), spiderIssue("call"), spiderIssue("reply"):
+				continue
+			case nil:
+				if failed[androidMediaKey(media)] {
+					err = spiderIssue("play")
+					continue
 				}
+				item.Episodes[index] = media
+				item.spiderNext = route + 1
+				return nil
+			default:
+				return err
 			}
 		}
-		if err != nil {
-			return err
-		}
-		item.Episodes[index] = media
-		return nil
+		return err
 	}
 	return errSpider
 }

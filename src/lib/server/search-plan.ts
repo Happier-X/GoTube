@@ -12,7 +12,8 @@ export function mobileSources(
   config: AdminConfig,
   scripts = false,
   devicePins = false,
-  full = false
+  full = false,
+  dottedKeys = false
 ) {
   const ads = new Set(config.ClientAdSourceApis || []);
   const weights = new Map(
@@ -33,7 +34,12 @@ export function mobileSources(
       plugin?: PhoneSpider;
     }>((site) => {
       if (
-        !/^[\w-]{1,64}$/.test(site.key) ||
+        (!/^[\w-]{1,64}$/.test(site.key) &&
+          !(
+            dottedKeys &&
+            site.key.length <= 64 &&
+            /^[\w-]+(?:\.[\w-]+)+$/.test(site.key)
+          )) ||
         site.proxyMode ||
         site.detail ||
         ads.has(site.key)
@@ -113,7 +119,8 @@ export function mobilePlan(
     config,
     params.get('js') === '1',
     params.get('devicePin') === '1',
-    full
+    full,
+    full && params.get('dottedKeys') === '1'
   );
   const total = plan.sources.length;
   const server = !total || total !== sites.length;
@@ -181,9 +188,14 @@ export function remoteSearch(
   // delegated here: the remote search routes never include phone-only sites.
   if (!only && config && params.get('directPlan') === '2') {
     const local = new Set(
-      mobileSources(sites, config, false, false, true).sources.map(
-        (site) => site.key
-      )
+      mobileSources(
+        sites,
+        config,
+        false,
+        false,
+        true,
+        params.get('dottedKeys') === '1'
+      ).sources.map((site) => site.key)
     );
     return { sites: sites.filter((site) => !local.has(site.key)) };
   }

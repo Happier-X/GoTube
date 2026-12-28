@@ -67,6 +67,28 @@ final class MoonScriptEngine {
         return list.toString();
     }
 
+    // Keep each match attached to its document. Parsing a detached <tr>
+    // again as a standalone page loses its cells and positional selectors.
+    private static String searchRows(Element doc, String key) throws Exception {
+        if (key.length() > 16384) throw new IllegalArgumentException();
+        JSONArray fields = new JSONArray(key);
+        JSONArray rows = new JSONArray();
+        int size = 0;
+        for (Element node : doc.select(css(fields.getString(0)))) {
+            JSONArray row = new JSONArray();
+            for (int i = 1; i <= 4; i++) {
+                String selector = fields.optString(i, "").trim();
+                String value = selector.isEmpty() ? "" : field(node, selector);
+                size += value.length();
+                if (size > LIMIT) throw new IllegalArgumentException();
+                row.put(value);
+            }
+            rows.put(row);
+            if (rows.length() >= 100) break;
+        }
+        return rows.toString();
+    }
+
     // Read both fields directly from the selected nodes. The 100-result search
     // limit must not truncate a series or force a reparse of each link.
     private static String episodes(Element doc, String key) throws Exception {
@@ -119,6 +141,7 @@ final class MoonScriptEngine {
                             org.jsoup.nodes.Document doc = parse(raw, false);
                             return field(key.lastIndexOf("&&") > 0 ? doc : doc.body().children().first(), key);
                         case "all": return elements(parse(raw, true), key);
+                        case "searchRows": return searchRows(parse(raw, true), key);
                         case "episodes": return episodes(parse(raw, true), key);
                         default: throw new IllegalArgumentException();
                     }
@@ -187,20 +210,33 @@ final class MoonScriptEngine {
                     return v != null && Object.prototype.hasOwnProperty.call(v,k) ? v[k] : '';
                 },obj);
             }
-            var items = json ? read(JSON.parse(html),fields[0].slice(5).replace(/\\[\\*\\]$/,'')) : pdfa(html,fields[0]);
+            var items = json ? read(JSON.parse(html),fields[0].slice(5).replace(/\\[\\*\\]$/,'')) :
+                JSON.parse(__bridge('searchRows',html,JSON.stringify(fields.slice(0,5))));
             if (!Array.isArray(items)) return {list:[]};
             var list = [];
             items.slice(0,100).forEach(function(row) {
-                function field(i) { return json ? read(row,fields[i]) : pdfh(row,fields[i]); }
+                function field(i) { return json ? read(row,fields[i]) : row[i-1]; }
                 var title = field(1), link = field(4);
-                if (!title || link == null || link === '') return;
-                var path = String(link);
+                if (typeof title !== 'string' || !title.trim() ||
+                    (typeof link !== 'string' && typeof link !== 'number')) return;
+                title = title.trim();
+                var path = String(link).trim();
+                if (!path) return;
                 if (r.detailUrl && !/^(https:|\\/)/.test(path)) path = r.detailUrl.split('fyid').join(path);
                 var page, pic = '';
                 try { page = urljoin(base,path); } catch (invalid) { return; }
                 try { pic = urljoin(base,field(2)); } catch (ignored) {}
-                list.push({vod_id:JSON.stringify([page,title,pic]),vod_name:title,vod_pic:pic,
-                           vod_remarks:String(field(3) || '')});
+                var hit = {vod_id:JSON.stringify([page,title,pic]),vod_name:title,vod_pic:pic,
+                           vod_remarks:String(field(3) || '')};
+                if (json) {
+                    var year = read(row,'vod_year') || read(row,'year');
+                    var douban = read(row,'vod_douban_id') || read(row,'douban_id');
+                    if ((typeof year === 'string' || typeof year === 'number') && /^[0-9]{4}$/.test(year))
+                        hit.vod_year = String(year);
+                    if ((typeof douban === 'string' || typeof douban === 'number') && /^[1-9][0-9]{0,14}$/.test(douban))
+                        hit.vod_douban_id = String(douban);
+                }
+                list.push(hit);
             });
             return {list:list};
         }
@@ -245,13 +281,24 @@ final class MoonScriptEngine {
                 if (!api.search && !api.searchContent && !api.detail && !api.detailContent &&
                     !api.play && !api.playerContent) api = this;
                 if (typeof api.init === 'function') api.init(p.ext,p.siteKey);
-                if (p.op === 'search') result = (api.search || api.searchContent).call(api,value,false,1);
+                if (p.op === 'search') result = api.search ? api.search(value,false,1) : api.searchContent(value,false,'1');
                 if (p.op === 'detail') result = api.detail ? api.detail(value) : api.detailContent([value]);
                 if (p.op === 'play') result = (api.play || api.playerContent).call(api,p.flag,value,[]);
             }
             if (typeof result === 'string') {
+                result = result.trim();
                 if (p.op === 'play' && result.indexOf('https://') === 0) result = {parse:0,url:result};
                 else result = JSON.parse(result);
+            }
+            if (p.op !== 'play' && result && !result.list && result.data &&
+                (Array.isArray(result.data) || Array.isArray(result.data.list) ||
+                 (p.op === 'detail' && result.data.vod_id != null && result.data.vod_play_url)))
+                result = result.data;
+            if (p.op === 'detail' && result && result.vod_id != null && result.vod_play_url && !result.list)
+                result = {list:[result]};
+            if (p.op === 'play' && result) {
+                if (result.parse === false) result.parse = 0;
+                if (result.jx === false) result.jx = 0;
             }
             if (Array.isArray(result)) result = {list:result};
             if (p.op === 'play' ? !(result && result.url) : !Array.isArray(result.list)) throw Error('result');

@@ -55,6 +55,80 @@ func TestWatchSourceIdentityAndSpeed(t *testing.T) {
 	}
 }
 
+func TestCatalogKeepsUnverifiedBackupUntilDetail(t *testing.T) {
+	for _, year := range []string{"2026", "2024", ""} {
+		t.Run("year"+year, func(t *testing.T) {
+			var searches atomic.Int32
+			h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/api/search/ws" {
+					searches.Add(1)
+					resp := updateResponse(200, "data: {\"type\":\"complete\"}\n\n")
+					resp.Header.Set("Content-Type", "text/event-stream")
+					return resp, nil
+				}
+				switch req.URL.Query().Get("source") {
+				case "a":
+					time.Sleep(10 * time.Millisecond)
+					return updateResponse(500, ""), nil
+				case "b":
+					return updateResponse(200, `{"title":"剧","year":"`+year+`","episodes":["https://cdn.example/1","https://cdn.example/2"]}`), nil
+				default:
+					t.Error("unrelated candidate")
+					return updateResponse(404, ""), nil
+				}
+			})
+			c := h.client
+			sparse := recoveryItem("b")
+			sparse.Year = ""
+			conflict := recoveryItem("c")
+			conflict.Year = "2024"
+			c.catalogMatches = []searchResult{h.original, sparse, conflict}
+			c.catalogPicked = detailPath("a", "1")
+			c.catalogPickedAt = time.Now().Add(-time.Minute)
+			if len(c.catalogBackups(h.original)) != 0 {
+				t.Fatal("expired unverified candidate")
+			}
+			c.catalogPickedAt = time.Now()
+			if len(c.catalogBackups(recoveryItem("other"))) != 1 {
+				t.Fatal("unexpected unrelated handoff")
+			}
+			h.seed = c.catalogBackups(h.original)
+			if len(h.seed) != 1 || h.seed[0].Source != "b" {
+				t.Fatal(h.seed)
+			}
+			h.start(false)
+			h.until(t, time.Second, func() bool { return h.view.detail != nil || h.view.failed })
+			if year == "2026" {
+				if searches.Load() != 0 || h.view.media != "https://cdn.example/2" || h.position != 76 {
+					t.Fatal(searches.Load(), h.view, h.position)
+				}
+			} else if !h.view.failed {
+				t.Fatal("played an unverified backup")
+			}
+			if !c.speeds["a"].Failed || c.speeds["b"].Failed {
+				t.Fatal(c.speeds)
+			}
+		})
+	}
+}
+
+func TestWatchSourceAvoidsUnavailablePlaylist(t *testing.T) {
+	ready, lazy := recoveryItem("a"), recoveryItem("b")
+	ready.Episodes = []string{"one"}
+	speeds := sourceSpeeds{"a": {Updated: time.Now(), Failed: true}}
+	if got, ok := speeds.watchSource([]searchResult{ready, lazy}, ready); !ok || got.Source != "b" {
+		t.Fatal(got)
+	}
+	if got, ok := speeds.watchSource([]searchResult{ready}, ready); !ok || got.Source != "a" {
+		t.Fatal(got)
+	}
+	for _, err := range []error{&apiError{Status: 500, Message: "该源无可用分集"}, &apiError{Status: 401}, spiderIssue("busy"), errNoPlayableEpisodes} {
+		if sourceUnavailable(err) {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestWatchFirstEpisodeAfterResume(t *testing.T) {
 	a := &app{router: ui.NewRouter("/search"), fullscreen: ui.NewSignal(false)}
 	d := recoveryItem("a")

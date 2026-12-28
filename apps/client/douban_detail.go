@@ -84,7 +84,7 @@ func (speeds sourceSpeeds) rankSources(candidates []searchResult, year string) s
 		if yearA != yearB {
 			return yearB - yearA
 		}
-		if x, y := speeds.cost(a.Source, now), speeds.cost(b.Source, now); x != y {
+		if x, y := speeds.playbackCost(a, now), speeds.playbackCost(b, now); x != y {
 			if x < y {
 				return -1
 			}
@@ -221,7 +221,7 @@ func (speeds sourceSpeeds) catalogWait(best searchResult, title, year string, id
 		!(knownYear(year) && year == best.Year || id > 0 && id == best.DoubanID) {
 		return 0, false
 	}
-	cost := speeds.cost(best.Source, time.Now())
+	cost := speeds.playbackCost(best, time.Now())
 	if cost < unknownStart {
 		return 0, true
 	}
@@ -235,6 +235,7 @@ func (a *app) matchCatalogSource(id string, info *ui.Signal[*doubanInfo], active
 	title := strings.TrimSpace(info.Peek().Title)
 	result := ui.NewSignal[*searchResult](nil)
 	searching := ui.NewSignal(true)
+	searchProblem := ui.NewSignal("")
 	expanded := ui.NewSignal(false)
 	sources := ui.NewSignalFunc([]searchResult(nil), nil)
 	targetID, _ := strconv.ParseInt(id, 10, 64)
@@ -250,6 +251,9 @@ func (a *app) matchCatalogSource(id string, info *ui.Signal[*doubanInfo], active
 			if knownYear(data.Year) {
 				item.Year = data.Year
 			}
+			a.api.catalogMatches = sources.Peek()
+			a.api.catalogPicked = detailPath(item.Source, item.ID)
+			a.api.catalogPickedAt = time.Now()
 			a.router.Replace(watchPath(item, false))
 			return
 		}
@@ -286,7 +290,13 @@ func (a *app) matchCatalogSource(id string, info *ui.Signal[*doubanInfo], active
 					if searching.Get() {
 						ui.Text("正在匹配片源…").Style(mutedStyle)
 					} else {
-						ui.Text("未匹配到可播放片源").Style(mutedStyle)
+						ui.Text(firstNonempty(searchProblem.Get(), "当前订阅未匹配到这部影片，可尝试其他片名")).Style(mutedStyle)
+						if runtime.GOOS == "android" {
+							if hint := a.api.sourceAvailabilityHint(); hint != "" {
+								ui.Text(hint).Style(mutedStyle)
+								ui.Button("查看播放设置").Style(touchStyle).OnClick(func() { a.router.Push("/settings") })
+							}
+						}
 						ui.PrimaryButton("搜索片源").Style(touchStyle).OnClick(func() { a.searchFromHome(title) })
 					}
 				})
@@ -307,9 +317,6 @@ func (a *app) matchCatalogSource(id string, info *ui.Signal[*doubanInfo], active
 	// choices, never reset the episode list or a user's explicit selection.
 	update := func(matches []searchResult, done bool) {
 		sources.Set(matches)
-		if a.mobileConfig != nil && active() {
-			a.api.catalogMatches = matches
-		}
 		if done {
 			searching.Set(false)
 		}
@@ -350,13 +357,18 @@ func (a *app) matchCatalogSource(id string, info *ui.Signal[*doubanInfo], active
 			}
 		})
 	}
+	anchor := searchResult{Title: title, Year: info.Peek().Year, DoubanID: targetID}
 	a.load(func(ctx context.Context, client *apiClient) func() {
 		var matches []searchResult
 		target := normalizeDoubanTitle(title)
-		_ = client.streamScoped(ctx, title, false, func(batch []searchResult) {
+		err := client.streamScoped(ctx, title, false, func(batch []searchResult) {
 			var valid []searchResult
 			for _, v := range batch {
-				if catalogCandidate(v, target, targetID) || (runtime.GOOS == "android" && spiderKey.MatchString(v.Source) && v.ID != "" && titleKey(title) == titleKey(v.Title)) {
+				if runtime.GOOS == "android" {
+					if watchCandidate(v, anchor) {
+						valid = append(valid, v)
+					}
+				} else if catalogCandidate(v, target, targetID) {
 					valid = append(valid, v)
 				}
 			}
@@ -371,6 +383,13 @@ func (a *app) matchCatalogSource(id string, info *ui.Signal[*doubanInfo], active
 				}
 			})
 		})
-		return func() { update(matches, true) }
+		return func() {
+			if err == context.DeadlineExceeded {
+				searchProblem.Set("查找片源超时，请稍后重试")
+			} else if err != nil {
+				searchProblem.Set(playbackFailure(err, "片源搜索未完成，请检查网络后重试"))
+			}
+			update(matches, true)
+		}
 	})
 }

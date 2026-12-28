@@ -530,6 +530,9 @@ collect:
 	return ranked
 }
 
+var errUpdateIntegrity = errors.New("安装包校验失败")
+var errResumeInvalid = errors.New("续传数据无效")
+
 func fetchReleaseAPK(ctx context.Context, client *http.Client, m releaseManifest, source releaseProbe, file *os.File, progress func(string, int64)) error {
 	u, err := url.Parse(source.address)
 	if err != nil {
@@ -557,13 +560,15 @@ func fetchReleaseAPK(ctx context.Context, client *http.Client, m releaseManifest
 		offset = 0
 	case http.StatusPartialContent:
 		if offset == 0 || res.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", offset, m.Size-1, m.Size) {
-			return errors.New("续传区间不匹配")
+			return errResumeInvalid
 		}
+	case http.StatusRequestedRangeNotSatisfiable:
+		return errResumeInvalid
 	default:
 		return errors.New("安装包下载请求失败")
 	}
 	if res.ContentLength >= 0 && res.ContentLength != m.Size-offset {
-		return errors.New("安装包响应长度无效")
+		return errUpdateIntegrity
 	}
 	if err := file.Truncate(offset); err != nil {
 		return err
@@ -586,7 +591,7 @@ func fetchReleaseAPK(ctx context.Context, client *http.Client, m releaseManifest
 		if offset > 0 {
 			_ = file.Truncate(0)
 		}
-		return errors.New("安装包与测速数据不一致")
+		return errUpdateIntegrity
 	}
 	if offset > 0 {
 		digest.Write(head)
@@ -607,7 +612,7 @@ func fetchReleaseAPK(ctx context.Context, client *http.Client, m releaseManifest
 		if n > 0 {
 			total += int64(n)
 			if total > m.Size {
-				return errors.New("安装包大于预期长度")
+				return errUpdateIntegrity
 			}
 			if _, err := out.Write(buffer[:n]); err != nil {
 				return err
@@ -629,7 +634,7 @@ func fetchReleaseAPK(ctx context.Context, client *http.Client, m releaseManifest
 	}
 	if hex.EncodeToString(digest.Sum(nil)) != m.SHA256 {
 		_ = file.Truncate(0)
-		return errors.New("安装包长度或 SHA-256 校验失败")
+		return errUpdateIntegrity
 	}
 	progress(host, total)
 	return nil

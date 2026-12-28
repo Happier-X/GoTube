@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -95,8 +96,8 @@ func (d *directCatalog) reconcilePlanLocked(old *cmsPlan, sites map[string]*cmsS
 		d.nextCMS, d.nextPlugin = searchCursor{}, searchCursor{}
 		return
 	}
-	// Reuse the validation map as a set of unchanged sites. A new key has
-	// no prior state. A removed key is already absent from this map.
+	// Never remove changed sites from the new plan's lookup index.
+	sites = maps.Clone(sites)
 	for _, before := range old.Sources {
 		after := sites[before.Key]
 		if after == nil {
@@ -147,6 +148,25 @@ func (p *cmsPlan) reusePage(old *cmsPlan, offset int) bool {
 	}
 	p.Sources = append(p.Sources, old.Sources[offset:end]...)
 	p.Blocks = append(p.Blocks, current...)
+	return true
+}
+
+func (p *cmsPlan) planCheckParams() string {
+	if p == nil || p.Version != 2 || p.Revision == "" {
+		return ""
+	}
+	return "&manifest=1&known=" + url.QueryEscape(p.Revision) + p.blockParams(0)
+}
+
+// Only the rows and hashes are reusable. Keep current policy and routing
+// from the authenticated reply and validate every row again at install.
+func (p *cmsPlan) restoreConfirmedDisk(old *cmsPlan) bool {
+	if old == nil || !p.Unchanged || p.Version != 2 || p.Revision == "" || p.Revision != old.Revision || p.Total != len(old.Sources) {
+		return false
+	}
+	p.Sources, p.Blocks = old.Sources, old.Blocks
+	p.fromDisk = true
+	p.Unchanged = false
 	return true
 }
 

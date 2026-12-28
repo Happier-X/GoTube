@@ -17,9 +17,12 @@ public final class ScriptProbe {
                     return html.toString();
                 case "https://demo.example/mixed":
                     return "<a href='javascript:void(0)'>无效</a><a href='/watch'>有效</a>";
+                case "https://demo.example/table":
+                    return "<table><tbody><tr><td><a href='/series'> 剧集 </a></td>"
+                        + "<td><img data-src='/poster.jpg'></td><td>更新至2集</td></tr></tbody></table>";
                 case "https://demo.example/list/1":
                     return """
-                        {"data":{"items":[{"name":"剧","images":[{"src":"/cover.jpg"}],"id":13}]}}
+                        {"data":{"items":[null,{"name":{},"id":8},{"name":"剧","images":[{"src":"/cover.jpg"}],"id":13,"year":2026,"vod_douban_id":"12345"}]}}
                         """;
                 case "https://demo.example/untitled":
                     return "<a href='/clip'> </a>";
@@ -52,6 +55,18 @@ public final class ScriptProbe {
         check(run("drpy",longRule,"search","剧").getJSONArray("list").length()==99);
         String mixed = longRule.replace("/long","/mixed").replace("li;span&&Text;;;a&&href","a;Text;;;href");
         check(first(run("drpy",mixed,"search","剧")).getString("vod_name").equals("有效"));
+        String table = """
+            var rule={host:'https://demo.example',searchUrl:'/table',
+                搜索:'tbody&&tr;td a&&Text;img&&data-src;td:last-child&&Text;td a&&href',
+                二级:{tabs:'b',lists:'#line#id a',list_url:'data-url'},
+                lazy:function(input){return {url:input,parse:false};}};
+            """;
+        JSONObject row = first(run("drpy",table,"search","剧集"));
+        check(row.getString("vod_name").equals("剧集") && row.getString("vod_remarks").equals("更新至2集"));
+        check(row.getString("vod_pic").equals("https://demo.example/poster.jpg"));
+        JSONObject episodes = first(run("drpy",table,"detail",row.getString("vod_id")));
+        String second = episodes.getString("vod_play_url").split("第2集[$]")[1];
+        check(run("drpy",table,"play",second).getString("url").equals("https://demo.example/ep2"));
         String jsonRule = """
             var rule = {host:'https://demo.example',searchUrl:'/list/fypage',detailUrl:'/show/fyid',
                 搜索:'json:$.data.items[*];name;images[0].src;;id',二级:{lists:'a'}};
@@ -59,6 +74,7 @@ public final class ScriptProbe {
         JSONObject nested = first(run("drpy",jsonRule,"search","剧"));
         check(nested.getString("vod_pic").equals("https://demo.example/cover.jpg"));
         check(nested.getString("vod_id").contains("/show/13"));
+        check(nested.getString("vod_year").equals("2026") && nested.getString("vod_douban_id").equals("12345"));
         check(run("drpy",jsonRule.replace("items[*]","missing"),"search","剧").getJSONArray("list").length()==0);
         JSONObject untitled = first(run("drpy",jsonRule,"detail","[\"https://demo.example/untitled\",\"剧\",\"\"]"));
         check(untitled.getString("vod_play_url").equals("$https://demo.example/clip"));
@@ -96,6 +112,31 @@ public final class ScriptProbe {
         check(first(run("js",js,"search","film")).getString("vod_id").equals("fixture"));
         check(first(run("js",js,"detail","key")).getString("vod_id").equals("key"));
         check(run("js",js,"play","1").getString("url").equals("https://video.example/hls/1"));
+        String compat = """
+            module.exports = {
+              searchContent:function(w,q,p){if(p!=='1'||q!==false) throw Error();return [{vod_id:p,vod_name:w}];},
+              detail:function(id){return {vod_id:id,vod_name:'剧',vod_play_url:'正片$abc'};},
+              playerContent:function(flag,id){return {url:'https://video.example/'+id,parse:false,jx:false};}
+            };
+            """;
+        check(first(run("js",compat,"search","剧")).getString("vod_id").equals("1"));
+        check(first(run("js",compat,"detail","1")).getString("vod_id").equals("1"));
+        String nestedAPI = """
+            module.exports = {
+              search:function(w){return {data:{list:[{vod_id:7,vod_name:w}]}};},
+              detail:function(id){return {data:{vod_id:id,vod_name:'剧',vod_play_url:'正片$abc'}};},
+              play:function(){return {parse:1,data:{url:'https://video.example/abc'}};}
+            };
+            """;
+        check(first(run("js",nestedAPI,"search","剧")).getInt("vod_id")==7);
+        check(first(run("js",nestedAPI,"detail","7")).getString("vod_play_url").equals("正片$abc"));
+        try {
+            run("js",nestedAPI,"play","abc");
+            throw new AssertionError("nested playback data must not bypass parse flags");
+        } catch (org.mozilla.javascript.JavaScriptException expected) {}
+        JSONObject media = run("js",compat,"play","abc");
+        check(media.getInt("parse")==0 && media.getInt("jx")==0);
+        check(run("js",compat.replace("parse:false","parse:true"),"play","abc").getBoolean("parse"));
         try {
             run("js","function search(){fetch('file:///etc/test')}","search","a");
             throw new AssertionError();

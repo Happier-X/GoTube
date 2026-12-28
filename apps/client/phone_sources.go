@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -70,7 +71,7 @@ func (r *androidRecoverySession) lookupManual(item searchResult, index int, refr
 	go func() {
 		work, stop := context.WithTimeout(ctx, 15*time.Second)
 		defer stop()
-		err := client.streamScopedOptions(work, item.Title, special, false, refresh, func(batch []searchResult) {
+		accept := func(batch []searchResult) {
 			r.post(func() {
 				if !valid() {
 					return
@@ -85,7 +86,51 @@ func (r *androidRecoverySession) lookupManual(item searchResult, index int, refr
 				r.rows = mergeSearchResults(r.rows, items)
 				publish(manualResult{rows: shown})
 			})
+		}
+		// TVBox search may only return a title and ID. Check the episode
+		// list before showing a choice, without resolving any media URLs.
+		const maxChecks = 8
+		queue := make(chan searchResult, maxChecks)
+		var workers sync.WaitGroup
+		for range androidDetailConcurrency {
+			workers.Go(func() {
+				for v := range queue {
+					if work.Err() != nil {
+						return
+					}
+					if !client.inPlaybackScope(v.Source, special) {
+						continue
+					}
+					check, done := context.WithTimeout(work, 5*time.Second)
+					d, e := client.playableDetail(check, v.Source, v.ID, refresh, index)
+					done()
+					if e != nil || work.Err() != nil || (d.Source != "" && d.Source != v.Source) || (d.ID != "" && d.ID != v.ID) {
+						continue
+					}
+					d = fillIdentity(d, v)
+					if compatibleTitle(v, d) && sameAndroidTitle(item, d) && sameEpisode(item, d, index) && hasPlaybackEpisode(d, index) {
+						accept([]searchResult{d})
+					}
+				}
+			})
+		}
+		seen := make(map[string]bool)
+		err := client.streamScopedOptions(work, item.Title, special, false, refresh, func(batch []searchResult) {
+			accept(batch)
+			for _, v := range androidSourceCandidates(item, index, batch) {
+				if len(seen) >= maxChecks || work.Err() != nil {
+					break
+				}
+				key := detailPath(v.Source, v.ID)
+				if seen[key] || len(v.Episodes) > 0 || !client.inPlaybackScope(v.Source, special) {
+					continue
+				}
+				seen[key] = true
+				queue <- v
+			}
 		})
+		close(queue)
+		workers.Wait()
 		r.post(func() {
 			defer cancel()
 			if !valid() {

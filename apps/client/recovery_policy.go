@@ -87,10 +87,17 @@ func identifiable(v searchResult) bool {
 
 func titleKey(v string) string { return strings.Join(strings.Fields(v), "") }
 
+// Normalize typography only. Preserve numbers, season markers and subtitles.
+var watchPunctuation = strings.NewReplacer("：", ":", "－", "-", "—", "-", "・", "·", "（", "(", "）", ")")
+
+func watchTitleKey(v string) string {
+	return strings.ToLower(watchPunctuation.Replace(titleKey(v)))
+}
+
 // Preserve season markers in titles. A missing year requires the same
 // positive Douban ID. Neither field may override a conflicting known value.
 func compatibleTitle(a, b searchResult) bool {
-	return titleKey(a.Title) != "" && titleKey(a.Title) == titleKey(b.Title) &&
+	return watchTitleKey(a.Title) != "" && watchTitleKey(a.Title) == watchTitleKey(b.Title) &&
 		(!knownYear(a.Year) || !knownYear(b.Year) || strings.TrimSpace(a.Year) == strings.TrimSpace(b.Year)) &&
 		(a.DoubanID <= 0 || b.DoubanID <= 0 || a.DoubanID == b.DoubanID)
 }

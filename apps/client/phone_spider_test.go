@@ -154,6 +154,144 @@ func TestSpiderBackupMatchesOnlyUniqueEpisode(t *testing.T) {
 	}
 }
 
+func TestSpiderPlayerFailureRecoversSameEpisode(t *testing.T) {
+	h := newRecoveryHarness(t, func(*http.Request) (*http.Response, error) {
+		t.Error("unexpected server lookup")
+		return updateResponse(500, ""), nil
+	})
+	c := h.client
+	d := newDirectCatalog()
+	c.direct, c.playbackSettings = d, &deviceStore{dir: t.TempDir()}
+	if err := c.playbackSettings.saveSettings(settings{TrustedSpiderSite: c.base}); err != nil {
+		t.Fatal(err)
+	}
+	site := cmsSite{Key: "tb_jar_0123456789abcdefabcd", Plugin: &phoneSpider{Spider: "Example", Jar: "https://cdn.example/test.jar", SHA256: strings.Repeat("a", 64)}}
+	p := c.installPlanLocked(cmsPlan{Version: 1, Sources: []cmsSite{site}})
+	var calls []string
+	d.runSpider = func(ctx context.Context, _ phoneSpider, op, value, flag string) (string, error) {
+		if op == "detail" {
+			return `{"list":[{"vod_id":"1","vod_name":"剧","vod_year":"2026","vod_play_from":"a$$$b$$$b$$$c$$$d","vod_play_url":"1$a1#2$a2$$$EP02$b2$$$EP02$b2$$$第2集$c2$$$2$d2"}]}`, nil
+		}
+		calls = append(calls, value)
+		if value == "c2" {
+			return `{"url":"https://media.example/good.mp4"}`, nil
+		}
+		return `{"url":"https://media.example/bad.mp4#` + flag + `"}`, nil
+	}
+	list, err := d.spiderList(t.Context(), site, p, "ids", "1")
+	if err != nil || len(list) != 1 {
+		t.Fatal(err)
+	}
+	item := list[0]
+	if err := c.resolvePhoneSpider(t.Context(), &item, 1); err != nil {
+		t.Fatal(err)
+	}
+	h.original, h.identity = item, item
+	h.pending = map[string]bool{}
+	h.tried = map[string]bool{}
+	h.media = map[string]bool{}
+	h.searched = true
+	h.mount(androidResolved{detail: item, media: item.Episodes[1]}, false, time.Now())
+	h.failed(item, "播放器无法打开")
+	h.until(t, time.Second, func() bool { return h.view.detail != nil || h.view.failed })
+	if h.view.media != "https://media.example/good.mp4" || strings.Join(calls, ",") != "a2,b2,c2" || h.position != 76 || !strings.Contains(item.Episodes[1], "bad.mp4") {
+		t.Fatal(calls, h.view, h.position)
+	}
+	h.failed(*h.view.detail, "再次失败")
+	if !h.view.failed || len(calls) != 3 {
+		t.Fatal("line retry loop")
+	}
+}
+
+func TestConfirmedLineFollowsSeries(t *testing.T) {
+	c := newAPIClient("https://site.example", "test")
+	d := newDirectCatalog()
+	c.direct, c.playbackSettings = d, &deviceStore{dir: t.TempDir()}
+	if err := c.playbackSettings.saveSettings(settings{TrustedSpiderSite: c.base}); err != nil {
+		t.Fatal(err)
+	}
+	site := scanSite("a", "a")
+	p := c.installPlanLocked(cmsPlan{Version: 1, Sources: []cmsSite{site}})
+	var calls []string
+	d.runSpider = func(ctx context.Context, _ phoneSpider, op, value, flag string) (string, error) {
+		if op == "detail" {
+			return `{"list":[{"vod_id":"1","vod_name":"剧","vod_play_from":"a$$$b$$$c","vod_play_url":"1$a1#2$a2$$$1$b1#2$b2$$$2$c2#1$c1"}]}`, nil
+		}
+		calls = append(calls, value)
+		if value == "a1" || value == "b1" {
+			return `{"parse":1}`, nil
+		}
+		return `{"url":"https://media.example/` + value + `.mp4"}`, nil
+	}
+	list, err := d.spiderList(t.Context(), site, p, "ids", "1")
+	if err != nil || len(list) != 1 {
+		t.Fatal(err)
+	}
+	play := func(index int, want string) searchResult {
+		t.Helper()
+		item := cloneCMS(list)[0]
+		calls = nil
+		if err := c.resolvePhoneSpider(t.Context(), &item, index); err != nil || strings.Join(calls, ",") != want {
+			t.Fatal(err, calls, want)
+		}
+		return item
+	}
+	first := play(0, "a1,b1,c1")
+	play(1, "a2") // address alone is not a successful playback
+	d.rememberLine(&first, 0, true)
+	second := play(1, "c2")
+	calls = nil
+	if err := c.resolveSpiderRoutes(t.Context(), &second, 1, second.spiderNext, nil); err != nil || strings.Join(calls, ",") != "a2" {
+		t.Fatal(err, calls)
+	}
+	list[0].ID = "another"
+	play(1, "a2")
+	list[0].ID = "1"
+	d.rememberLine(&first, 0, false)
+	play(1, "a2")
+	d.rememberLine(&first, 0, true)
+	d.lastLine.at = time.Now().Add(-31 * time.Minute)
+	play(1, "a2")
+	d.rememberLine(&first, 0, true)
+	c.switchNetwork("cellular")
+	d.rememberLine(&first, 0, true)
+	play(1, "a2")
+}
+
+func TestSpiderLongSeriesSharesConfig(t *testing.T) {
+	d := newDirectCatalog()
+	site := cmsSite{Key: "tb_jar_0123456789abcdefabcd", Plugin: &phoneSpider{Spider: "Example", Ext: strings.Repeat("x", 8192)}}
+	p := &cmsPlan{Sources: []cmsSite{site}}
+	d.plan = p
+	pin := site.cacheIdentity()
+	item := searchResult{ID: "1", Title: "长剧"}
+	for range 800 {
+		item.Episodes = append(item.Episodes, "tvbox-local:1")
+		item.spiderEpisodes = append(item.spiderEpisodes, spiderEpisode{"a", "id", pin})
+		for i := range item.spiderBackup {
+			item.spiderBackup[i] = append(item.spiderBackup[i], spiderEpisode{"b", "other", pin})
+		}
+	}
+	save := func() {
+		if _, err := d.finishLookupLocked(t.Context(), p, site, "ids", "series", false, []searchResult{item}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	if len(d.cache["series"].items) != 1 {
+		t.Fatal("shared configuration counted per episode")
+	}
+	item.spiderBackup[1][0].id = strings.Repeat("y", 256<<10)
+	save()
+	if _, ok := d.cache["series"]; ok {
+		t.Fatal("oversized episode list cached")
+	}
+	site.Plugin.Ext += "changed"
+	if pin == site.cacheIdentity() {
+		t.Fatal("changed plugin reused an old fingerprint")
+	}
+}
+
 func TestSpiderPlaybackWhileSearchSlotsBusy(t *testing.T) {
 	c := newAPIClient("https://site.example", "test")
 	d := newDirectCatalog()

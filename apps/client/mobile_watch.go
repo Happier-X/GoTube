@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -30,27 +31,47 @@ func (a *app) openWatch(item searchResult, manual bool) {
 	}
 }
 
+func watchCandidate(v, target searchResult) bool {
+	return v.Source != "" && v.ID != "" && !v.live && v.Source != "directplay" && v.Source != shortDramaSource && compatibleTitle(target, v)
+}
+
 // TVBox plugins may supply the episode list only on a detail lookup.
 // Never silently start a partial title match or a different season.
 func (speeds sourceSpeeds) watchSource(items []searchResult, target searchResult) (searchResult, bool) {
-	var ready, lazy []searchResult
+	now := time.Now()
+	var best []searchResult
+	top := -1
 	for _, v := range items {
-		if v.Source == "" || v.ID == "" || v.live || v.Source == "directplay" || v.Source == shortDramaSource || !compatibleTitle(target, v) {
+		if !watchCandidate(v, target) {
 			continue
 		}
+		// A matching year or ID outweighs the presence of a search playlist.
+		// Keep a failing source available when it's the only exact match.
+		priority := 0
+		if sameAndroidTitle(target, v) {
+			priority += 16
+		}
 		if len(v.Episodes) > 0 {
-			ready = append(ready, v)
-		} else {
-			lazy = append(lazy, v)
+			priority++
+		}
+		if speeds.reliableBackup(v.Source, now) {
+			priority += 2
+		}
+		if speed := speeds[v.Source]; speed.Failed && recent(now, speed.Updated, 5*time.Minute) {
+			priority -= 8
+		}
+		if len(best) == 0 || priority > top {
+			best = best[:0]
+			top = priority
+		}
+		if priority == top {
+			best = append(best, v)
 		}
 	}
-	if len(ready) == 0 {
-		ready = lazy
-	}
-	if len(ready) == 0 {
+	if len(best) == 0 {
 		return searchResult{}, false
 	}
-	return speeds.rankSources(ready, target.Year), true
+	return speeds.rankSources(best, target.Year), true
 }
 
 func (a *app) watchLoading(title string, picking *ui.Signal[bool]) {

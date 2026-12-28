@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"net"
 	"strings"
 	"time"
 )
@@ -79,6 +81,87 @@ func androidMediaKey(media string) string {
 type androidResolved struct {
 	detail                 searchResult
 	media, direct, problem string
+	sourceFailed           bool
+}
+
+// A missing episode, a conflicting identity, or an account error says
+// nothing about the source's ability to serve the next title.
+func sourceUnavailable(err error) bool {
+	var site *apiError
+	if errors.As(err, &site) {
+		return site.Status == 429 || site.Status >= 500 && site.Status < 600 && site.Message != "该源无可用分集"
+	}
+	var issue spiderIssue
+	if errors.As(err, &issue) {
+		switch issue {
+		case "download", "reply", "init", "class", "library", "archive", "digest", "script", "process", "timeout":
+			return true
+		}
+	}
+	return false
+}
+
+// Keep provider responses, URLs and plugin arguments out of the error panel.
+func playbackFailure(err error, fallback string) string {
+	var issue spiderIssue
+	var site *apiError
+	var network net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "获取播放地址超时"
+	case errors.As(err, &issue):
+		return issue.Error()
+	case errors.Is(err, errSpider):
+		return errSpider.Error()
+	case errors.Is(err, errCMS):
+		return errCMS.Error()
+	case errors.Is(err, errNoPlayableEpisodes):
+		return errNoPlayableEpisodes.Error()
+	case isSessionFailure(err):
+		return "登录已过期，请重新登录"
+	case errors.As(err, &site):
+		switch site.Status {
+		case 400, 403, 404:
+			return "片源或影片不可用，请刷新片源或换源"
+		case 429:
+			return "片源请求过于频繁，请稍后重试"
+		case 500:
+			switch site.Message {
+			case "该源无可用分集":
+				return "片源没有返回可播放的分集，请尝试其他片源"
+			case "源未绑定运行服务":
+				return "片源未绑定运行服务，请联系管理员"
+			default:
+				return "站点处理片源请求失败（500），请尝试其他片源"
+			}
+		case 502, 503, 504:
+			return "片源服务暂时不可用，请稍后重试或换源"
+		}
+	case errors.As(err, &network):
+		return "网络连接失败，请检查网络后重试"
+	}
+	return fallback
+}
+
+// Retry only the foreground primary within its original deadline. The
+// alternate-source race runs independently and cancels this wait if it wins.
+func (c *apiClient) primaryEpisodeList(ctx context.Context, item searchResult, index int) (searchResult, error) {
+	d, err := c.playbackEpisodeList(ctx, item, index)
+	if err == nil || ctx.Err() != nil || c.scope.special(item.Source) {
+		return d, err
+	}
+	var site *apiError
+	transient := errors.Is(err, spiderIssue("busy")) || errors.Is(err, spiderIssue("loading")) ||
+		(errors.As(err, &site) && (site.Status == 502 || site.Status == 503 || site.Status == 504))
+	if !transient {
+		return d, err
+	}
+	select {
+	case <-ctx.Done():
+		return searchResult{}, ctx.Err()
+	case <-time.After(250 * time.Millisecond):
+		return c.playbackEpisodeList(ctx, item, index)
+	}
 }
 
 func (c *apiClient) resolveAndroid(ctx context.Context, item, original searchResult, index int, alternate, special bool) androidResolved {
@@ -94,13 +177,16 @@ func (c *apiClient) resolvePlayback(ctx context.Context, item, original searchRe
 	item.short = original.short
 	var d searchResult
 	var err error
-	if initial == nil {
-		d, err = c.episodeDetails(ctx, item, index)
-	} else {
+	if initial != nil {
 		d, err = initial.detail, initial.err
+	} else if alternate {
+		d, err = c.playbackEpisodeList(ctx, item, index)
+	} else {
+		d, err = c.primaryEpisodeList(ctx, item, index)
 	}
 	if ctx.Err() != nil || err != nil {
-		result.problem = "获取播放详情失败"
+		result.sourceFailed = ctx.Err() == nil && sourceUnavailable(err)
+		result.problem = playbackFailure(err, "获取播放详情失败")
 		if ctx.Err() == context.DeadlineExceeded {
 			result.problem = "获取播放地址超时"
 		}
@@ -115,9 +201,12 @@ func (c *apiClient) resolvePlayback(ctx context.Context, item, original searchRe
 		result.problem = "详情与当前影片或分集不匹配"
 		return result
 	}
-	if initial != nil {
+	result.detail = d
+	if item.Source != "directplay" {
 		if err := c.resolveTVBoxEpisode(ctx, &d, index); err != nil || ctx.Err() != nil {
-			return androidResolved{problem: "获取播放地址失败"}
+			result.sourceFailed = ctx.Err() == nil && sourceUnavailable(err)
+			result.problem = playbackFailure(err, "获取播放地址失败")
+			return result
 		}
 	}
 	result.detail = d

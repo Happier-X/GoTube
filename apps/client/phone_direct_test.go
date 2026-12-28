@@ -62,6 +62,71 @@ func TestMobileBootstrapLegacyAndDisabled(t *testing.T) {
 	}
 }
 
+func TestCatalogFromDottedSiteWithoutSearchEpisodes(t *testing.T) {
+	c := newAPIClient("https://site.example", "private")
+	c.direct = newDirectCatalog()
+	c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/api/search/plan" || r.URL.Query().Get("dottedKeys") != "1" {
+			t.Errorf("unexpected server request %s", r.URL.Path)
+			return updateResponse(500, ""), nil
+		}
+		return updateResponse(200, `{"version":2,"total":1,"revision":"active","sources":[{"key":"video.example","name":"片源","api":"https://a.example/api.php/provide/vod/"}]}`), nil
+	})
+	c.direct.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.URL.Host != "a.example" {
+			t.Error("unexpected CMS request")
+		}
+		if r.URL.Query().Get("wd") != "" {
+			return updateResponse(200, `{"list":[{"vod_id":8,"vod_name":"山海: 第2季","vod_year":"2026"}]}`), nil
+		}
+		if r.URL.Query().Get("ids") != "8" {
+			t.Error("wrong ID")
+		}
+		return updateResponse(200, `{"list":[{"vod_id":8,"vod_name":"山海：第2季","vod_year":"2026","vod_play_url":"1$https://cdn.example/1.mp4"}]}`), nil
+	})
+	target := searchResult{Title: "山海：第2季", Year: "2026", DoubanID: 32}
+	var hits []searchResult
+	err := c.streamScoped(t.Context(), target.Title, false, func(batch []searchResult) {
+		for _, row := range batch {
+			if watchCandidate(row, target) {
+				hits = append(hits, row)
+			}
+		}
+	})
+	best, ok := c.speeds.watchSource(hits, target)
+	if err != nil || !ok || best.Source != "video.example" || len(best.Episodes) != 0 {
+		t.Fatal(err, hits)
+	}
+	got := c.resolveAndroid(t.Context(), best, best, 0, false, false)
+	if got.problem != "" || got.media != "https://cdn.example/1.mp4" {
+		t.Fatal(got.problem, got.media)
+	}
+	for _, title := range []string{"山海", "山海：第1季", "山海：第2季预告"} {
+		best.Title = title
+		if watchCandidate(best, target) {
+			t.Fatal("unsafe match", title)
+		}
+	}
+}
+
+func TestMixedCMSRowsKeepValidSiblings(t *testing.T) {
+	data := []byte(`{"pagecount":"2","list":[{"vod_name":["invalid"],"vod_id":1},{"vod_id":1234567890123456789,"vod_name":"剧","vod_play_url":"第1集$https://cdn.example/1.mp4"},{"vod_id":3,"vod_name":"invalid","vod_play_url":{}}]}`)
+	items, pages, err := decodeCMS(data)
+	if err != nil || pages != 2 || len(items) != 1 || items[0].ID != "1234567890123456789" {
+		t.Fatal(items, pages, err)
+	}
+	site := cmsSite{Key: "video.example"}
+	detail := items[0].result(site)
+	if !hasPlaybackEpisode(detail, 0) || detail.Episodes[0] != "https://cdn.example/1.mp4" {
+		t.Fatal(detail)
+	}
+	for _, raw := range []string{`{"list":[{"vod_id":1,"vod_name":{}}]}`, `{"list":"not an array"}`, `{"list":[`} {
+		if _, _, err := decodeCMS([]byte(raw)); err == nil {
+			t.Fatal("invalid response accepted", raw)
+		}
+	}
+}
+
 func TestDirectSearchAndPlayback(t *testing.T) {
 	c := newAPIClient("https://site.example", "private")
 	c.direct = newDirectCatalog()

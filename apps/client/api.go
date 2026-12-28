@@ -52,7 +52,10 @@ var (
 type searchResult struct {
 	directors, actors, area string
 	spiderEpisodes          []spiderEpisode
-	spiderBackup            []spiderEpisode
+	spiderBackup            [2][]spiderEpisode
+	spiderNext              int
+	spiderPreferred         int
+	spiderEpoch             uint64
 	aggregate               bool
 	routeEpisode            string
 	qualities               []streamQuality
@@ -133,7 +136,9 @@ type apiClient struct {
 	networkKind      string
 	networkSince     time.Time
 	playbackStats    map[string]*playbackTotals
-	catalogMatches   []searchResult         // latest catalog alternatives, UI thread only
+	catalogMatches   []searchResult // latest catalog alternatives, UI thread only
+	catalogPicked    string
+	catalogPickedAt  time.Time
 	catalogCards     map[string]catalogCard // UI thread, scoped to this signed-in session
 	watchCache       watchCache             // most recent show's recommendations for episode changes
 	lastFavorite     favoriteSnapshot       // UI thread, last movie or series only
@@ -312,10 +317,12 @@ func (c *apiClient) detail(ctx context.Context, source, id string, fresh bool) (
 	return c.playableDetail(ctx, source, id, fresh, -1)
 }
 
+var errNoPlayableEpisodes = errors.New("该片源没有可播放的分集")
+
 func (c *apiClient) playableDetail(ctx context.Context, source, id string, fresh bool, index int) (searchResult, error) {
 	out, err := c.detailMetadata(ctx, source, id, fresh, index)
 	if err == nil && len(out.Episodes) == 0 {
-		return searchResult{}, errors.New("该片源没有可播放的分集")
+		return searchResult{}, errNoPlayableEpisodes
 	}
 	return out, err
 }

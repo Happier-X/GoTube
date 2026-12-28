@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -54,6 +55,7 @@ type androidRecoverySession struct {
 	skip                                             *ui.Signal[playbackSkip]
 	cancelSkip                                       context.CancelFunc
 	startupSince, alternateSince                     time.Time
+	playerSince                                      time.Time
 	page                                             context.Context
 	client                                           *apiClient
 	original, identity                               searchResult
@@ -161,7 +163,7 @@ func (r *androidRecoverySession) arm(since time.Time) {
 		r.post(func() {
 			if r.valid(r.generation) && r.deadline == until {
 				r.completeAlternate(false)
-				r.finish("本轮等待已达上限，请重试或手动换源。")
+				r.finishFailure("本轮等待已达上限，请重试或手动换源。")
 			}
 		})
 	})
@@ -230,6 +232,9 @@ func (r *androidRecoverySession) warm() {
 }
 
 func (r *androidRecoverySession) mount(result androidResolved, alternate bool, startedAt time.Time) {
+	if !r.startupSince.IsZero() {
+		r.playerSince = time.Now()
+	}
 	r.stopWork()
 	generation := r.begin(result.detail)
 	r.media[androidMediaKey(result.media)] = true
@@ -262,6 +267,14 @@ func (r *androidRecoverySession) recordAddressTimeout(ctx context.Context, item 
 	r.client.recordStart(item, started, true)
 }
 
+func (r *androidRecoverySession) recordResolutionFailure(ctx context.Context, item searchResult, started time.Time, result androidResolved) {
+	if result.sourceFailed && ctx.Err() != context.DeadlineExceeded && !r.disabled && !r.special && r.active() && r.allowed() {
+		r.client.recordStart(item, started, true)
+		return
+	}
+	r.recordAddressTimeout(ctx, item, started)
+}
+
 func (r *androidRecoverySession) pump() {
 	if !r.waiting {
 		return
@@ -290,9 +303,9 @@ func (r *androidRecoverySession) pump() {
 				r.discover()
 			} else if !r.primaryPending {
 				if !identifiable(r.identity) {
-					r.finish("缺少可核对的影片信息，无法安全换源。")
+					r.finishFailure("缺少可核对的影片信息，无法安全换源。")
 				} else {
-					r.finish("没有更多可自动尝试的片源。")
+					r.finishFailure("没有更多可自动尝试的片源。")
 				}
 			}
 			return
@@ -321,12 +334,58 @@ func (r *androidRecoverySession) pump() {
 					r.mount(result, true, startedAt)
 					return
 				}
-				r.recordAddressTimeout(ctx, item, startedAt)
+				r.recordResolutionFailure(ctx, item, startedAt, result)
 				r.rememberFailure(item, result)
 				r.pump()
 			}
 		})
 	}
+}
+
+// An accepted URL may still fail in the decoder. Race the remaining
+// verified lines against other sources using one existing recovery slot.
+func (r *androidRecoverySession) trySpiderLine(item searchResult) {
+	index, generation := r.index, r.generation
+	if r.special || item.spiderNext <= 0 || !r.client.inPlaybackScope(item.Source, false) {
+		return
+	}
+	if _, ok := item.spiderRoute(index, item.spiderNext); !ok {
+		return
+	}
+	const slot = "local-spider-line"
+	r.pending[slot] = true
+	failed := maps.Clone(r.media)
+	d := cloneCMS([]searchResult{item})[0]
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(r.work, androidSourceTimeout)
+	r.request(ctx, cancel, func(ctx context.Context, c *apiClient) func() {
+		err := c.resolveSpiderRoutes(ctx, &d, index, d.spiderNext, failed)
+		result := androidResolved{detail: d}
+		if err != nil {
+			result.problem = playbackFailure(err, "备用线路解析失败")
+		} else {
+			result.media = c.vodURL(&d, index)
+			result.problem = mediaURLProblem(result.media, c.base)
+		}
+		return func() {
+			if !r.valid(generation) || !r.waiting {
+				return
+			}
+			delete(r.pending, slot)
+			if !r.active() || !r.allowed() || !c.inPlaybackScope(item.Source, false) || !c.spiderEnabled() {
+				r.pump()
+				return
+			}
+			if result.problem == "" && !r.media[androidMediaKey(result.media)] {
+				r.mount(result, true, started)
+				return
+			}
+			if result.problem != "" {
+				r.rememberFailure(item, result)
+			}
+			r.pump()
+		}
+	})
 }
 
 func (r *androidRecoverySession) failed(item searchResult, reason string) {
@@ -336,7 +395,7 @@ func (r *androidRecoverySession) failed(item searchResult, reason string) {
 	r.generation++
 	r.failures = append(r.failures, searchSource(item)+" · "+reason)
 	if r.disabled {
-		r.finish("当前分集无法播放，自动换源已关闭。")
+		r.finishFailure("当前分集无法播放，自动换源已关闭。")
 		return
 	}
 	if !r.allowed() || !r.active() {
@@ -359,6 +418,7 @@ func (r *androidRecoverySession) failed(item searchResult, reason string) {
 		})
 	})
 	r.show(androidPlayAttempt{message: "正在查找包含当前分集的其他片源…"})
+	r.trySpiderLine(item)
 	r.pump()
 }
 
@@ -439,7 +499,7 @@ func (r *androidRecoverySession) resolvePrimary(ctx context.Context, cancel cont
 		result := c.resolvePlayback(ctx, item, item, index, false, r.special, initial)
 		return func() {
 			if result.problem != "" && r.valid(generation) {
-				r.recordAddressTimeout(ctx, item, startedAt)
+				r.recordResolutionFailure(ctx, item, startedAt, result)
 			}
 			r.acceptPrimary(item, generation, startedAt, result)
 		}
@@ -478,6 +538,7 @@ func (r *androidRecoverySession) acceptPrimary(item searchResult, generation uin
 }
 
 func (r *androidRecoverySession) start(suppressAuto bool) {
+	r.playerSince = time.Time{}
 	r.startupSince, r.alternateSince = time.Now(), time.Time{}
 	r.quiet()
 	r.disabled = suppressAuto || r.disableAuto
@@ -497,6 +558,22 @@ func (r *androidRecoverySession) start(suppressAuto bool) {
 	}
 	r.direct = androidPlayAttempt{}
 	r.load(r.identity, r.generation == 0)
+}
+
+// A title-only hit from the same catalog search may supply its year on
+// detail. resolvePlayback still requires a confirmed identity before play.
+func (c *apiClient) catalogBackups(original searchResult) []searchResult {
+	if original.short || !identifiable(original) || c.scope.special(original.Source) {
+		return nil
+	}
+	fresh := c.catalogPicked == detailPath(original.Source, original.ID) && recent(time.Now(), c.catalogPickedAt, 45*time.Second)
+	var rows []searchResult
+	for _, v := range c.catalogMatches {
+		if v.Source != original.Source && c.inPlaybackScope(v.Source, false) && watchCandidate(v, original) && (fresh || sameAndroidTitle(original, v)) {
+			rows = append(rows, v)
+		}
+	}
+	return rows
 }
 
 func (a *app) androidPlayPage(original searchResult, index int, position int64, manualSource, resume bool) {
@@ -530,15 +607,7 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 	if a.resultsClient == client && a.results != nil {
 		r.seed = a.results.Peek()
 	}
-	if !special && !original.short && identifiable(original) {
-		var alternatives []searchResult
-		for _, v := range client.catalogMatches {
-			if sameAndroidTitle(original, v) {
-				alternatives = append(alternatives, v)
-			}
-		}
-		r.seed = append(alternatives, r.seed...)
-	}
+	r.seed = append(client.catalogBackups(original), r.seed...)
 	if resume && !original.short && original.Source != "directplay" {
 		r.watch = &watchResume{filter: prefs.EpisodeFilter}
 		if !special {
@@ -614,6 +683,7 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 				started: func() {
 					if r.valid(generation) && r.allowed() && !r.special {
 						r.recordPlayback()
+						client.direct.rememberLine(current.detail, r.index, true)
 						client.recordStart(*current.detail, current.startedAt, false)
 					}
 				},
@@ -646,6 +716,9 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 				fail: func(reason string, automatic bool) {
 					if !r.valid(generation) {
 						return
+					}
+					if automatic && !r.special {
+						client.direct.rememberLine(current.detail, r.index, false)
 					}
 					if automatic && !r.special && current.prepared == nil && !current.startedAt.IsZero() {
 						client.recordStart(*current.detail, current.startedAt, true)
@@ -693,6 +766,12 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 		ui.ScrollView().Style(scrollBodyStyle).Children(func() {
 			ui.Column().Style(s.Padding(12), s.Gap(8)).Children(func() {
 				ui.Text(current.message).Role(ui.RoleStatus)
+				if current.failed && !special {
+					if hint := client.sourceAvailabilityHint(); hint != "" {
+						ui.Text(hint).Style(mutedStyle)
+						ui.Button("查看播放设置").Style(touchStyle).OnClick(func() { a.router.Push("/settings") })
+					}
+				}
 				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 					if retryPlayback != nil {
 						ui.PrimaryButton("重试播放").Style(touchStyle).OnClick(retryPlayback)

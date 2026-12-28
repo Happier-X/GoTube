@@ -12,19 +12,24 @@ import (
 )
 
 func (c *apiClient) episodeDetails(ctx context.Context, item searchResult, index int) (searchResult, error) {
-	if err := ctx.Err(); err != nil {
-		return searchResult{}, err
-	}
-	d, reused := c.takeSearchEpisode(item, index)
-	var err error
-	if !reused {
-		d, err = c.playableDetail(ctx, item.Source, item.ID, true, index)
-	}
+	d, err := c.playbackEpisodeList(ctx, item, index)
 	if err == nil && item.Source != "directplay" {
 		err = c.resolveTVBoxEpisode(ctx, &d, index)
 		d.short = item.short
 	}
 	return d, err
+}
+
+func (c *apiClient) playbackEpisodeList(ctx context.Context, item searchResult, index int) (searchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return searchResult{}, err
+	}
+	if index >= 0 {
+		if d, reused := c.takeSearchEpisode(item, index); reused {
+			return d, nil
+		}
+	}
+	return c.playableDetail(ctx, item.Source, item.ID, true, index)
 }
 
 type preparedEpisode struct {

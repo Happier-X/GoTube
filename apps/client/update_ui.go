@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -159,8 +161,8 @@ func (a *app) releasePanel(dialog bool) {
 			}
 		})
 		if !dialog {
-			ui.Button("前往下载页").Style(touchStyle).OnClick(func() {
-				view.OpenURLThen(releaseWeb+"/tag/client-v"+m.Version, func(err error) {
+			ui.Button("浏览器下载正式 APK").Style(touchStyle).OnClick(func() {
+				view.OpenURLThen(m.assetURL(m.apkName()), func(err error) {
 					if err != nil {
 						st.status.Set("无法打开下载页")
 					}
@@ -269,7 +271,7 @@ func (a *app) beginReleaseDownload(automatic, reset bool) {
 			case ctx.Err() != nil:
 				st.status.Set("下载已取消，可稍后继续")
 			default:
-				st.status.Set("下载或校验失败，请重试或前往下载页")
+				st.status.Set(updateFailureText(err, false))
 			}
 		})
 	}()
@@ -296,7 +298,7 @@ func (a *app) installRelease() {
 			switch {
 			case err != nil:
 				st.file.Set("")
-				st.status.Set("无法打开安装包，请重新下载")
+				st.status.Set(updateFailureText(err, true))
 			case !started:
 				st.status.Set("允许安装未知应用后，返回并点击安装更新")
 			default:
@@ -304,6 +306,28 @@ func (a *app) installRelease() {
 			}
 		})
 	}()
+}
+
+func updateFailureText(err error, installing bool) string {
+	var diskErr *os.PathError
+	switch {
+	case errors.Is(err, syscall.ENOSPC):
+		return "手机存储空间不足，请清理后重试"
+	case errors.As(err, &diskErr):
+		return "安装包读写失败，请检查手机存储空间"
+	case errors.Is(err, errUpdateIntegrity), errors.Is(err, errResumeInvalid):
+		return "安装包数据不完整或校验失败，请重新下载"
+	}
+	// Only show known diagnostics, never raw native paths or request URLs.
+	for _, reason := range []string{"安装包不支持本机架构", "安装包发布证书不匹配", "安装包的包名、版本或构建号不匹配", "Android 无法读取或验证安装包", "安装包 SHA-256 校验失败"} {
+		if strings.Contains(err.Error(), reason) {
+			return reason
+		}
+	}
+	if installing {
+		return "无法打开安装器，请检查安装权限或用浏览器下载正式 APK"
+	}
+	return "下载失败，请检查网络后重试，或用浏览器下载正式 APK"
 }
 
 // acceptRelease decides whether startup may download without opening a dialog.

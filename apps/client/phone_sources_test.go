@@ -11,6 +11,78 @@ import (
 
 const manualBatch = `data: {"type":"source_result","results":[{"source":"b","id":"1","title":"剧","year":"2026","episodes":["one","two"]},{"source":"x","id":"1","title":"剧","year":"2025","episodes":["one","two"]}]}`
 
+func TestManualChecksSparseTVBoxResults(t *testing.T) {
+	var checks atomic.Int32
+	h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/api/search/ws":
+			resp := updateResponse(200, `data: {"type":"source_result","results":[{"source":"b","id":"1","title":"剧"},{"source":"b","id":"1","title":"剧"},{"source":"c","id":"1","title":"剧"},{"source":"d","id":"1","title":"剧"}]}`+"\n"+`data: {"type":"complete"}`)
+			resp.Header.Set("Content-Type", "text/event-stream")
+			return resp, nil
+		case "/api/detail":
+			checks.Add(1)
+			switch req.URL.Query().Get("source") {
+			case "b":
+				return playable("b"), nil
+			case "c":
+				return updateResponse(200, `{"title":"剧","year":"2025","episodes":["a","b"]}`), nil
+			case "d":
+				return updateResponse(200, `{"title":"剧","year":"2026","episodes":["a"]}`), nil
+			}
+		}
+		t.Errorf("unexpected request %s", req.URL.Path)
+		return updateResponse(404, ""), nil
+	})
+	var result manualResult
+	defer h.lookupManual(h.original, 1, false, func(m manualResult) { result = m })()
+	h.until(t, 2*time.Second, func() bool { return result.done })
+	if result.err != nil || checks.Load() != 3 || len(result.rows) != 1 || result.rows[0].Source != "b" {
+		t.Fatalf("checks=%d, result=%+v", checks.Load(), result)
+	}
+}
+
+func TestFailedPlaybackKeepsVerifiedIdentity(t *testing.T) {
+	c := newAPIClient("https://site.example", "test")
+	item := searchResult{Title: "剧", Source: "a", ID: "1"}
+	d := recoveryItem("a")
+	d.Episodes = []string{"/api/tvbox/play?key=wrong"}
+	result := c.resolvePlayback(t.Context(), item, item, 0, false, false, &watchDetail{detail: d})
+	if result.problem == "" || result.media != "" || !identifiable(result.detail) {
+		t.Fatalf("%+v", result)
+	}
+	d.ID = "other"
+	result = c.resolvePlayback(t.Context(), item, item, 0, false, false, &watchDetail{detail: d})
+	if identifiable(result.detail) {
+		t.Fatal("accepted unrelated identity")
+	}
+	if playbackFailure(fmt.Errorf("secret: %w", spiderIssue("download")), "") != spiderIssue("download").Error() {
+		t.Fatal("unsafe diagnostic")
+	}
+}
+
+func TestPrimaryRetryOnce(t *testing.T) {
+	for _, status := range []int{503, 403, 502} {
+		calls := 0
+		c := newAPIClient("https://site.example", "test")
+		c.http = &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
+			calls++
+			if status == 503 && calls == 2 {
+				return playable("a"), nil
+			}
+			return updateResponse(status, `{"error":"private"}`), nil
+		})}
+		item := recoveryItem("a")
+		got := c.resolveAndroid(t.Context(), item, item, 1, false, false)
+		want := 2
+		if status == 403 {
+			want = 1
+		}
+		if calls != want || (got.media != "") != (status == 503) {
+			t.Fatalf("status %d: %d calls, %s", status, calls, got.problem)
+		}
+	}
+}
+
 func TestManualEarlyChoiceAndBrokenStream(t *testing.T) {
 	release := make(chan struct{})
 	h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {

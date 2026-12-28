@@ -16,6 +16,30 @@ const sites = [
   { ...standard, key: 'unsafe', api: 'https://127.0.0.1/api.php/provide/vod/' },
   { ...standard, key: 'tb_jar_12345678901234567890' },
 ];
+it('delegates dotted CMS keys only to capable phones and keeps server retries', () => {
+  const config = {
+    SourceConfig: [],
+    SiteConfig: { DisableYellowFilter: true },
+  } as unknown as AdminConfig;
+  const source = { ...standard, key: 'video.example' };
+  const catalog = [
+    source,
+    { ...source, key: 'bad..example' },
+    { ...source, key: 'proxy.example', proxyMode: true },
+    { ...source, key: 'key.example', api: standard.api + '?key=private' },
+  ];
+  const params = new URLSearchParams('plan=2&directPlan=2');
+  expect(mobilePlan(catalog, config, params).sources).toHaveLength(0);
+  expect(remoteSearch(catalog, params, config).sites).toEqual(catalog);
+  params.set('dottedKeys', '1');
+  expect(mobilePlan(catalog, config, params).sources.map((s) => s.key)).toEqual(
+    [source.key]
+  );
+  expect(remoteSearch(catalog, params, config).sites).toEqual(catalog.slice(1));
+  params.set('retryLocal', source.key);
+  expect(remoteSearch(catalog, params, config).sites).toEqual([source]);
+});
+
 it('pages large direct plans without re-searching those sources on the server', () => {
   const all = Array.from({ length: 300 }, (_, i) => ({
     ...standard,

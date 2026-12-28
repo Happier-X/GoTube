@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -13,6 +14,70 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestReleaseRouteRecovery(t *testing.T) {
+	apk := bytes.Repeat([]byte("x"), probeBytes+500)
+	m := releaseManifest{Size: int64(len(apk)), SHA256: fmt.Sprintf("%x", sha256.Sum256(apk))}
+	source := releaseProbe{address: websiteAPKURL}
+	for _, mode := range []string{"stall", "rejected", "corrupt", "bad full"} {
+		t.Run(mode, func(t *testing.T) {
+			f, err := os.CreateTemp(t.TempDir(), "*.apk")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if mode != "bad full" {
+				if _, err = f.Write(apk[:probeBytes]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls := 0
+			client := &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if calls > 2 {
+					t.Fatal("unbounded retry")
+				}
+				if calls == 2 {
+					if req.Header.Get("Range") != "" {
+						t.Fatal("expected clean restart")
+					}
+					return updateResponse(200, string(apk)), nil
+				}
+				switch mode {
+				case "stall":
+					<-req.Context().Done()
+					return nil, req.Context().Err()
+				case "rejected":
+					return updateResponse(416, ""), nil
+				case "corrupt":
+					r := updateResponse(206, string(bytes.Repeat([]byte("y"), 500)))
+					r.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", probeBytes, m.Size-1, m.Size))
+					return r, nil
+				default:
+					return updateResponse(200, string(bytes.Repeat([]byte("z"), len(apk)))), nil
+				}
+			})}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			err = downloadFromSource(ctx, client, m, source, f, func(string, int64) {}, mode == "stall", 25*time.Millisecond)
+			switch mode {
+			case "stall":
+				info, statErr := f.Stat()
+				if statErr != nil || info.Size() != probeBytes || !errors.Is(err, context.Canceled) || ctx.Err() != nil {
+					t.Fatal(err, statErr)
+				}
+			case "bad full":
+				if calls != 1 || !errors.Is(err, errUpdateIntegrity) {
+					t.Fatal(calls, err)
+				}
+			default:
+				if calls != 2 || err != nil || !releaseFileValid(ctx, f.Name(), m) {
+					t.Fatal(calls, err)
+				}
+			}
+		})
+	}
+}
 
 func TestReleaseResume(t *testing.T) {
 	apk := bytes.Repeat([]byte("0123456789"), 60000)

@@ -10,8 +10,27 @@ import (
 // Session-only totals on the UI thread. Do not include title, source or URL,
 // and do not persist these counters with the rolling source speed estimates.
 type playbackTotals struct {
+	lookupFailures, playerFailures      int
+	failedWait                          time.Duration
 	starts, stalls, switches, recovered int
 	totalWait                           time.Duration
+	samples                             int
+	beforePlayer, playerWait            time.Duration
+}
+
+// Count one terminal failure per startup. Manual stops and mid-playback
+// interruptions are excluded, as are abandoned and cross-network requests.
+func (r *androidRecoverySession) finishFailure(reason string) {
+	if !r.special && r.active() && r.allowed() && r.client.canMeasure(r.original, r.startupSince) {
+		t := r.client.networkTotals()
+		if r.playerSince.IsZero() {
+			t.lookupFailures++
+		} else {
+			t.playerFailures++
+		}
+		t.failedWait += time.Since(r.startupSince)
+	}
+	r.finish(reason)
 }
 
 func (c *apiClient) networkTotals() *playbackTotals {
@@ -29,6 +48,7 @@ func (c *apiClient) networkTotals() *playbackTotals {
 }
 
 func (r *androidRecoverySession) cancelTiming() {
+	r.playerSince = time.Time{}
 	r.startupSince, r.alternateSince = time.Time{}, time.Time{}
 }
 
@@ -48,6 +68,7 @@ func (r *androidRecoverySession) completeAlternate(success bool) {
 }
 
 func (r *androidRecoverySession) recordPlayback() {
+	defer func() { r.playerSince = time.Time{} }()
 	r.completeAlternate(true)
 	since := r.startupSince
 	r.startupSince = time.Time{}
@@ -61,6 +82,11 @@ func (r *androidRecoverySession) recordPlayback() {
 		totals := r.client.networkTotals()
 		totals.starts++
 		totals.totalWait += elapsed
+		if r.playerSince.After(since) && r.playerSince.Sub(since) <= elapsed {
+			totals.samples++
+			totals.beforePlayer += r.playerSince.Sub(since)
+			totals.playerWait += elapsed - r.playerSince.Sub(since)
+		}
 	}
 }
 
@@ -93,6 +119,14 @@ func (c *apiClient) playbackStatsPanel() {
 			if totals := c.playbackStats[network.kind]; totals != nil {
 				ui.Text(network.label).Style(titleStyle)
 				ui.Text(totals.startupText())
+				if n := totals.lookupFailures + totals.playerFailures; n > 0 {
+					ui.Text(fmt.Sprintf("起播失败 %d 次 · 平均等待 %.2f 秒", n, totals.failedWait.Seconds()/float64(n)))
+					ui.Text(fmt.Sprintf("未获取地址 %d 次 · 已交给播放器 %d 次", totals.lookupFailures, totals.playerFailures)).Style(mutedStyle)
+				}
+				if totals.samples > 0 {
+					n := float64(totals.samples)
+					ui.Text(fmt.Sprintf("平均准备片源 %.2f 秒 · 播放器起播 %.2f 秒", totals.beforePlayer.Seconds()/n, totals.playerWait.Seconds()/n)).Style(mutedStyle)
+				}
 				ui.Text(fmt.Sprintf("卡顿 %d 次", totals.stalls))
 				ui.Text(totals.switchText())
 			}

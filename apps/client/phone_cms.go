@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -25,7 +26,7 @@ type cmsSite struct {
 }
 
 var cmsEndpoint = regexp.MustCompile(`(?i)^https://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/api(?:\.php)?/provide/vod/?$`)
-var cmsKey = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+var cmsKey = regexp.MustCompile(`^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$`)
 var cmsID = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 var cmsYear = regexp.MustCompile(`[0-9]{4}`)
 var errCMS = errors.New("片源直连不可用")
@@ -150,7 +151,34 @@ func decodeCMS(data []byte) ([]cmsVideo, int, error) {
 		Pages cmsValue   `json:"pagecount"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil || doc.List == nil {
-		return nil, 0, errCMS
+		// Keep the single-pass path for ordinary replies. A malformed row
+		// must not discard valid siblings or relax the per-row schema.
+		var envelope struct {
+			List  json.RawMessage `json:"list"`
+			Pages cmsValue        `json:"pagecount"`
+		}
+		if json.Unmarshal(data, &envelope) != nil || len(envelope.List) == 0 || envelope.List[0] != '[' {
+			return nil, 0, errCMS
+		}
+		rows := json.NewDecoder(bytes.NewReader(envelope.List))
+		if _, err := rows.Token(); err != nil {
+			return nil, 0, errCMS
+		}
+		doc.List = nil
+		doc.Pages = envelope.Pages
+		var raw json.RawMessage
+		for rows.More() {
+			if err := rows.Decode(&raw); err != nil {
+				return nil, 0, errCMS
+			}
+			var row cmsVideo
+			if json.Unmarshal(raw, &row) == nil && row.ID != "" && strings.TrimSpace(row.Title) != "" {
+				doc.List = append(doc.List, row)
+			}
+		}
+		if len(doc.List) == 0 {
+			return nil, 0, errCMS
+		}
 	}
 	pages, _ := strconv.Atoi(string(doc.Pages))
 	return doc.List, pages, nil
@@ -218,7 +246,7 @@ func (d *directCatalog) fetch(ctx context.Context, site cmsSite, plan *cmsPlan, 
 			if field == "ids" && len(item.Episodes) == 0 {
 				continue
 			}
-			if field == "wd" && len(item.Episodes) == 0 && !strings.HasPrefix(site.Key, "tb_") {
+			if field == "wd" && len(item.Episodes) == 0 && !strings.HasPrefix(site.Key, "tb_") && !strings.Contains(site.Key, ".") {
 				continue
 			}
 			results = append(results, item)

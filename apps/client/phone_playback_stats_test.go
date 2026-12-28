@@ -26,7 +26,7 @@ func TestPlaybackTimingIncludesRecovery(t *testing.T) {
 		r.mount(androidResolved{detail: recoveryItem("second"), media: "https://example.org/b.mp4"}, true, time.Now())
 		r.completeAlternate(false)
 		r.completeAlternate(false)
-		if got := *c.networkTotals(); got != (playbackTotals{starts: 1, totalWait: 3 * time.Second, switches: 2, recovered: 1, stalls: 1}) {
+		if got := *c.networkTotals(); got != (playbackTotals{starts: 1, totalWait: 3 * time.Second, switches: 2, recovered: 1, stalls: 1, samples: 1, beforePlayer: 2 * time.Second, playerWait: time.Second}) {
 			t.Fatal(got)
 		}
 		c.switchNetwork("cellular")
@@ -65,6 +65,28 @@ func TestIgnoreInterruptedPlaybackTiming(t *testing.T) {
 		}
 		if len(c.playbackStats) != 0 {
 			t.Fatal("invalid sample", c.playbackStats)
+		}
+	})
+}
+
+func TestPlaybackFailureTiming(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newAPIClient("https://site.example", "test")
+		r := &androidRecoverySession{client: c, original: recoveryItem("a"), active: func() bool { return true }, show: func(androidPlayAttempt) {}, notify: func(string) {}}
+		r.startupSince = time.Now()
+		time.Sleep(time.Second)
+		r.finishFailure("无地址")
+		r.startupSince = time.Now()
+		time.Sleep(time.Second)
+		r.playerSince = time.Now()
+		time.Sleep(time.Second)
+		r.finishFailure("起播失败")
+		r.finishFailure("重复回调")
+		r.startupSince = time.Now()
+		r.finish("停止自动换源")
+		got := c.networkTotals()
+		if got.lookupFailures != 1 || got.playerFailures != 1 || got.failedWait != 3*time.Second || got.starts != 0 {
+			t.Fatal(got)
 		}
 	})
 }

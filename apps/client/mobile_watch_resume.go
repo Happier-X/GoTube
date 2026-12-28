@@ -61,6 +61,9 @@ func (r *androidRecoverySession) startWatch(ctx context.Context, cancel context.
 			}
 		}
 		if movie != nil && r.index == 0 {
+			if movie.problem != "" {
+				r.recordResolutionFailure(ctx, item, started, *movie)
+			}
 			cancel()
 			r.acceptPrimary(item, generation, started, *movie)
 			return
@@ -84,7 +87,7 @@ func (r *androidRecoverySession) startWatch(ctx context.Context, cancel context.
 		d, ok := c.takeSearchEpisode(item, max(0, local.Index-1))
 		var err error
 		if !ok {
-			d, err = c.playableDetail(ctx, item.Source, item.ID, true, -1)
+			d, err = c.primaryEpisodeList(ctx, item, -1)
 		}
 		first := &watchDetail{detail: d, err: err}
 		// A single playable episode has a known index even before history
