@@ -35,7 +35,7 @@ export async function GET(request: NextRequest) {
   const config = await getConfig();
   const { sites: apiSites } = remoteSearch(
     await getAvailableApiSites(authInfo.username, specialOnly),
-    searchParams
+    searchParams, config
   );
 
   // 创建权重映射表

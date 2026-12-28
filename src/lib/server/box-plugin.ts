@@ -8,12 +8,15 @@ import {
   MAX_PHONE_SCRIPT_BYTES,
 } from '@/lib/tvbox-jar';
 
-import { boxResponse, publicHttp } from './box-http';
+import { BoxAccessError, boxResponse, publicHttp } from './box-http';
 
 const concurrency = 3;
 // Keep the original three-JAR download budget across all streamed batches.
-type ScanBudget = { bytesLeft: number; deadline: number };
-const paused = { error: '本次自动识别已达上限，可单独识别' };
+type ScanBudget = { bytesLeft: number; deadline: number; signal: AbortSignal };
+const paused = {
+  error: '本次自动识别已达上限，可单独识别',
+  retryOnDevice: true,
+};
 
 // Only inspect URLs extracted from server-parsed Spider rows. Match Android's
 // download policy, including no redirects. Never load or extract plugin code.
@@ -22,9 +25,18 @@ async function inspectPlugin(
   script: boolean,
   budget?: ScanBudget
 ): Promise<PhoneInspection> {
+  const remaining = budget ? budget.deadline - Date.now() : 10000;
+  if (
+    budget &&
+    (budget.signal.aborted || budget.bytesLeft <= 0 || remaining <= 0)
+  )
+    return paused;
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  const timer = setTimeout(stop, Math.min(10000, remaining));
+  budget?.signal.addEventListener('abort', stop, { once: true });
+  let downloading = false;
   try {
-    if (budget && (budget.bytesLeft <= 0 || Date.now() >= budget.deadline))
-      return paused;
     const url = new URL(jar);
     if (
       publicHttp(jar) !== jar ||
@@ -35,13 +47,14 @@ async function inspectPlugin(
     ) {
       return { error: '手机仅支持无参数的公网 HTTPS 插件地址' };
     }
+    downloading = true;
     const { res } = await boxResponse(jar, {
       noRedirect: true,
-      timeout: 10000,
+      signal: controller.signal,
     });
     if (res.status !== 200 || !res.body) {
       await res.body?.cancel();
-      return { error: '插件下载不完整' };
+      return { error: '插件下载不完整', retryOnDevice: true };
     }
     const limit = script ? MAX_PHONE_SCRIPT_BYTES : MAX_PHONE_JAR_BYTES;
     const oversized = script ? '脚本超过 1 MiB' : '插件超过 8 MiB';
@@ -69,6 +82,7 @@ async function inspectPlugin(
       }
       chunks.push(value);
     }
+    downloading = false;
     const bytes = new Uint8Array(size);
     let offset = 0;
     for (const chunk of chunks) {
@@ -81,12 +95,18 @@ async function inspectPlugin(
     checkPhoneJar(bytes.buffer);
     return { sha256 };
   } catch (error) {
+    if (error instanceof BoxAccessError) return { error: error.message };
+    if (downloading && budget && Date.now() >= budget.deadline) return paused;
     return {
+      ...(downloading ? { retryOnDevice: true } : {}),
       error:
         error instanceof Error && /^[\u4e00-\u9fff]/.test(error.message)
           ? error.message
           : '插件下载失败，请稍后重试',
     };
+  } finally {
+    clearTimeout(timer);
+    budget?.signal.removeEventListener('abort', stop);
   }
 }
 
@@ -126,21 +146,22 @@ export async function inspectPhonePlugins(
 export function streamBoxPreview(preview: BoxPreview, version: string) {
   const pending = pluginUrls(preview, undefined, preview.rows.length);
   const encoder = new TextEncoder();
-  let closed = false;
+  const scan = new AbortController();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       function send(value: unknown) {
-        if (!closed)
+        if (!scan.signal.aborted)
           controller.enqueue(encoder.encode(JSON.stringify(value) + '\n'));
       }
       send({ ...preview, version, pending });
       const budget = {
         bytesLeft: concurrency * MAX_PHONE_JAR_BYTES,
         deadline: Date.now() + 20000,
+        signal: scan.signal,
       };
       const queue = pending.values();
       async function worker() {
-        while (!closed) {
+        while (!scan.signal.aborted) {
           const next = queue.next();
           if (next.done) return;
           const jar = next.value;
@@ -153,10 +174,10 @@ export function streamBoxPreview(preview: BoxPreview, version: string) {
         }
       }
       await Promise.all(pending.slice(0, concurrency).map(worker));
-      if (!closed) controller.close();
+      if (!scan.signal.aborted) controller.close();
     },
     cancel() {
-      closed = true;
+      scan.abort();
     },
   });
   return new Response(stream, {

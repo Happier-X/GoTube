@@ -10,6 +10,7 @@ import {
   phoneApi,
   PhoneSpider,
 } from '@/lib/tvbox';
+
 import { publicHttp, readBox } from './box-http';
 
 type Dict = Record<string, unknown>;
@@ -248,10 +249,11 @@ export function approvePhoneRows(
   for (const row of preview.rows) {
     if (!row.phone || !keys.includes(row.key)) continue;
     const pin = object(pins) && pins[row.phone.jar];
+    const devicePin = object(pin) && pin.devicePin === true;
     if (
       !object(pin) ||
       typeof pin.sha256 !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(pin.sha256) ||
+      (devicePin ? pin.sha256 !== '' : !/^[a-f0-9]{64}$/.test(pin.sha256)) ||
       !Array.isArray(pin.hosts) ||
       pin.hosts.length > 12 ||
       !pin.hosts.every(
@@ -263,7 +265,12 @@ export function approvePhoneRows(
     ) {
       throw new Error('请先核对手机插件的 SHA-256 和允许访问的域名');
     }
-    approved[row.key] = { ...row.phone, sha256: pin.sha256, hosts: pin.hosts };
+    approved[row.key] = {
+      ...row.phone,
+      sha256: pin.sha256,
+      hosts: pin.hosts,
+      ...(devicePin ? { devicePin: true as const } : {}),
+    };
   }
   return approved;
 }
@@ -410,6 +417,8 @@ export function mergeBox(
     const name = row.reuse?.name ?? row.name;
     const pin = refresh ? android[row.key] : approved[row.key];
     if (pin) {
+      if (pin.devicePin && android[key]?.sha256)
+        throw new Error('已有站长校验版本的插件不能改为手机首次信任');
       if (
         !row.phone ||
         pin.engine !== row.phone.engine ||

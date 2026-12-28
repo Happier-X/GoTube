@@ -54,6 +54,9 @@ func (a *app) openDetail(source, id string) {
 
 func (a *app) openPlayback(item searchResult, index int, position int64) {
 	a.router.Push(playResultPath(item, index, position))
+	if runtime.GOOS == "android" && !item.short && item.Source != "directplay" {
+		a.setVideoFullscreen(true)
+	}
 }
 
 func playResultPath(item searchResult, index int, position int64) string {
@@ -61,7 +64,15 @@ func playResultPath(item searchResult, index int, position int64) string {
 	if item.short {
 		path += "&short=1"
 	}
-	if runtime.GOOS == "android" && item.Source != "directplay" && item.Title != "" {
+	if runtime.GOOS == "android" {
+		path += playbackIdentityQuery(item, index)
+	}
+	return path
+}
+
+func playbackIdentityQuery(item searchResult, index int) string {
+	path := ""
+	if item.Source != "directplay" && item.Title != "" {
 		path += "&title=" + url.QueryEscape(item.Title) + "&year=" + url.QueryEscape(item.Year)
 		if item.DoubanID > 0 {
 			path += fmt.Sprintf("&douban=%d", item.DoubanID)
@@ -323,11 +334,12 @@ func (a *app) continueCards(items []libraryEntry) {
 }
 
 func (a *app) openHistoryEntry(entry libraryEntry) {
+	item := searchResult{short: entry.IsShort, Source: entry.Source, ID: entry.ID, Title: entry.Title, Year: entry.Year}
 	if entry.Index <= 0 && entry.Source != "directplay" {
-		a.openDetail(entry.Source, entry.ID)
+		a.openWatch(item, false)
 		return
 	}
-	a.openPlayback(searchResult{short: entry.IsShort, Source: entry.Source, ID: entry.ID, Title: entry.Title, Year: entry.Year}, max(0, entry.Index-1), entry.restartOrResume())
+	a.router.Push(playResultPath(item, max(0, entry.Index-1), entry.restartOrResume()))
 }
 
 func (a *app) homeNav() {
@@ -382,6 +394,11 @@ func (a *app) recommendationCard(item recommendation) {
 	open := func() {
 		if item.ID != "" {
 			a.openCatalogCard(item.ID, doubanInfo{Title: item.Title, Year: item.Year, CoverURL: item.Poster})
+			return
+		}
+		if a.mobileConfig != nil {
+			a.featured = homeBanner{title: item.Title, year: item.Year, poster: item.Poster}
+			a.router.Push("/featured")
 			return
 		}
 		a.query.Set(item.Title)
@@ -523,7 +540,7 @@ func (a *app) scopedLibrary(favorite, special bool) {
 								if entry.Origin == "live" {
 									a.router.Push("/live/channels?" + url.Values{"source": {strings.TrimPrefix(entry.Source, "live_")}, "channel": {strings.TrimPrefix(entry.ID, "live_")}}.Encode())
 								} else if favorite {
-									a.openDetail(entry.Source, entry.ID)
+									a.openWatch(searchResult{Source: entry.Source, ID: entry.ID, Title: entry.Title, Year: entry.Year, short: entry.IsShort}, false)
 								} else {
 									a.openHistoryEntry(entry)
 								}
@@ -599,6 +616,9 @@ func (a *app) removeLibraryEntries(label, message string, keys []string, path st
 				return err
 			}
 			history := path == playRecordsPath
+			if !history {
+				client.lastFavorite = favoriteSnapshot{}
+			}
 			var removal progressRemoval
 			if history {
 				removal = a.episodeHistory.prepareRemoval(keys)
@@ -613,6 +633,9 @@ func (a *app) removeLibraryEntries(label, message string, keys []string, path st
 					busy.Set(false)
 					if history && err == nil {
 						a.historyRemoved(client, removal)
+					}
+					if !history {
+						client.lastFavorite = favoriteSnapshot{}
 					}
 					if ctx.Err() != nil {
 						return
@@ -634,31 +657,57 @@ func (a *app) removeLibraryEntries(label, message string, keys []string, path st
 }
 
 func (a *app) favoriteButton(detail *searchResult) {
+	a.favoriteControl(detail, false)()
+}
+
+// A series has one favorite key across all episodes. Keep only a short
+// session-local snapshot so changes on another device still become visible.
+type favoriteSnapshot struct {
+	key   string
+	value bool
+	at    time.Time
+}
+
+func (c *apiClient) watchFavoriteStatus(d *searchResult, compact bool) (bool, bool) {
+	f := c.lastFavorite
+	return f.value, compact && !c.scope.special(d.Source) && f.key == d.Source+"+"+d.ID && recent(time.Now(), f.at, time.Minute)
+}
+
+// Inline playback and the fullscreen drawer share one request and state.
+func (a *app) favoriteControl(detail *searchResult, compact bool) func() {
 	ctx, stop := context.WithCancel(context.Background())
 	ui.OnCleanup(stop)
-	saved, busy := ui.NewSignal(false), ui.NewSignal(true)
+	client := a.api
+	key := detail.Source + "+" + detail.ID
+	value, reuse := client.watchFavoriteStatus(detail, compact)
+	saved, busy := ui.NewSignal(reuse && value), ui.NewSignal(!reuse)
 	problem := ui.NewSignal("")
-	a.load(func(ctx context.Context, client *apiClient) func() {
-		value, err := client.isFavorite(ctx, detail.Source+"+"+detail.ID)
-		return func() {
-			busy.Set(false)
-			problem.Set(humanError(err))
-			saved.Set(value)
+	remember := func(value bool, err error) {
+		if err == nil && !detail.live && !client.scope.special(detail.Source) {
+			client.lastFavorite = favoriteSnapshot{key, value, time.Now()}
 		}
-	})
-	ui.Button(func() string {
-		if saved.Get() {
-			return "取消收藏"
-		}
-		return "加入收藏"
-	}).Style(touchStyle).Disabled(busy).OnClick(func() {
-		remove := saved.Get()
+	}
+	if !reuse {
+		a.load(func(ctx context.Context, client *apiClient) func() {
+			value, err := client.isFavorite(ctx, key)
+			return func() {
+				remember(value, err)
+				busy.Set(false)
+				problem.Set(humanError(err))
+				saved.Set(value)
+			}
+		})
+	}
+	toggle := func() {
+		remove := saved.Peek()
+		client.lastFavorite = favoriteSnapshot{}
 		busy.Set(true)
 		problem.Set("")
 		request, cancel := context.WithTimeout(ctx, 20*time.Second)
 		a.runRequest(request, cancel, func(ctx context.Context, client *apiClient) func() {
 			err := client.setFavorite(ctx, detail, remove)
 			return func() {
+				remember(!remove, err)
 				busy.Set(false)
 				problem.Set(humanError(err))
 				if err == nil {
@@ -666,8 +715,20 @@ func (a *app) favoriteButton(detail *searchResult) {
 				}
 			}
 		})
-	})
-	ui.Show(func() bool { return problem.Get() != "" }, func() { ui.Text(problem).Style(dangerStyle) })
+	}
+	return func() {
+		if compact {
+			watchFavorite(saved, busy, toggle)
+		} else {
+			ui.Button(func() string {
+				if saved.Get() {
+					return "取消收藏"
+				}
+				return "加入收藏"
+			}).Style(touchStyle).Disabled(busy).OnClick(toggle)
+		}
+		ui.Show(func() bool { return problem.Get() != "" }, func() { ui.Text(problem).Style(dangerStyle, s.MaxLines(2)) })
+	}
 }
 
 func (a *app) livePage(source string) {

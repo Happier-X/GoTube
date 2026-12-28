@@ -55,6 +55,7 @@ const trust = () => screen.getByLabelText('选中此版本及关联片源');
 async function open(call: jest.Mock, subs?: BoxSubscription[]) {
   global.fetch = call;
   render(<TVBoxPanel refresh={jest.fn()} subs={subs} />);
+  fireEvent.click(screen.getByText('手动设置'));
   fireEvent.change(screen.getByLabelText('TVBox 订阅地址'), {
     target: { value: url },
   });
@@ -265,4 +266,128 @@ it('keeps deselect-all in effect for pending plugins', async () => {
   expect(screen.getByText('导入所选 (0)')).toBeDisabled();
   fireEvent.click(screen.getByText('全选可导入项'));
   expect(screen.getByText('信任插件并导入 (2)')).toBeEnabled();
+});
+
+it('skips slow plugins, ignores late results and imports only ready sources', async () => {
+  const stream = streamedPreview();
+  const call = jest
+    .fn()
+    .mockResolvedValueOnce(stream.reply)
+    .mockResolvedValueOnce(reply({ success: true }));
+  const plugin = await open(call);
+  fireEvent.click(screen.getByText('跳过剩余插件'));
+  expect(call.mock.calls[0][1].signal.aborted).toBe(true);
+  await act(async () => stream.push({ jar, inspection: { sha256 } }));
+  expect(plugin).not.toBeChecked();
+  expect(screen.getByText('重新识别')).toBeEnabled();
+  fireEvent.click(screen.getByText('导入所选 (1)'));
+  await screen.findByText('已同步 1 个源');
+  expect(JSON.parse(call.mock.calls[1][1].body)).toMatchObject({
+    keys: ['ordinary'],
+    pins: {},
+  });
+});
+
+it('restores only authorized sources sharing a plugin until explicitly expanded', async () => {
+  const call = jest
+    .fn()
+    .mockResolvedValueOnce(preview({ sha256 }, [row, second]));
+  expect(await open(call, [saved])).toBeChecked();
+  const other = screen.getByLabelText(/电视站/);
+  expect(other).toBeDisabled();
+  expect(other).not.toBeChecked();
+  expect(screen.getByText('信任插件并导入 (1)')).toBeEnabled();
+  fireEvent.click(screen.getByText('选中全部关联片源'));
+  expect(other).toBeChecked();
+  expect(screen.getByText('信任插件并导入 (2)')).toBeEnabled();
+});
+
+it('does not restore changed initialization settings alongside an unchanged source', async () => {
+  const existing = {
+    ...saved,
+    keys: ['one', 'two'],
+    android: {
+      ...saved.android,
+      two: {
+        ...phone,
+        sha256,
+        hosts: ['catalog.example'],
+        siteKey: 'two',
+        ext: 'previous',
+      },
+    },
+  };
+  const call = jest
+    .fn()
+    .mockResolvedValueOnce(preview({ sha256 }, [row, second]))
+    .mockResolvedValueOnce(reply({ success: true }));
+  expect(await open(call, [existing])).toBeChecked();
+  expect(screen.getByLabelText(/电视站/)).toBeDisabled();
+  fireEvent.click(screen.getByText('信任插件并导入 (1)'));
+  await screen.findByText('已同步 1 个源');
+  const sent = JSON.parse(call.mock.calls[1][1].body);
+  expect(sent.keys).toEqual(['one']);
+  expect(sent.pins).toEqual({ [jar]: { sha256, hosts: ['catalog.example'] } });
+});
+
+it('keeps selection and filtering independent of the visible page', async () => {
+  const ordinary = Array.from({ length: 55 }, (_, i) => ({
+    key: 'cms' + i,
+    name: '源编号' + i,
+    kind: 'cms',
+    url: 'https://video.example/' + i,
+  }));
+  const call = jest.fn().mockResolvedValueOnce(
+    reply({
+      version: 'v',
+      rows: [row, ...ordinary],
+      folders: [],
+      inspections: { [jar]: { sha256 } },
+    })
+  );
+  await open(call);
+  expect(screen.getByText('信任插件并导入 (56)')).toBeEnabled();
+  expect(screen.queryByLabelText(/源编号54/)).toBeNull();
+  fireEvent.click(screen.getByText(/显示更多片源/));
+  expect(screen.getByLabelText(/源编号54/)).toBeChecked();
+  fireEvent.change(screen.getByLabelText('筛选订阅源'), {
+    target: { value: '源编号54' },
+  });
+  fireEvent.click(screen.getByText('取消全选'));
+  expect(screen.getByText('信任插件并导入 (55)')).toBeEnabled();
+  fireEvent.change(screen.getByLabelText('筛选订阅源'), {
+    target: { value: '' },
+  });
+  fireEvent.click(screen.getByText('全选可导入项'));
+  expect(screen.getByText('信任插件并导入 (56)')).toBeEnabled();
+});
+
+it('renders large plugin groups on demand without losing draft settings', async () => {
+  const rows = Array.from({ length: 10 }, (_, i) => ({
+    ...row,
+    key: 'r' + i,
+    name: i === 0 ? '电影站' : '站点' + i,
+    phone: { ...phone, jar: jar + i },
+  }));
+  const inspections = Object.fromEntries(
+    rows.map((x) => [x.phone.jar, { sha256 }])
+  );
+  await open(
+    jest
+      .fn()
+      .mockResolvedValueOnce(
+        reply({ version: 'v', rows, folders: [], inspections })
+      )
+  );
+  expect(screen.getByText('信任插件并导入 (10)')).toBeEnabled();
+  expect(screen.queryByText('高级设置与插件详情')).toBeNull();
+  const toggle = screen.getByText('查看或调整授权');
+  fireEvent.click(toggle);
+  expect(await screen.findAllByText('高级设置与插件详情')).toHaveLength(8);
+  fireEvent.click(screen.getAllByLabelText('catalog.example')[0]);
+  fireEvent.click(screen.getByText('显示更多插件'));
+  expect(screen.getAllByText('高级设置与插件详情')).toHaveLength(10);
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  expect(screen.getAllByLabelText('catalog.example')[0]).not.toBeChecked();
 });

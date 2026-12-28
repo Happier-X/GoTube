@@ -41,9 +41,9 @@ func (sc *sourceScope) bootstrap(ctx context.Context, c *apiClient) bool {
 	path := "/api/server-config?mobile=1"
 	direct := c.directEnabled()
 	if direct {
-		path += "&direct=1"
+		path += "&direct=1&plan=2&delta=1"
 		if c.spiderEnabled() {
-			path += "&spider=1&js=1"
+			path += "&" + c.spiderParams()
 		}
 	}
 	cfg, err := requestJSON[phoneBootstrap](ctx, c, path)
@@ -63,7 +63,12 @@ func (sc *sourceScope) bootstrap(ctx context.Context, c *apiClient) bool {
 		d := c.direct
 		d.mu.Lock()
 		if d.loading == nil && d.expires.IsZero() {
-			c.installPlanLocked(*m.Plan)
+			if m.Plan.Version == 2 && len(m.Plan.Sources) < m.Plan.Total {
+				d.loading = make(chan struct{})
+				go c.refreshDirectPlan(context.WithoutCancel(ctx), m.Plan)
+			} else {
+				c.installPlanLocked(*m.Plan)
+			}
 		}
 		d.mu.Unlock()
 	}

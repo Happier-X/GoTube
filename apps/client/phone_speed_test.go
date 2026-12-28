@@ -61,6 +61,37 @@ func TestTransportProfiles(t *testing.T) {
 	})
 }
 
+func TestStalledPlaybackRate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newAPIClient("https://site.example", "session")
+		a, b := recoveryItem("a"), recoveryItem("b")
+		for i := range 4 {
+			for _, item := range []searchResult{a, b} {
+				c.recordStart(item, time.Now().Add(-time.Second), false)
+			}
+			if i >= 2 {
+				c.recordStall(a, time.Now().Add(-3*time.Second))
+			}
+		}
+		for range 2 {
+			c.recordStall(b, time.Now().Add(-3*time.Second))
+		}
+		if c.speeds.cost("a", time.Now()) <= c.speeds.cost("b", time.Now()) {
+			t.Fatal(c.speeds)
+		}
+		time.Sleep(6 * time.Minute)
+		if c.speeds.cost("b", time.Now()) != 2500*time.Millisecond {
+			t.Fatal(c.speeds)
+		}
+		for range 16 {
+			c.recordStart(b, time.Now().Add(-time.Second), false)
+		}
+		if c.speeds.cost("b", time.Now()) != time.Second {
+			t.Fatal(c.speeds)
+		}
+	})
+}
+
 func TestRepeatedStallRanking(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newAPIClient("https://site.example", "session")

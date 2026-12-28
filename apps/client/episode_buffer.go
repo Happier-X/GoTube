@@ -289,6 +289,7 @@ func (c *apiClient) preloadMedia(ctx context.Context, item searchResult, index i
 }
 
 func (c *apiClient) preloadDetail(ctx context.Context, item searchResult, index int) (searchResult, bool) {
+	ctx = context.WithValue(ctx, spiderPreloadKey{}, true)
 	d := item
 	var err error
 	if !item.short {

@@ -6,7 +6,7 @@
 
 `release/android-client-*` 分支上的 GitHub Actions 使用正式密钥构建，核验包名、版本、ABI 和证书并上传构建产物。以下预览构建使用独立包名和调试签名。
 
-当前使用 MyGo v1.0.0-beta.15。`go tool mygo` 使用 `go.mod` 固定的同一版本。[上游发布说明](https://github.com/egoist/mygo/releases/tag/v1.0.0-beta.15)
+当前使用 MyGo v1.0.0-beta.17。`go tool mygo` 使用 `go.mod` 固定的同一版本。[上游发布说明](https://github.com/egoist/mygo/releases/tag/v1.0.0-beta.17)
 
 Android 播放入口使用 MyGo 官方 `github.com/egoist/mygo/plugins/videoplayer`。官方插件用 Android MediaPlayer 解码，并通过 `ui.WebView(player)` 挂载原生 TextureView。
 

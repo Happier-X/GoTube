@@ -17,8 +17,8 @@ export type PhoneRule = {
 };
 export type PhoneInspection =
   | { sha256: string; suggestedHosts?: string[] }
-  | { error: string };
-export type PhoneApproval = { sha256: string; hosts: string[] };
+  | { error: string; retryOnDevice?: boolean };
+export type PhoneApproval = { sha256: string; hosts: string[]; devicePin?: true };
 export type PhoneSpider = PhoneRule & PhoneApproval;
 export const phoneApi = 'https://mobile.tvbox.invalid/';
 // Internal identifier only. This subscription never makes a network request.

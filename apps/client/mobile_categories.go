@@ -210,7 +210,15 @@ func (a *app) mobileGroupResults(groups []searchGroup) {
 		pick := func() { choices = sources; open.Set(true) }
 		badges := aggregateBadges(sources, item.Year)
 		aggregate := searchResult{aggregate: true, Title: item.Title, Poster: item.Poster, Year: item.Year, Remarks: badges.source}
-		badges.card(item.Title, item.Year, item.Poster, 2.0/3, -1, pick, a.holdCard(aggregate, false, pick))
+		play := func() {
+			best, ok := a.api.speeds.watchSource(sources, item)
+			if !ok {
+				pick()
+				return
+			}
+			a.openWatch(best, false)
+		}
+		badges.card(item.Title, item.Year, item.Poster, 2.0/3, -1, play, a.holdCard(aggregate, false, pick))
 	})
 	mobile.Sheet(open, mobile.SheetOptions{Label: "选择片源", Detents: []float32{.6, .9}}, func() {
 		if len(choices) == 0 {
@@ -225,7 +233,7 @@ func (a *app) mobileGroupResults(groups []searchGroup) {
 					if v.Remarks != "" {
 						label += " · " + v.Remarks
 					}
-					ui.Button(label).Style(touchStyle, s.Width(s.Fill)).OnClick(func() { open.Set(false); a.openDetail(v.Source, v.ID) })
+					ui.Button(label).Style(touchStyle, s.Width(s.Fill)).OnClick(func() { open.Set(false); a.openWatch(v, true) })
 				}
 			})
 		})

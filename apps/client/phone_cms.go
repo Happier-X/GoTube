@@ -69,18 +69,21 @@ func (v *cmsValue) UnmarshalJSON(b []byte) error {
 }
 
 type cmsVideo struct {
-	ID      cmsValue `json:"vod_id" xml:"id"`
-	Title   string   `json:"vod_name" xml:"name"`
-	Poster  string   `json:"vod_pic" xml:"pic"`
-	Year    cmsValue `json:"vod_year" xml:"year"`
-	Type    string   `json:"type_name" xml:"type"`
-	Class   string   `json:"vod_class" xml:"class"`
-	Remarks string   `json:"vod_remarks" xml:"note"`
-	Desc    string   `json:"vod_content" xml:"des"`
-	Douban  cmsValue `json:"vod_douban_id" xml:"douban"`
-	Play    string   `json:"vod_play_url" xml:"-"`
-	From    string   `json:"vod_play_from" xml:"-"`
-	Lines   []string `json:"-" xml:"dl>dd"`
+	ID       cmsValue `json:"vod_id" xml:"id"`
+	Title    string   `json:"vod_name" xml:"name"`
+	Poster   string   `json:"vod_pic" xml:"pic"`
+	Year     cmsValue `json:"vod_year" xml:"year"`
+	Type     string   `json:"type_name" xml:"type"`
+	Class    string   `json:"vod_class" xml:"class"`
+	Remarks  string   `json:"vod_remarks" xml:"note"`
+	Desc     string   `json:"vod_content" xml:"des"`
+	Director cmsValue `json:"vod_director" xml:"director"`
+	Actors   cmsValue `json:"vod_actor" xml:"actor"`
+	Area     cmsValue `json:"vod_area" xml:"area"`
+	Douban   cmsValue `json:"vod_douban_id" xml:"douban"`
+	Play     string   `json:"vod_play_url" xml:"-"`
+	From     string   `json:"vod_play_from" xml:"-"`
+	Lines    []string `json:"-" xml:"dl>dd"`
 }
 
 func cmsMediaURL(raw string) bool {
@@ -94,6 +97,7 @@ func (v cmsVideo) result(site cmsSite) searchResult {
 	}
 	d := searchResult{ID: id, Title: normalizeSearchQuery(v.Title), TypeName: v.Type, Class: v.Class, Year: cmsYear.FindString(string(v.Year)), Remarks: v.Remarks, Source: site.Key, SourceName: site.Name, Weight: site.Weight, Desc: plainDescription(v.Desc)}
 	d.DoubanID, _ = strconv.ParseInt(string(v.Douban), 10, 64)
+	d.directors, d.actors, d.area = string(v.Director), string(v.Actors), string(v.Area)
 	if cmsMediaURL(v.Poster) {
 		d.Poster = v.Poster
 	}

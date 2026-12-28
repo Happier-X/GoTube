@@ -1,7 +1,54 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
-import TVBoxPanel from '../TVBoxPanel';
 import { localBox } from '@/lib/tvbox';
+
+import TVBoxPanel from '../TVBoxPanel';
+
+it('stops detection between batches without losing finished checks or selections', async () => {
+  const original = global.fetch;
+  const rows = Array.from({ length: 14 }, (_, i) => ({
+    key: 'test' + i,
+    kind: 'cms',
+    name: '片库' + i,
+    url: 'https://example.org/' + i,
+  }));
+  const call = jest
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ version: 'v', folders: [], rows }),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ checks: { test0: '响应 32 ms' } }),
+    })
+    .mockImplementationOnce(
+      (_url, { signal }) =>
+        new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('stopped')), {
+            once: true,
+          });
+        })
+    );
+  global.fetch = call;
+  try {
+    render(<TVBoxPanel refresh={jest.fn()} />);
+    fireEvent.click(screen.getByText('手动设置'));
+    fireEvent.change(screen.getByLabelText('TVBox 订阅地址'), {
+      target: { value: 'https://site.example/sub' },
+    });
+    fireEvent.click(screen.getByText('预览订阅'));
+    fireEvent.click(await screen.findByText('检测所选'));
+    await screen.findByText('检测中 6 / 14');
+    fireEvent.click(screen.getByRole('button', { name: '停止检测' }));
+    await screen.findByText('已停止检测，完成 6 / 14');
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('响应 32 ms')).toBeVisible();
+    expect(screen.getByText('导入所选 (14)')).toBeEnabled();
+  } finally {
+    global.fetch = original;
+  }
+});
 
 it('previews local sources without auto-selecting anything or leaking their addresses', async () => {
   const original = global.fetch;
@@ -30,6 +77,7 @@ it('previews local sources without auto-selecting anything or leaking their addr
   global.fetch = fetchMock;
   try {
     render(<TVBoxPanel hasLegacy refresh={refresh} />);
+    fireEvent.click(screen.getByText('手动设置'));
     fireEvent.click(screen.getByRole('button', { name: '迁移旧源' }));
     const box = await screen.findByLabelText(/原片库/);
     expect(box).not.toBeChecked();
@@ -78,6 +126,7 @@ it('requires a reviewed plugin pin before a phone-only source can be imported', 
   try {
     const refresh = jest.fn();
     render(<TVBoxPanel refresh={refresh} />);
+    fireEvent.click(screen.getByText('手动设置'));
     fireEvent.change(screen.getByLabelText('TVBox 订阅地址'), {
       target: { value: 'https://site.example/sub' },
     });
@@ -138,6 +187,7 @@ it('previews, checks and imports only selected sources', async () => {
     ])
       call.mockResolvedValueOnce({ ok: true, json: async () => result });
     render(<TVBoxPanel refresh={refresh} />);
+    fireEvent.click(screen.getByText('手动设置'));
     expect(screen.getByLabelText('TVBox 订阅地址')).toBeVisible();
     fireEvent.change(screen.getByLabelText('TVBox 订阅地址'), {
       target: { value: 'https://site.example/list' },
@@ -183,6 +233,7 @@ it('previews a pasted URL once and defaults to all usable VOD and live sources',
   global.fetch = call;
   try {
     render(<TVBoxPanel refresh={jest.fn()} />);
+    fireEvent.click(screen.getByText('手动设置'));
     fireEvent.paste(screen.getByLabelText('TVBox 订阅地址'), {
       clipboardData: { getData: () => url },
     });

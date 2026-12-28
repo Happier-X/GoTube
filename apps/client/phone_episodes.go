@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -115,6 +116,8 @@ func danmakuNumber(t string, fallback int) int {
 }
 
 type phoneEpisodeView struct {
+	requestNames  *ui.Signal[bool]
+	watch         *watchPosition
 	history       *episodeHistory
 	identity      string
 	correctionKey string
@@ -132,6 +135,9 @@ type phoneEpisodeView struct {
 func newEpisodeView(d *searchResult, current int) *phoneEpisodeView {
 	v := &phoneEpisodeView{focus: current, hidden: ui.NewSignalFunc(map[int]bool{}, nil), names: ui.NewSignalFunc(map[int]string{}, nil), backdrop: ui.NewSignal(""), reverse: ui.NewSignal(false), mode: ui.NewSignal(""), group: ui.NewSignal(0), groups: groupEpisodes(d)}
 	v.focusGroup(current)
+	if current >= 0 {
+		v.watch = newWatchPosition()
+	}
 	return v
 }
 func (v *phoneEpisodeView) resume(i int) int64 {
@@ -249,6 +255,16 @@ func (c *apiClient) episodeMetadata(ctx context.Context, d *searchResult, p sett
 	return bg, names
 }
 
+type episodeNameCache struct {
+	key   string
+	names map[int]string
+	saved time.Time
+}
+
+func episodeNameKey(d *searchResult, p settings, cor phoneCorrection, danmaku bool) string {
+	return phoneKey(d.Source, d.ID, d.Title, d.Year, d.TypeName, d.Class, len(d.Episodes), cor, danmaku, p.DisableBackdrop)
+}
+
 func (a *app) phoneEpisodes(d *searchResult, current int, play bool) *phoneEpisodeView {
 	v := newEpisodeView(d, current)
 	if d.short {
@@ -261,7 +277,7 @@ func (a *app) phoneEpisodes(d *searchResult, current int, play bool) *phoneEpiso
 		return v
 	}
 	p := a.store.loadSettings()
-	v.hidden.Set(p.EpisodeFilter.hidden(d))
+	v.hidden = ui.NewSignalFunc(p.EpisodeFilter.hidden(d), nil)
 	danmaku := p.autoComments(a.mobileConfig.Peek())
 	v.correctionKey = phoneKey(a.api.base, a.username.Peek(), d.Title, d.Year)
 	correction := ui.NewSignal(p.EpisodeCorrections[v.correctionKey])
@@ -270,12 +286,34 @@ func (a *app) phoneEpisodes(d *searchResult, current int, play bool) *phoneEpiso
 	}
 	v.history, v.identity = a.episodeHistory, progressIdentity(d)
 	v.correction = correction
+	// The inline strip uses TVBox labels. Only the extended picker and
+	// detail grid consume extra episode names. Neither needs a backdrop.
+	if len(d.Episodes) < 2 || p.DisableEpisodeTitles {
+		return v
+	}
+	v.requestNames = ui.NewSignal(!play)
+	cached := a.api.episodeNames
+	initial := correction.Peek()
+	if !initial.Disabled && cached.key == episodeNameKey(d, p, initial, danmaku) && recent(time.Now(), cached.saved, 10*time.Minute) {
+		v.names = ui.NewSignalFunc(cached.names, nil)
+	}
 	ui.Dynamic(func() {
+		if !v.requestNames.Get() {
+			return
+		}
 		cor := correction.Get()
-		v.names.Set(nil)
+		if cor.Disabled || len(v.names.Peek()) > 0 {
+			return
+		}
+		key := episodeNameKey(d, p, cor, danmaku)
 		a.load(func(ctx context.Context, c *apiClient) func() {
-			bg, names := c.episodeMetadata(ctx, d, p, cor, danmaku, play)
-			return func() { v.names.Set(names); v.backdrop.Set(bg) }
+			_, names := c.episodeMetadata(ctx, d, p, cor, danmaku, false)
+			return func() {
+				if len(names) > 0 && !c.scope.special(d.Source) {
+					c.episodeNames = episodeNameCache{key, names, time.Now()}
+					v.names.Set(names)
+				}
+			}
 		})
 	})
 	return v
@@ -306,10 +344,11 @@ func (a *app) correctionButton(d *searchResult, v *phoneEpisodeView) {
 					ui.Text(d.Title).Style(mutedStyle)
 					old := v.correction.Peek()
 					field := func(label string, n int) *ui.Signal[string] {
-						value := ui.NewSignal("")
+						initial := ""
 						if n > 0 {
-							value.Set(strconv.Itoa(n))
+							initial = strconv.Itoa(n)
 						}
+						value := ui.NewSignal(initial)
 						ui.Text(label).Style(mutedStyle)
 						ui.TextInput(value).Label(label).Style(s.Width(s.Fill), s.MinHeight(40))
 						return value
@@ -334,7 +373,10 @@ func (a *app) correctionButton(d *searchResult, v *phoneEpisodeView) {
 							return
 						}
 						show.Set(false)
-						v.correction.Set(next)
+						if next != v.correction.Peek() {
+							v.names.Set(nil)
+							v.correction.Set(next)
+						}
 					}
 					ui.Button("应用矫正").Style(primaryStyle).OnClick(func() {
 						parse := func(field *ui.Signal[string], limit int) int {

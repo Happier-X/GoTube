@@ -121,8 +121,8 @@ func TestMobileLoginOptionsAndRoleSeparation(t *testing.T) {
 		t.Fatal("ignored per-account permission")
 	}
 }
-func TestMobileAggregatedSourceSheet(t *testing.T) {
-	a := &app{router: ui.NewRouter("/search")}
+func TestMobileAggregatedWatch(t *testing.T) {
+	a := &app{router: ui.NewRouter("/search"), api: newAPIClient("https://site.example", ""), mobileConfig: ui.NewSignal(androidHomeConfig{})}
 	choices := []searchResult{{Title: "同名", Year: "2023", Source: "a", ID: "1"}, {Title: "同名", Year: "2023", Source: "b", ID: "2"}, {Title: "同名", Year: "2024", Source: "c", ID: "3"}}
 	tt := ui.NewTester(func() { a.mobileResults(choices[:1], choices) }, 390, 844)
 	defer tt.Close()
@@ -130,13 +130,11 @@ func TestMobileAggregatedSourceSheet(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
-	if !tt.HasExactText("a") || !tt.HasExactText("b") || tt.HasExactText("c") {
-		t.Fatal(tt.Texts())
+	if a.router.Location() != watchPath(choices[0], false) || tt.HasExactText("选择片源") {
+		t.Fatal(a.router.Location())
 	}
-	if err := tt.Click("b"); err != nil {
-		t.Fatal(err)
-	}
-	if a.router.Location() != "/detail/b/2" {
+	a.androidBack()
+	if a.router.Path() != "/search" {
 		t.Fatal(a.router.Location())
 	}
 }

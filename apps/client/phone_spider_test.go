@@ -5,11 +5,230 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
+
+func TestPluginSearchTracksWorkerLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newAPIClient("https://site.example", "test")
+		d := newDirectCatalog()
+		c.direct = d
+		p := &cmsPlan{Version: 2}
+		for _, suffix := range "abcdef0" {
+			p.Sources = append(p.Sources, cmsSite{Key: "tb_jar_" + strings.Repeat(string(suffix), 20), Plugin: &phoneSpider{Spider: "Test", Jar: "https://cdn.example/test.jar", SHA256: strings.Repeat("a", 64)}})
+		}
+		d.plan = p
+		d.spiderWorkers = 3
+		started := make(chan struct{}, 7)
+		release := make(chan struct{}, 7)
+		d.runSpider = func(ctx context.Context, _ phoneSpider, op, value, flag string) (string, error) {
+			started <- struct{}{}
+			select {
+			case <-release:
+				return `{"list":[]}`, nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- c.hybridSearch(ctx, p, "电影", false, false, false, func([]searchResult) {}) }()
+		step := func(limit, finish, want int) {
+			t.Helper()
+			d.mu.Lock()
+			d.spiderWorkers = limit
+			d.mu.Unlock()
+			for range finish {
+				release <- struct{}{}
+			}
+			synctest.Wait()
+			if len(started) != want {
+				t.Fatalf("limit %d: started %d, want %d", limit, len(started), want)
+			}
+		}
+		step(3, 0, 3)
+		step(1, 2, 3)
+		step(1, 1, 4)
+		step(3, 1, 7)
+		step(3, 3, 7)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
 
 func TestPhoneSpiderFlow(t *testing.T) {
 	for _, kind := range []string{"jar", "js", "drpy"} {
 		t.Run(kind, func(t *testing.T) { testPhoneSpiderFlow(t, kind) })
+	}
+}
+
+func TestWarmPluginOnlyRecentStableAndPinned(t *testing.T) {
+	d := newDirectCatalog()
+	now := time.Now()
+	d.expires = now.Add(time.Minute)
+	d.plan = &cmsPlan{}
+	d.ranking = sourceSpeeds{}
+	for i, suffix := range []string{"a", "b", "c", "d"} {
+		key := "tb_jar_" + strings.Repeat(suffix, 20)
+		plugin := &phoneSpider{Spider: "Test", Jar: "https://cdn.example/plugin.jar", SHA256: strings.Repeat("a", 64)}
+		if i == 3 {
+			plugin.DevicePin = true
+			plugin.pinSite = "https://owner.example"
+			plugin.SHA256 = ""
+		}
+		d.plan.Sources = append(d.plan.Sources, cmsSite{Key: key, Plugin: plugin})
+		speed := sourceSpeed{Updated: now.Add(time.Duration(i-4) * time.Minute), Start: time.Second, Failed: i == 1}
+		if i == 2 {
+			speed.LastStall = now
+			speed.Stalls = 1
+		}
+		d.ranking[key] = speed
+	}
+	if d.warmCandidate(now) != nil {
+		t.Fatal("metered network")
+	}
+	d.wifiReady = true
+	if d.warmCandidate(now) != &d.plan.Sources[0] {
+		t.Fatal("wrong warm candidate")
+	}
+	key := d.plan.Sources[1].Key
+	d.ranking[key] = sourceSpeed{Start: 2 * time.Second, Updated: now}
+	if d.warmCandidate(now) != &d.plan.Sources[0] {
+		t.Fatal("recent but slow")
+	}
+	d.ranking[key] = sourceSpeed{Start: 1200 * time.Millisecond, Updated: now, Plays: 8}
+	if d.warmCandidate(now) != &d.plan.Sources[1] {
+		t.Fatal("frequent stable source ignored")
+	}
+	d.ranking[key] = sourceSpeed{Start: 1200 * time.Millisecond, Updated: now, Plays: 8, Stalled: 7, LastStall: now.Add(-6 * time.Minute)}
+	if d.warmCandidate(now) != &d.plan.Sources[0] {
+		t.Fatal("ignored stall rate")
+	}
+	d.preparedPlugin = true
+	if d.warmCandidate(now) != nil {
+		t.Fatal("duplicate warmup")
+	}
+}
+
+func TestSpiderBackupMatchesOnlyUniqueEpisode(t *testing.T) {
+	c := newAPIClient("https://site.example", "test")
+	d := newDirectCatalog()
+	c.direct, c.playbackSettings = d, &deviceStore{dir: t.TempDir()}
+	if err := c.playbackSettings.saveSettings(settings{TrustedSpiderSite: c.base}); err != nil {
+		t.Fatal(err)
+	}
+	site := cmsSite{Key: "tb_jar_0123456789abcdefabcd", Plugin: &phoneSpider{Spider: "Example", Jar: "https://cdn.example/test.jar", SHA256: strings.Repeat("a", 64)}}
+	p := c.installPlanLocked(cmsPlan{Version: 1, Sources: []cmsSite{site}})
+	var calls []string
+	denied := false
+	d.runSpider = func(_ context.Context, _ phoneSpider, op, value, flag string) (string, error) {
+		if op == "detail" {
+			return `{"list":[{"vod_id":"1","vod_name":"剧","vod_play_from":"a$$$b","vod_play_url":"第1集$one#第2集$two#第3集$three#missing#第5集$five$$$EP02$alt2#EP01$alt1#3$dup#03$dup2#4$alt4"}]}`, nil
+		}
+		calls = append(calls, flag+value)
+		if denied {
+			return "", spiderIssue("denied")
+		}
+		if flag == "a" {
+			return `{"parse":1}`, nil
+		}
+		return `{"url":"https://media.example/ok.mp4"}`, nil
+	}
+	list, err := d.spiderList(t.Context(), site, p, "ids", "1")
+	if err != nil || len(list) != 1 {
+		t.Fatal(err)
+	}
+	item := list[0]
+	if err := c.resolvePhoneSpider(t.Context(), &item, 0); err != nil || strings.Join(calls, ",") != "aone,balt1" || item.Episodes[0] != "https://media.example/ok.mp4" {
+		t.Fatal(err, calls)
+	}
+	for _, i := range []int{2, 3, 4, 1} {
+		denied = i == 1
+		calls = nil
+		if err := c.resolvePhoneSpider(t.Context(), &item, i); err == nil || len(calls) != 1 {
+			t.Fatal(i, calls)
+		}
+	}
+}
+
+func TestSpiderPlaybackWhileSearchSlotsBusy(t *testing.T) {
+	c := newAPIClient("https://site.example", "test")
+	d := newDirectCatalog()
+	c.direct, c.playbackSettings = d, &deviceStore{dir: t.TempDir()}
+	if err := c.playbackSettings.saveSettings(settings{TrustedSpiderSite: c.base}); err != nil {
+		t.Fatal(err)
+	}
+	site := cmsSite{Key: "tb_jar_0123456789abcdefabcd", Plugin: &phoneSpider{
+		Spider: "Example", Jar: "https://cdn.example/test.jar", SHA256: strings.Repeat("a", 64),
+	}}
+	plan := c.installPlanLocked(cmsPlan{Version: 1, Sources: []cmsSite{site}})
+	if plan == nil {
+		t.Fatal("plan rejected")
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	search, cancel := context.WithCancel(ctx)
+	defer cancel()
+	started := make(chan struct{}, 2)
+	done := make(chan struct{}, 2)
+	details, plays := 0, 0
+	d.runSpider = func(work context.Context, _ phoneSpider, op, value, flag string) (string, error) {
+		switch op {
+		case "search":
+			started <- struct{}{}
+			<-work.Done()
+			return "", work.Err()
+		case "detail":
+			details++
+			return `{"list":[{"vod_id":"1","vod_name":"剧","vod_year":"2026","vod_play_url":"1$first#2$second","vod_play_from":"line"}]}`, nil
+		case "play":
+			plays++
+			return `{"parse":0,"url":"https://media.example/` + value + `.mp4"}`, nil
+		}
+		return "", errSpider
+	}
+	for range cap(d.spiderSlots) {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			_, _ = d.invokeSpider(search, plan, site, "search", "剧", "")
+		}()
+	}
+	for range cap(d.spiderSlots) {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("search did not start")
+		}
+	}
+	item := searchResult{Source: site.Key, ID: "1", Title: "剧", Year: "2026"}
+	preload, stopPreload := context.WithTimeout(ctx, 30*time.Millisecond)
+	if _, ok := c.preloadDetail(preload, item, 0); ok || preload.Err() != context.DeadlineExceeded || details != 0 {
+		t.Fatal("preload used the reserved playback slot")
+	}
+	stopPreload()
+	for i, index := range []int{0, 1, 1} {
+		got, err := c.episodeDetails(ctx, item, index)
+		want := []string{"first", "second", "second"}[i]
+		if err != nil || got.Episodes[index] != "https://media.example/"+want+".mp4" || plays != i+1 || details != []int{1, 1, 2}[i] {
+			t.Fatal(i, err, details, plays, got.Episodes)
+		}
+		if i == 0 {
+			mismatch := item
+			mismatch.Year = "2025"
+			if _, ok := c.takeSearchEpisode(mismatch, 1); ok {
+				t.Fatal("reused a different series")
+			}
+		}
+	}
+	if len(d.spiderSlots) != cap(d.spiderSlots) {
+		t.Fatal("search interrupted")
+	}
+	cancel()
+	for range cap(d.spiderSlots) {
+		<-done
 	}
 }
 
@@ -87,6 +306,31 @@ func testPhoneSpiderFlow(t *testing.T, kind string) {
 	c.resetSpiderPlan()
 	if c.resolveTVBoxEpisode(t.Context(), &detail, 1) == nil {
 		t.Fatal("used after revocation")
+	}
+}
+
+func TestSpiderDevicePinRequiresNewSiteConsent(t *testing.T) {
+	c := newAPIClient("https://site.example", "test")
+	c.direct = newDirectCatalog()
+	store := &deviceStore{dir: t.TempDir()}
+	c.playbackSettings = store
+	p := &phoneSpider{Spider: "Test", Jar: "https://example.org/plugin.jar", DevicePin: true}
+	plan := cmsPlan{Version: 1, Sources: []cmsSite{{Key: "tb_jar_0123456789abcdefabcd", Plugin: p}}}
+	for _, site := range []string{"", "https://other.example", c.base} {
+		if err := store.saveSettings(settings{TrustedSpiderSite: c.base, DevicePinSite: site}); err != nil {
+			t.Fatal(err)
+		}
+		want := site == c.base
+		if strings.Contains(c.spiderParams(), "devicePin=1") != want || (c.installPlanLocked(plan) != nil) != want {
+			t.Fatalf("wrong trust for %q", site)
+		}
+	}
+	if p.pinSite != c.base {
+		t.Fatal("missing local scope")
+	}
+	p.SHA256 = strings.Repeat("b", 64)
+	if c.installPlanLocked(plan) != nil {
+		t.Fatal("accepted conflicting pin modes")
 	}
 }
 

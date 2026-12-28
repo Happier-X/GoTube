@@ -342,13 +342,23 @@ func (a *app) signedInRoutes() {
 			} else {
 				a.searchPage()
 			}
+		case runtime.GOOS == "android" && (r.Match("/featured") || r.Match("/detail/douban/{id}")):
+			r.Title("播放")
+			banner := a.featured
+			ui.Column().Style(pageStyle, s.Of(s.Padding(0), s.Gap(0))).Children(func() {
+				if r.Path() == "/featured" {
+					a.featuredDetail(banner, r.Active)
+				} else {
+					a.catalogDetail(r.Param("id"), doubanInfo{}, r.Active)
+				}
+			})
 		case r.Match("/featured"):
 			r.Title("详情")
 			a.subpage("详情", func() { a.featuredDetail(a.featured, r.Active) })
 		case r.Match("/detail/{source}/{id}"):
 			r.Title("详情")
 			a.subpage("详情", func() { a.detailPage(r.Param("id"), r.Param("source"), r.Active) })
-		case r.Match("/play/{source}/{id}/{index}"):
+		case r.Match("/play/{source}/{id}/{index}") || (runtime.GOOS == "android" && r.Match("/play/{source}/{id}")):
 			r.Title("播放")
 			a.playPage(r)
 		case r.Match("/tvbox"):
@@ -529,7 +539,7 @@ func (a *app) resultCard(item searchResult) {
 		meta = append(meta, item.Remarks)
 	}
 	if a.mobileConfig != nil {
-		open := func() { a.openDetail(item.Source, item.ID) }
+		open := func() { a.openWatch(item, false) }
 		phoneBadges{source: item.SourceName, year: item.Year, episodes: len(item.Episodes)}.card(item.Title, strings.Join(compactPlaybackMeta(item.Year, item.Remarks), " · "), item.Poster, 2.0/3, -1, open, a.holdCard(item, false, open))
 		return
 	}
@@ -726,7 +736,7 @@ func (a *app) playPage(route *ui.Route) {
 				douban, _ := strconv.ParseInt(route.Query("douban"), 10, 64)
 				item := searchResult{Source: source, ID: id, Title: route.Query("title"), Year: route.Query("year"), DoubanID: douban, short: route.Query("short") == "1"}
 				item.routeEpisode = route.Query("episodeLabel")
-				a.androidPlayPage(item, index, position, route.Query("manualSource") == "1")
+				a.androidPlayPage(item, index, position, route.Query("manualSource") == "1", route.Param("index") == "")
 			})
 		})
 		return
@@ -763,6 +773,9 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 	lastPosition := max(0, position)
 	clock := progressClock{local: lastPosition * 1000, remote: lastPosition * 1000}
 	picking := ui.NewSignal(false)
+	if recovery != nil && recovery.picking != nil {
+		picking = recovery.picking
+	}
 	chrome := androidPlayback{title: detail.Title, episode: episodeLabel(detail, index), picking: picking, recovery: recovery}
 	if runtime.GOOS == "android" {
 		chrome.episode = androidWatchEpisode(detail, index)
@@ -839,6 +852,15 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 		}
 		searching.Set(true)
 		sourceStatus.Set("正在查找可换片源…")
+		if recovery != nil {
+			cancelSources = recovery.manual.lookupManual(*detail, index, searched, func(result manualResult) {
+				searched = result.done && result.err == nil
+				sources.Set(result.rows)
+				sourceStatus.Set(result.status())
+				searching.Set(!result.done)
+			})
+			return
+		}
 		ctx, cancel := context.WithTimeout(page, 15*time.Second)
 		cancelSources = cancel
 		a.runRequest(ctx, cancel, func(ctx context.Context, client *apiClient) func() {
@@ -855,10 +877,6 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 				}
 				searched = true
 				matches := playbackSources(*detail, index, items)
-				if recovery != nil {
-					recovery.remember(items)
-					matches = androidManualSources(*detail, index, items)
-				}
 				sources.Set(matches)
 				if len(matches) == 0 {
 					sourceStatus.Set("暂无包含当前分集的其他片源")
@@ -910,6 +928,13 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 			return
 		}
 		pickerTab := ui.NewSignal(len(detail.Episodes) <= 1)
+		if episodes.requestNames != nil {
+			ui.Watch(func() bool { return picking.Get() && !pickerTab.Get() }, func(visible, _ bool) {
+				if visible {
+					episodes.requestNames.Set(true)
+				}
+			})
+		}
 		choice := androidWatchChoices{episodes: episodes, sources: sources, status: sourceStatus, searching: searching, findSources: findSources, selectEpisode: selectEpisode, chooseSource: chooseSource}
 		openChoices := func(showSources bool) {
 			pickerTab.Set(showSources)
@@ -1010,7 +1035,12 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 		if chrome.short {
 			a.shortControls(detail, index, choice, openChoices, tools)
 		} else {
-			a.cinemaTools(detail, index, prefs.seekSeconds(), chrome.cinema.more, tools)
+			favorite := a.favoriteControl(detail, true)
+			data := a.watchData(detail, recovery)
+			ui.Show(func() bool { return !picking.Get() && !a.fullscreen.Get() && !a.pipVisible() }, func() {
+				a.watchInfo(detail, index, choice, func() { openChoices(false) }, favorite, data)
+			})
+			a.cinemaTools(detail, index, prefs.seekSeconds(), chrome.cinema.more, tools, favorite)
 		}
 		a.androidWatchPicker(detail, index, picking, pickerTab, choice)
 		return

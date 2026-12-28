@@ -120,6 +120,112 @@ func TestRecoveryStreamingRace(t *testing.T) {
 	t.Logf("error to valid URL %v (140ms injected, SSE still open), peak detail concurrency %d", elapsed, peak.Load())
 }
 
+func TestRecoveryAdaptiveBackup(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		primary sourceSpeed
+		want    time.Duration
+	}{
+		{"failed", sourceSpeed{Failed: true}, 300 * time.Millisecond},
+		{"stalled", sourceSpeed{Start: time.Second, Stalls: 1}, 600 * time.Millisecond},
+		{"slow", sourceSpeed{Start: 5 * time.Second, Plays: 2}, 600 * time.Millisecond},
+		{"single-sample", sourceSpeed{Start: 5 * time.Second, Plays: 1}, androidHedgeAfter},
+		{"healthy", sourceSpeed{Start: time.Second, Plays: 4}, androidHedgeAfter},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+					switch req.URL.Query().Get("source") {
+					case "a":
+						<-req.Context().Done()
+						return nil, req.Context().Err()
+					case "b":
+						return playable("b"), nil
+					default:
+						t.Error("unexpected request", req.URL)
+						return updateResponse(500, ""), nil
+					}
+				})
+				tc.primary.Updated, tc.primary.LastStall = start, start
+				h.client.speeds = sourceSpeeds{"a": tc.primary, "b": {Start: time.Second, Updated: start, Plays: 4}}
+				h.seed = []searchResult{recoveryItem("b")}
+				h.start(false)
+				h.until(t, 2*time.Second, func() bool { return h.view.detail != nil })
+				if h.view.detail.Source != "b" || time.Since(start) != tc.want || h.position != 76 || h.index != 1 {
+					t.Fatal(h.view.detail.Source, time.Since(start), h.position, h.index)
+				}
+			})
+		})
+	}
+}
+
+func TestEarlyBackupFailureDoesNotStartAnotherEarlyRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var early atomic.Int32
+		h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Query().Get("source") {
+			case "a":
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			case "b":
+				if time.Since(start) == 300*time.Millisecond {
+					early.Add(1)
+				}
+				return updateResponse(200, `{"title":"另一部","year":"2026","episodes":["https://cdn.example/a","https://cdn.example/b"]}`), nil
+			case "c":
+				return playable("c"), nil
+			default:
+				t.Error("unexpected discovery", req.URL)
+				return updateResponse(500, ""), nil
+			}
+		})
+		h.client.speeds = sourceSpeeds{"a": {Updated: start, Failed: true}, "b": {Start: time.Second, Updated: start, Plays: 4}}
+		h.seed = []searchResult{recoveryItem("b"), recoveryItem("c")}
+		h.start(false)
+		h.until(t, 2*time.Second, func() bool { return h.view.detail != nil })
+		if early.Load() != 1 || h.view.detail.Source != "c" || time.Since(start) != androidHedgeAfter {
+			t.Fatal(early.Load(), time.Since(start))
+		}
+	})
+}
+
+func TestAddressTimeoutOnlyPenalizesFullActiveAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/api/search/ws" {
+				resp := updateResponse(200, "data: {\"type\":\"complete\"}\n\n")
+				resp.Header.Set("Content-Type", "text/event-stream")
+				return resp, nil
+			}
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})
+		h.seed = []searchResult{recoveryItem("b")}
+		h.start(false)
+		h.until(t, 15*time.Second, func() bool { return h.view.failed })
+		for _, source := range []string{"a", "b"} {
+			if !h.client.speeds[source].Failed {
+				t.Fatal("timeout not recorded", source, h.client.speeds)
+			}
+		}
+		start := time.Now()
+		short, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		<-short.Done()
+		h.recordAddressTimeout(short, recoveryItem("short"), start)
+		other, stop := context.WithTimeout(t.Context(), androidSourceTimeout)
+		defer stop()
+		h.client.switchNetwork("wifi")
+		<-other.Done()
+		h.recordAddressTimeout(other, recoveryItem("other"), start)
+		if len(h.client.speeds) != 0 || len(h.client.otherSpeeds[""]) != 2 {
+			t.Fatal("partial or cross-network sample")
+		}
+	})
+}
+
 func TestRecoverySlowFetchAndDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
@@ -298,6 +404,7 @@ func TestStartRaceKeepsPrimaryAndRespectsManual(t *testing.T) {
 				return playable("b"), nil
 			})
 			h.seed = []searchResult{recoveryItem("b")}
+			h.client.speeds = sourceSpeeds{"a": {Updated: time.Now(), Failed: true}, "b": {Updated: time.Now(), Start: time.Second, Plays: 3}}
 			h.start(manual)
 			h.until(t, 2*time.Second, func() bool { return h.view.detail != nil })
 			h.quiet()
@@ -305,7 +412,7 @@ func TestStartRaceKeepsPrimaryAndRespectsManual(t *testing.T) {
 			for len(h.updates) > 0 {
 				(<-h.updates)()
 			}
-			if h.view.detail.Source != "a" || h.alternates != 0 {
+			if h.view.detail.Source != "a" || h.alternates != 0 || h.client.speeds["b"].Failed {
 				t.Fatal("primary displaced")
 			}
 			if manual && backup.Load() != 0 {

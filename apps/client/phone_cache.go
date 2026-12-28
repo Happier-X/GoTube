@@ -61,6 +61,7 @@ func (c *apiClient) restorePhoneCache(store sessionStore, user string) {
 	now := time.Now()
 	c.speeds = snapshot.Speeds
 	c.speeds.prune(now)
+	c.syncSearchRanking()
 	c.otherSpeeds = make(map[string]sourceSpeeds)
 	for kind, speeds := range snapshot.Profiles {
 		if knownTransport(kind) {

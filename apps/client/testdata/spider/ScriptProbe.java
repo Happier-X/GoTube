@@ -10,11 +10,27 @@ public final class ScriptProbe {
         JSONObject args = new JSONObject().put("plugin",plugin).put("op",op).put("flag","hls").put("value",value);
         String json = MoonScriptEngine.run(code.getBytes(StandardCharsets.UTF_8),args,url -> {
             switch (url) {
+                case "https://demo.example/long":
+                    StringBuilder html = new StringBuilder("<p>简介</p><li><a href='javascript:void(0)'>广告</a></li>");
+                    for (int i=1; i<=1001; i++)
+                        html.append("<li><a href='/e/").append(i).append("'><span>第").append(i).append("集</span></a></li>");
+                    return html.toString();
+                case "https://demo.example/mixed":
+                    return "<a href='javascript:void(0)'>无效</a><a href='/watch'>有效</a>";
+                case "https://demo.example/list/1":
+                    return """
+                        {"data":{"items":[{"name":"剧","images":[{"src":"/cover.jpg"}],"id":13}]}}
+                        """;
+                case "https://demo.example/untitled":
+                    return "<a href='/clip'> </a>";
                 case "https://demo.example/search?q=%E5%90%AF%E8%92%99":
                     return "<div class='list'><article><a href='/play/1'><span>动画</span></a>"
                         + "<mip-img src='/1.jpg'></mip-img><time>3分</time></article></div>";
                 case "https://demo.example/play/1":
                     return "<div id='clip' video-src='https://video.example/1.mp4'></div>";
+                case "https://demo.example/series":
+                    return "<b>预告</b><b>正片</b><div id='line0'><a data-url='/preview'>预告</a></div>"
+                        + "<div id='line1'><a data-url='/ep1'>第1集</a><a data-url='/ep2'>第2集</a></div>";
                 default: throw new AssertionError(url);
             }
         });
@@ -25,6 +41,27 @@ public final class ScriptProbe {
     }
     private static void check(boolean ok) { if (!ok) throw new AssertionError(); }
     public static void main(String[] args) throws Exception {
+        String longRule = """
+            var rule = {host:'https://demo.example',searchUrl:'/long',
+                搜索:'li;span&&Text;;;a&&href',二级:{content:'p&&Text',lists:'li',list_text:'span&&Text',list_url:'a&&href'}};
+            """;
+        JSONObject full = first(run("drpy",longRule,"detail","[\"https://demo.example/long\",\"长剧\",\"\"]"));
+        String[] eps = full.getString("vod_play_url").split("#");
+        check(full.getString("vod_content").equals("简介") && eps.length==1000);
+        check(eps[100].equals("第101集$https://demo.example/e/101") && eps[999].endsWith("/e/1000"));
+        check(run("drpy",longRule,"search","剧").getJSONArray("list").length()==99);
+        String mixed = longRule.replace("/long","/mixed").replace("li;span&&Text;;;a&&href","a;Text;;;href");
+        check(first(run("drpy",mixed,"search","剧")).getString("vod_name").equals("有效"));
+        String jsonRule = """
+            var rule = {host:'https://demo.example',searchUrl:'/list/fypage',detailUrl:'/show/fyid',
+                搜索:'json:$.data.items[*];name;images[0].src;;id',二级:{lists:'a'}};
+            """;
+        JSONObject nested = first(run("drpy",jsonRule,"search","剧"));
+        check(nested.getString("vod_pic").equals("https://demo.example/cover.jpg"));
+        check(nested.getString("vod_id").contains("/show/13"));
+        check(run("drpy",jsonRule.replace("items[*]","missing"),"search","剧").getJSONArray("list").length()==0);
+        JSONObject untitled = first(run("drpy",jsonRule,"detail","[\"https://demo.example/untitled\",\"剧\",\"\"]"));
+        check(untitled.getString("vod_play_url").equals("$https://demo.example/clip"));
         String rule = """
             var rule = {title:'示例',host:'https://demo.example',searchUrl:'/search?q=**',
                 搜索:'.list&&article;span&&Text;mip-img&&src;time&&Text;a&&href',二级:'*',
@@ -37,6 +74,14 @@ public final class ScriptProbe {
         check(id.equals(detail.getString("vod_id")));
         String play = detail.getString("vod_play_url").split("[$]")[1];
         check(run("drpy",rule,"play",play).getString("url").equals("https://video.example/1.mp4"));
+        String multi = """
+            var rule = {searchUrl:'/find',二级:{tabs:'b',lists:'#line#id a',list_url:'data-url'},
+                lazy:function(input,flag){return input+'?from='+flag;}};
+            """;
+        JSONObject series = first(run("drpy",multi,"detail","[\"https://demo.example/series\",\"剧\",\"窄图\"]"));
+        check(series.getString("vod_play_from").equals("预告$$$正片"));
+        check(series.getString("vod_play_url").endsWith("$$$第1集$https://demo.example/ep1#第2集$https://demo.example/ep2"));
+        check(run("drpy",multi,"play","https://demo.example/ep2").getString("url").endsWith("ep2?from=hls"));
         String js = """
             export default {
                 init:function(ext){this.ext=ext;},

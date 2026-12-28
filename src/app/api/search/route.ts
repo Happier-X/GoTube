@@ -5,8 +5,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
 import { searchFromApi } from '@/lib/downstream';
-import { remoteSearch, searchDeadline } from '@/lib/server/search-plan';
 import { EPISODE_RESPONSE_HEADERS } from '@/lib/episode-freshness';
+import { remoteSearch, searchDeadline } from '@/lib/server/search-plan';
 import { yellowWords } from '@/lib/yellow';
 
 export const runtime = 'nodejs';
@@ -35,7 +35,7 @@ export async function GET(request: NextRequest) {
   const config = await getConfig();
   const { sites: apiSites } = remoteSearch(
     await getAvailableApiSites(authInfo.username, specialOnly),
-    searchParams
+    searchParams, config
   );
 
   // 创建权重映射表

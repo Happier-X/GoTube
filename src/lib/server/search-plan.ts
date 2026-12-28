@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+
 import type { AdminConfig } from '@/lib/admin.types';
 import type { ApiSite } from '@/lib/config';
 import { phoneApi, PhoneSpider } from '@/lib/tvbox';
@@ -8,7 +10,9 @@ import { yellowWords } from '@/lib/yellow';
 export function mobileSources(
   sites: ApiSite[],
   config: AdminConfig,
-  scripts = false
+  scripts = false,
+  devicePins = false,
+  full = false
 ) {
   const ads = new Set(config.ClientAdSourceApis || []);
   const weights = new Map(
@@ -16,8 +20,9 @@ export function mobileSources(
   );
   const approved = new Map<string, PhoneSpider>();
   for (const sub of config.TVBoxSubscriptions || []) {
+    const keys = new Set(sub.keys);
     for (const [key, pin] of Object.entries(sub.android || {}))
-      if (sub.keys.includes(key)) approved.set(key, pin);
+      if (keys.has(key)) approved.set(key, pin);
   }
   const sources = sites
     .flatMap<{
@@ -41,6 +46,7 @@ export function mobileSources(
         const plugin = approved.get(site.key);
         if (
           !plugin ||
+          (plugin.devicePin && !devicePins) ||
           config.SpecialSourceApis?.includes(site.key) ||
           (plugin.engine && !scripts) ||
           !site.key.startsWith('tb_' + (plugin.engine || 'jar') + '_')
@@ -84,10 +90,9 @@ export function mobileSources(
     })
     .sort(
       (a, b) => b.weight - a.weight || Number(!!b.plugin) - Number(!!a.plugin)
-    )
-    .slice(0, 24);
+    );
   return {
-    sources,
+    sources: full ? sources : sources.slice(0, 24),
     blocked: config.SiteConfig.DisableYellowFilter ? [] : yellowWords,
     pages: Math.min(
       3,
@@ -96,12 +101,93 @@ export function mobileSources(
   };
 }
 
+// Both discovery endpoints negotiate the same plan. Older apps reject >24 rows.
+export function mobilePlan(
+  sites: ApiSite[],
+  config: AdminConfig,
+  params: URLSearchParams
+) {
+  const full = params.get('plan') === '2';
+  const plan = mobileSources(
+    sites,
+    config,
+    params.get('js') === '1',
+    params.get('devicePin') === '1',
+    full
+  );
+  const total = plan.sources.length;
+  const server = !total || total !== sites.length;
+  if (!full) return { version: 1, ...plan, server };
+  const pageSize = 256;
+  const offset = Number(params.get('offset') || 0);
+  const start = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+  // A permission or configuration change between pages invalidates the snapshot.
+  const revision = createHash('sha256')
+    .update(JSON.stringify({ plan, server }))
+    .digest('hex');
+  const unchanged = start === 0 && params.get('known') === revision;
+  const page = unchanged ? [] : plan.sources.slice(start, start + pageSize);
+  const blocks: string[] = [];
+  const tailBlocks: string[] = [];
+  const sources: typeof page = [];
+  // New clients advertise only the fingerprints of the previous page's
+  // 16-row blocks. Always calculate them from the current authorized list.
+  if (params.get('delta') === '1') {
+    const known = (params.get('blocks') || '').split(',', 16);
+    // On revalidation, let an updated client skip unchanged later pages.
+    const includeTail =
+      !unchanged &&
+      start === 0 &&
+      params.has('known') &&
+      params.get('manifest') === '1';
+    const rows = includeTail ? plan.sources : page;
+    for (let i = 0; i < rows.length; i += 16) {
+      const block = rows.slice(i, i + 16);
+      const hash = createHash('sha256')
+        .update(JSON.stringify(block))
+        .digest('hex');
+      if (i >= pageSize) {
+        tailBlocks.push(hash);
+        continue;
+      }
+      if (known[blocks.length] !== hash) sources.push(...block);
+      blocks.push(hash);
+    }
+  } else sources.push(...page);
+  return {
+    version: 2,
+    ...plan,
+    server,
+    total,
+    revision,
+    unchanged,
+    ...(blocks.length ? { blocks } : {}),
+    ...(tailBlocks.length ? { tailBlocks } : {}),
+    sources,
+  };
+}
+
 // Always partition the already permission-filtered list. A client never
 // supplies an endpoint. A retry can only narrow the list, never expand it.
-export function remoteSearch(sites: ApiSite[], params: URLSearchParams) {
+export function remoteSearch(
+  sites: ApiSite[],
+  params: URLSearchParams,
+  config?: AdminConfig
+) {
   const only = params.get('retryLocal');
   const omit = params.get('local');
-  if (params.get('special') === '1' || (!only && !omit)) return { sites };
+  if (params.get('special') === '1') return { sites };
+  // Avoid sending thousands of keys in a URL. Only public CMS endpoints are
+  // delegated here: the remote search routes never include phone-only sites.
+  if (!only && config && params.get('directPlan') === '2') {
+    const local = new Set(
+      mobileSources(sites, config, false, false, true).sources.map(
+        (site) => site.key
+      )
+    );
+    return { sites: sites.filter((site) => !local.has(site.key)) };
+  }
+  if (!only && !omit) return { sites };
   const keys = new Set((only || omit || '').split(',').slice(0, 24));
   return {
     sites: sites.filter((site) => keys.has(site.key) === Boolean(only)),

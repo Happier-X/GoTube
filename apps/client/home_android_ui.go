@@ -364,7 +364,7 @@ func (a *app) androidHomeSection(section homeSection, tmdbBase func() string) {
 			}, func() { reload.Set(reload.Peek() + 1) }, func(items []recommendation) {
 				items = items[:min(20, len(items))]
 				homeShelf(section.title, 96, items, func(item recommendation) {
-					a.ratedCard(item.Title, item.Year, item.Poster, item.Rate)
+					a.recommendationCard(item)
 				})
 			})
 		})

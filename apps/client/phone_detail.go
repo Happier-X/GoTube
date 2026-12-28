@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"github.com/egoist/mygo/ui/netimage"
 	"net/url"
@@ -15,7 +16,39 @@ import (
 	"github.com/egoist/mygo/ui/mobile"
 )
 
-type doubanPerson struct{ Name string }
+type doubanPerson struct {
+	Name, Photo, Role string
+}
+
+// Optional artwork varies between providers. A missing picture should
+// never discard a valid subject and its episode information.
+func (p *doubanPerson) UnmarshalJSON(raw []byte) error {
+	var v struct {
+		Name               string
+		Avatar, Pic, Roles json.RawMessage
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return err
+	}
+	p.Name = v.Name
+	var roles []string
+	if json.Unmarshal(v.Roles, &roles) == nil {
+		p.Role = strings.Join(roles, " / ")
+	}
+	for _, image := range []json.RawMessage{v.Avatar, v.Pic} {
+		var direct string
+		var sizes struct{ Normal, Small, Large string }
+		if json.Unmarshal(image, &direct) != nil {
+			_ = json.Unmarshal(image, &sizes)
+		}
+		if u := firstNonempty(direct, sizes.Normal, sizes.Small, sizes.Large); isAllowedPlaybackURL(u) {
+			p.Photo = u
+			break
+		}
+	}
+	return nil
+}
+
 type doubanInfo struct {
 	Title        string                         `json:"title"`
 	Year         string                         `json:"year"`

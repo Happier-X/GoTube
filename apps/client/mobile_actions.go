@@ -73,7 +73,8 @@ func (a *app) cardActions() {
 							if item.short {
 								a.openShort(item)
 							} else {
-								a.openPlayback(item, 0, 0)
+								a.openWatch(item, false)
+								a.setVideoFullscreen(true)
 							}
 						})
 					}

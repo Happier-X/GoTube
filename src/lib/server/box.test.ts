@@ -58,6 +58,39 @@ const mock = (text: string) =>
     }),
   });
 const config = { SourceConfig: [], LiveConfig: [] } as unknown as AdminConfig;
+it('restricts first-use plugins to capable phones and preserves the approved rule', () => {
+  const preview = parseBox(raw, base);
+  const row = preview.rows.find((r) => r.kind === 'jar');
+  if (!row?.phone) throw new Error('missing fixture');
+  const keys = [row.key];
+  const approve = (sha256: string, devicePin = true) =>
+    approvePhoneRows(preview, keys, {
+      [row.phone?.jar || '']: { sha256, devicePin, hosts: [] },
+    });
+  expect(() => approve('', false)).toThrow();
+  expect(() => approve('b'.repeat(64))).toThrow();
+  const local = approve('');
+  const cfg = {
+    ...mergeBox(config, base, preview, keys, true, false, local),
+    SiteConfig: { DisableYellowFilter: true },
+  } as AdminConfig;
+  expect(mobileSources(cfg.SourceConfig, cfg, true).sources).toEqual([]);
+  expect(
+    mobileSources(cfg.SourceConfig, cfg, true, true).sources[0].plugin
+  ).toMatchObject({ ...row.phone, devicePin: true, sha256: '' });
+  const pinned = mergeBox(
+    config,
+    base,
+    preview,
+    keys,
+    true,
+    false,
+    approve('b'.repeat(64), false)
+  );
+  expect(() =>
+    mergeBox(pinned, base, preview, keys, true, false, local)
+  ).toThrow();
+});
 it('only delegates an explicitly pinned Spider to an authorized phone', () => {
   const preview = parseBox(raw, base);
   const jar = preview.rows.find((r) => r.kind === 'jar')!;

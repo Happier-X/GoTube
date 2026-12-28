@@ -82,13 +82,23 @@ type androidResolved struct {
 }
 
 func (c *apiClient) resolveAndroid(ctx context.Context, item, original searchResult, index int, alternate, special bool) androidResolved {
+	return c.resolvePlayback(ctx, item, original, index, alternate, special, nil)
+}
+
+func (c *apiClient) resolvePlayback(ctx context.Context, item, original searchResult, index int, alternate, special bool, initial *watchDetail) androidResolved {
 	var result androidResolved
 	if item.Source != "directplay" && !c.inPlaybackScope(item.Source, special) || alternate && item.Source == "directplay" {
 		result.problem = "当前来源不可用"
 		return result
 	}
 	item.short = original.short
-	d, err := c.episodeDetails(ctx, item, index)
+	var d searchResult
+	var err error
+	if initial == nil {
+		d, err = c.episodeDetails(ctx, item, index)
+	} else {
+		d, err = initial.detail, initial.err
+	}
 	if ctx.Err() != nil || err != nil {
 		result.problem = "获取播放详情失败"
 		if ctx.Err() == context.DeadlineExceeded {
@@ -104,6 +114,11 @@ func (c *apiClient) resolveAndroid(ctx context.Context, item, original searchRes
 	if (item.Title != "" && !compatibleTitle(item, d)) || (alternate && !sameAndroidTitle(original, d)) || ((alternate || item.routeEpisode != "") && !sameEpisode(original, d, index)) {
 		result.problem = "详情与当前影片或分集不匹配"
 		return result
+	}
+	if initial != nil {
+		if err := c.resolveTVBoxEpisode(ctx, &d, index); err != nil || ctx.Err() != nil {
+			return androidResolved{problem: "获取播放地址失败"}
+		}
 	}
 	result.detail = d
 	if !hasPlaybackEpisode(d, index) {

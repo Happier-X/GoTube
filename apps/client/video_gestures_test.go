@@ -136,8 +136,12 @@ func TestCinemaGestureZones(t *testing.T) {
 			a.androidVideoControls(nil, c, false, state, ui.NewSignal(""), progress, ui.NewSignal(true), ui.NewSignal(false), ui.NewSignal(0), nil, nil, func() { taps++ }, func(int) {}, func() { seeks++ }, 15, func(step int64) { jumps = append(jumps, step) })
 		}, w, h)
 		tt.Advance(5 * time.Second)
+		frame, ok := tt.Find("视频播放")
+		if !ok {
+			t.Fatal("missing video frame")
+		}
 		touch := func(phase ui.TouchPhase, fraction float32) {
-			tt.Touch(1, phase, ui.Point{X: w * fraction, Y: h / 2})
+			tt.Touch(1, phase, ui.Point{X: frame.X + frame.W*fraction, Y: frame.Y + frame.H/2})
 			tt.Advance(10 * time.Millisecond)
 		}
 		double := func(x float32) {

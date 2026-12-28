@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { suggestedHosts } from './tvbox-preview';
+import { PluginSelection, suggestedHosts } from './tvbox-preview';
 
 import type { BoxRow, PhoneApproval, PhoneInspection } from '@/lib/tvbox';
 import {
@@ -27,10 +27,10 @@ export default function TVBoxPluginApproval({
   rows: BoxRow[];
   inspection?: PhoneInspection;
   pending: boolean;
-  approved?: PhoneApproval;
+  approved?: PluginSelection;
   previous?: PhoneApproval;
   onTrust: (pin?: PhoneApproval) => void;
-  onHosts: (pin: PhoneApproval) => void;
+  onHosts: (pin: PluginSelection) => void;
   onInspect: () => void;
   setBusy: (value: boolean) => void;
 }) {
@@ -125,7 +125,9 @@ export default function TVBoxPluginApproval({
           }
         >
           {approved
-            ? '已选中'
+            ? approved.restoredKeys
+              ? '已恢复部分片源'
+              : '已选中'
             : changed
             ? '插件版本已变更，请重新确认'
             : valid
@@ -261,6 +263,21 @@ export default function TVBoxPluginApproval({
       {hosts.length > 12 && (
         <p className='text-xs text-amber-300'>最多允许 12 个域名</p>
       )}
+      {approved?.restoredKeys && (
+        <div className='flex flex-wrap items-center gap-2 text-xs'>
+          <span className='text-amber-300'>
+            仅恢复已授权的 {approved.restoredKeys.size}{' '}
+            个源。请先核对其余片源和初始化参数。
+          </span>
+          <button
+            type='button'
+            className='underline'
+            onClick={() => onTrust({ sha256, hosts })}
+          >
+            选中全部关联片源
+          </button>
+        </div>
+      )}
       <label className='flex items-center gap-2 font-medium'>
         <input
           type='checkbox'
@@ -271,7 +288,7 @@ export default function TVBoxPluginApproval({
             onTrust(e.target.checked ? { sha256, hosts } : undefined)
           }
         />
-        选中此版本及关联片源
+        {approved?.restoredKeys ? '保留已授权片源' : '选中此版本及关联片源'}
       </label>
     </div>
   );

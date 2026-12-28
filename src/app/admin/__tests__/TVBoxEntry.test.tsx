@@ -56,7 +56,7 @@ it('takes the owner directly to the subscription form', async () => {
   localStorage.removeItem('admin_active_section');
   openAdmin('owner', '/admin?section=tvbox');
   expect(await screen.findByLabelText('TVBox 订阅地址')).toBeVisible();
-  expect(screen.getByRole('button', { name: '预览订阅' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: '添加订阅' })).toBeEnabled();
 });
 
 it('shows admins the unified list without subscription controls', async () => {

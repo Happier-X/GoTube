@@ -50,29 +50,31 @@ var (
 // searchResult 是 SearchResult 的首版子集：只取界面会显示和播放要用的字段。
 // 字段来源：src/lib/types.ts:228-258。
 type searchResult struct {
-	spiderEpisodes []spiderEpisode
-	aggregate      bool
-	routeEpisode   string
-	qualities      []streamQuality
-	skip           *skipConfig
-	short          bool
-	live           bool
-	ID             string   `json:"id"`
-	Title          string   `json:"title"`
-	Poster         string   `json:"poster"`
-	Year           string   `json:"year"`
-	Class          string   `json:"class,omitempty"`
-	TypeName       string   `json:"type_name"`
-	Remarks        string   `json:"vod_remarks"`
-	Desc           string   `json:"desc"`
-	DoubanID       int64    `json:"douban_id"`
-	Source         string   `json:"source"`
-	SourceName     string   `json:"source_name"`
-	Episodes       []string `json:"episodes"`
-	PlaybackURLs   []string `json:"playbackUrls"`
-	EpisodeTitles  []string `json:"episodes_titles"`
-	Weight         float64  `json:"weight"`
-	ProxyMode      bool     `json:"proxyMode"`
+	directors, actors, area string
+	spiderEpisodes          []spiderEpisode
+	spiderBackup            []spiderEpisode
+	aggregate               bool
+	routeEpisode            string
+	qualities               []streamQuality
+	skip                    *skipConfig
+	short                   bool
+	live                    bool
+	ID                      string   `json:"id"`
+	Title                   string   `json:"title"`
+	Poster                  string   `json:"poster"`
+	Year                    string   `json:"year"`
+	Class                   string   `json:"class,omitempty"`
+	TypeName                string   `json:"type_name"`
+	Remarks                 string   `json:"vod_remarks"`
+	Desc                    string   `json:"desc"`
+	DoubanID                int64    `json:"douban_id"`
+	Source                  string   `json:"source"`
+	SourceName              string   `json:"source_name"`
+	Episodes                []string `json:"episodes"`
+	PlaybackURLs            []string `json:"playbackUrls"`
+	EpisodeTitles           []string `json:"episodes_titles"`
+	Weight                  float64  `json:"weight"`
+	ProxyMode               bool     `json:"proxyMode"`
 }
 
 // loginAuth 是登录响应里 auth 的首版子集。
@@ -133,6 +135,10 @@ type apiClient struct {
 	playbackStats    map[string]*playbackTotals
 	catalogMatches   []searchResult         // latest catalog alternatives, UI thread only
 	catalogCards     map[string]catalogCard // UI thread, scoped to this signed-in session
+	watchCache       watchCache             // most recent show's recommendations for episode changes
+	lastFavorite     favoriteSnapshot       // UI thread, last movie or series only
+	lastManual       manualSnapshot         // UI thread, one recent series
+	episodeNames     episodeNameCache       // UI thread, last series only
 	skipLookups      map[string]*skipLookup
 	direct           *directCatalog
 	channelPages     map[string]channelCacheEntry // protected by mu

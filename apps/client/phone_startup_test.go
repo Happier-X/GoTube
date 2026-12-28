@@ -109,6 +109,39 @@ func TestPlayFromDirectSearchWhileBusy(t *testing.T) {
 	})
 }
 
+func TestDirectSearchFirstPlayPerTitle(t *testing.T) {
+	c := newAPIClient("https://site.example", "user")
+	c.direct = newDirectCatalog()
+	p := c.installPlanLocked(largePlan(1))
+	var hits atomic.Int32
+	c.direct.http.Transport = updateRoundTrip(func(*http.Request) (*http.Response, error) {
+		hits.Add(1)
+		return updateResponse(200, `{"list":[
+			{"vod_id":"1","vod_name":"电影甲","vod_year":2025,"vod_play_url":"1$https://cdn.example/a.mp4"},
+			{"vod_id":"2","vod_name":"电影乙","vod_year":2026,"vod_play_url":"1$https://cdn.example/b.mp4"}
+		]}`), nil
+	})
+	for _, query := range []string{"电影", "电影2"} {
+		items, err := c.direct.lookup(t.Context(), p, p.Sources[0], "wd", query, false)
+		if err != nil || len(items) != 2 {
+			t.Fatal(err, len(items))
+		}
+	}
+	items, err := c.direct.lookup(t.Context(), p, p.Sources[0], "wd", "电影", false)
+	if err != nil || len(items) != 2 {
+		t.Fatal(err, len(items))
+	}
+	for _, item := range items {
+		detail, err := c.episodeDetails(t.Context(), item, 0)
+		if err != nil || detail.ID != item.ID || hits.Load() != 2 {
+			t.Fatal("additional detail request", item.ID, hits.Load(), err)
+		}
+		if _, ok := c.takeSearchEpisode(item, 0); ok {
+			t.Fatal("duplicate hit reused")
+		}
+	}
+}
+
 func TestExpiredSearchDoesNotBypassRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newAPIClient("https://site.example", "user")

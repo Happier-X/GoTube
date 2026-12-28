@@ -121,6 +121,14 @@ describe('Android plugin inspection', () => {
       expect.objectContaining({ redirect: 'manual', cache: 'no-store' })
     );
   });
+  it('allows device download on network failure only', async () => {
+    (global.fetch as jest.Mock).mockRejectedValueOnce(new TypeError('timeout'));
+    const result = await inspectPhonePlugins({
+      folders: [],
+      rows: [phoneRow('a')],
+    });
+    expect(result[jar]).toMatchObject({ retryOnDevice: true });
+  });
   it('rejects redirects, oversized streams, non-DEX archives and non-public addresses', async () => {
     const call = global.fetch as jest.Mock;
     const preview = { folders: [], rows: [phoneRow('a')] };
@@ -128,8 +136,11 @@ describe('Android plugin inspection', () => {
       .mockResolvedValueOnce(response(Buffer.alloc(0), 302))
       .mockResolvedValueOnce(response(Buffer.alloc(8 * 1024 * 1024 + 1)))
       .mockResolvedValueOnce(response(archive('res/classes.dex').data));
-    for (let i = 0; i < 3; i++)
-      expect((await inspectPhonePlugins(preview))[jar]).toHaveProperty('error');
+    for (let i = 0; i < 3; i++) {
+      const result = (await inspectPhonePlugins(preview))[jar];
+      expect(result).toHaveProperty('error');
+      expect(result).not.toHaveProperty('retryOnDevice');
+    }
     for (const url of [
       'http://cdn.example/plugin.jar',
       'https://127.0.0.1/x',
@@ -233,6 +244,40 @@ it('streams additional plugins without exceeding three active downloads', async 
     expect(results).toHaveLength(5);
     expect(results.every((row) => row.inspection.sha256)).toBe(true);
     expect(high).toBe(3);
+  } finally {
+    global.fetch = original;
+  }
+});
+
+it('cancels active plugin downloads without starting queued ones', async () => {
+  const { runInThisContext } =
+    jest.requireActual<typeof import('node:vm')>('node:vm');
+  Object.assign(
+    global,
+    runInThisContext('({ReadableStream,Response,TextEncoder})')
+  );
+  const original = global.fetch;
+  const signals: AbortSignal[] = [];
+  global.fetch = jest.fn().mockImplementation(
+    (_url, { signal }) =>
+      new Promise((_, reject) => {
+        signals.push(signal);
+        signal.addEventListener('abort', () => reject(new Error('cancelled')), {
+          once: true,
+        });
+      })
+  );
+  try {
+    const rows = ['a', 'b', 'c', 'd'].map((k) => phoneRow(k, jar + k));
+    const reader = streamBoxPreview(
+      { folders: [], rows },
+      'v'
+    ).body!.getReader();
+    await reader.read();
+    expect(signals).toHaveLength(3);
+    await reader.cancel();
+    expect(signals.every((s) => s.aborted)).toBe(true);
+    expect(global.fetch).toHaveBeenCalledTimes(3);
   } finally {
     global.fetch = original;
   }

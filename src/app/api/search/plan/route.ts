@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie } from '@/lib/auth';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
-import { mobileSources } from '@/lib/server/search-plan';
+import { mobilePlan } from '@/lib/server/search-plan';
 
 export const runtime = 'nodejs';
 
@@ -17,14 +17,8 @@ export async function GET(request: NextRequest) {
     ),
     getConfig(),
   ]);
-  const plan = mobileSources(
-    sites,
-    config,
-    request.nextUrl.searchParams.get('js') === '1'
-  );
-  const server = plan.sources.length !== sites.length || !plan.sources.length;
   return NextResponse.json(
-    { version: 1, ...plan, server },
+    mobilePlan(sites, config, request.nextUrl.searchParams),
     { headers: { 'Cache-Control': 'private, no-store' } }
   );
 }

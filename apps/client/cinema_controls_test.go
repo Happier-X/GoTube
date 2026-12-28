@@ -16,18 +16,44 @@ func TestCinemaScreen(t *testing.T) {
 		state := ui.NewSignal(platformVideoState{Ready: true, Duration: 2 * time.Hour})
 		selected := ""
 		chrome := androidPlayback{title: "山海之间的漫长旅程", episode: "第 2 集", nextEpisode: func() { selected = "下一集" }, cinema: &cinemaActions{more: more, episodes: func() { selected = "选集" }, sources: func() { selected = "线路" }}}
+		d := searchResult{Title: chrome.title, Year: "2026", TypeName: "电视剧", Episodes: make([]string, 36), SourceName: "本地测试片源", Desc: "一段穿过群山、抵达海岸的旅程。"}
+		choice := androidWatchChoices{episodes: newEpisodeView(&d, 1), selectEpisode: func(index int) { selected = fmt.Sprint(index) }}
 		tt := ui.NewTester(func() {
 			ui.Current().SetTheme(ui.DarkTheme().WithAccent(videoAccent))
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				a.androidVideoControls(nil, chrome, false, state, ui.NewSignal(""), ui.NewSignal(.25), ui.NewSignal(false), ui.NewSignal(false), rate, nil, nil, func() {}, rate.Set, func() {}, 10, func(int64) {})
+				facts := ui.NewSignalFunc(watchFacts{info: doubanInfo{Genres: []string{"剧情", "冒险"}, Countries: []string{"中国大陆"}, Actors: []doubanPerson{{Name: "苏清"}, {Name: "安予"}, {Name: "梁舟"}}, Directors: []doubanPerson{{Name: "林海"}}}}, nil)
+				ui.Show(func() bool { return !a.fullscreen.Get() }, func() {
+					a.watchInfo(&d, 1, choice, func() { selected = "全部选集" }, func() { watchFavorite(ui.NewSignal(false), ui.NewSignal(false), func() {}) }, facts)
+				})
 			})
 			cinemaDrawer(more, "播放工具", func() { ui.Text("更多工具") })
 		}, w, h)
 		tt.Advance(time.Second)
 		capturePhone(t, tt, fmt.Sprintf("cinema-%d", sz[0]))
-		frame, ok := tt.Find("沉浸播放")
-		if !ok || frame.H != h || frame.W != w {
+		frame, ok := tt.Find("视频播放")
+		height := h
+		if w <= h {
+			height = w * 9 / 16
+		}
+		if !ok || frame.H < height-1 || frame.H > height+1 || frame.W != w {
 			t.Fatal(frame)
+		}
+		if info, visible := tt.Find("影片与选集"); visible != (w <= h) || visible && (info.Y < frame.H-1 || info.H <= 0) {
+			t.Fatal("inline panel", info)
+		}
+		if w <= h {
+			first, _ := tt.Find("第 1 集")
+			last, ok := tt.Find("第 6 集")
+			if !ok || first.Y != last.Y {
+				t.Fatal("quick episodes wrapped", first, last)
+			}
+			if err := tt.Click("全部选集"); err != nil || selected != "全部选集" {
+				t.Fatal(err, selected)
+			}
+			if err := tt.Click("第 3 集"); err != nil || selected != "2" {
+				t.Fatal(err, selected)
+			}
 		}
 		full := "全屏"
 		if w > h {
@@ -36,7 +62,7 @@ func TestCinemaScreen(t *testing.T) {
 		edge := float32(0)
 		for _, label := range []string{"播放", "下一集", "选集", "播放倍速", "线路", "更多", full} {
 			r, ok := tt.Find(label)
-			if !ok || r.X < edge-1 || r.X+r.W > w+1 || r.Y < h-70 || r.Y+r.H > h+1 || r.W < 39 {
+			if !ok || r.X < edge-1 || r.X+r.W > w+1 || r.Y < frame.H-70 || r.Y+r.H > frame.H+1 || r.W < 39 {
 				t.Errorf("%v %s %+v", sz, label, r)
 			}
 			edge = r.X + r.W
@@ -65,6 +91,19 @@ func TestCinemaScreen(t *testing.T) {
 		tt.Advance(time.Second)
 		if err := tt.Click("1.25×"); err != nil || rate.Peek() != 1 {
 			t.Fatal(err, rate.Peek())
+		}
+		if w <= h {
+			a.fullscreen.Set(true)
+			tt.Advance(time.Second)
+			if f, _ := tt.Find("视频播放"); f.H != h || tt.HasText("演职员") {
+				t.Fatal(f)
+			}
+			a.exitFullscreen = func() { a.fullscreen.Set(false) }
+			a.androidBack()
+			tt.Advance(time.Second)
+			if !tt.HasText("演职员") {
+				t.Fatal("watch info not restored")
+			}
 		}
 		tt.Close()
 	}

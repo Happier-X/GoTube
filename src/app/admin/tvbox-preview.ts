@@ -49,6 +49,14 @@ export function suggestedHosts(rows: BoxRow[], inspection?: PhoneInspection) {
   return Array.from(hosts).slice(0, 12);
 }
 
+// Partial restoration is local UI state. The import request only carries
+// the selected row keys and the digest and hosts for each selected plugin.
+export type PluginSelection = PhoneApproval & { restoredKeys?: Set<string> };
+
+export function permitsRow(pin: PluginSelection | undefined, key: string) {
+  return !!pin && (!pin.restoredKeys || pin.restoredKeys.has(key));
+}
+
 // A digest alone must not grant a different class, site, or initialization data access.
 export function savedApproval(
   group: BoxRow[],
@@ -57,6 +65,7 @@ export function savedApproval(
 ) {
   if (!saved?.android || !inspection || !('sha256' in inspection)) return;
   let restored: PhoneApproval | undefined;
+  const restoredKeys = new Set<string>();
   for (const row of group) {
     const prior = saved.android[row.key];
     const rule = row.phone;
@@ -69,13 +78,17 @@ export function savedApproval(
       prior.jar !== rule.jar ||
       prior.spider !== rule.spider ||
       prior.siteKey !== rule.siteKey ||
-      prior.ext !== rule.ext ||
-      (restored && restored.hosts.join(',') !== prior.hosts.join(','))
+      prior.ext !== rule.ext
     )
-      return;
+      continue;
+    if (restored && restored.hosts.join(',') !== prior.hosts.join(',')) return;
+    restoredKeys.add(row.key);
     restored = { sha256: prior.sha256, hosts: prior.hosts };
   }
-  return restored;
+  if (!restored) return;
+  return restoredKeys.size === group.length
+    ? restored
+    : { ...restored, restoredKeys };
 }
 
 // Propose defaults only for a new subscription. A changed or previously
@@ -84,7 +97,7 @@ export function initialPin(
   group: BoxRow[],
   inspection?: PhoneInspection,
   saved?: BoxSubscription
-): PhoneApproval | undefined {
+): PluginSelection | undefined {
   if (saved) return savedApproval(group, inspection, saved);
   if (
     !inspection ||

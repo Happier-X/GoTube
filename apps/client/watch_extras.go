@@ -26,13 +26,22 @@ func (cfg androidHomeConfig) recommendationPaths(d *searchResult) []string {
 }
 
 func (c *apiClient) watchRecommendations(ctx context.Context, paths []string) ([]string, error) {
+	items, err := c.watchPosters(ctx, paths)
+	var titles []string
+	for _, v := range items {
+		titles = append(titles, v.Title)
+	}
+	return titles, err
+}
+
+func (c *apiClient) watchPosters(ctx context.Context, paths []string) ([]recommendation, error) {
 	var err error
 	for _, path := range paths {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		type response struct {
-			Recommendations []struct{ Title string }
+			Recommendations []struct{ Title, Poster, Rating, DoubanID string }
 			Error           string
 		}
 		var result response
@@ -44,14 +53,14 @@ func (c *apiClient) watchRecommendations(ctx context.Context, paths []string) ([
 			err = errors.New(result.Error)
 			continue
 		}
-		var titles []string
+		var items []recommendation
 		for _, item := range result.Recommendations {
 			if title := strings.TrimSpace(item.Title); title != "" {
-				titles = append(titles, title)
+				items = append(items, recommendation{ID: item.DoubanID, Title: title, Poster: item.Poster, Rate: item.Rating})
 			}
 		}
-		if len(titles) > 0 {
-			return titles, nil
+		if len(items) > 0 {
+			return items, nil
 		}
 	}
 	return nil, err

@@ -37,35 +37,75 @@ final class MoonScriptEngine {
         return uri.toASCIIString();
     }
 
-    private static String select(String html, String query, boolean all) {
-        if (html.length() > LIMIT || query.length() > 512) throw new IllegalArgumentException();
-        org.jsoup.nodes.Document doc = Jsoup.parse(html);
+    private static String css(String query) {
+        if (query.length() > 512) throw new IllegalArgumentException();
+        return query.replace("&&", " ").trim();
+    }
+
+    private static String field(Element root, String query) {
+        if (query.length() > 512) throw new IllegalArgumentException();
         int cut = query.lastIndexOf("&&");
-        String attr = all ? "" : query.substring(cut < 0 ? 0 : cut + 2).trim();
-        String css = (all ? query : cut < 0 ? "" : query.substring(0, cut)).replace("&&", " ").trim();
-        if (all) {
-            JSONArray list = new JSONArray();
-            int size = 0;
-            for (Element item : doc.select(css)) {
-                String s = item.outerHtml();
-                size += s.length();
-                if (size > LIMIT) throw new IllegalArgumentException();
-                list.put(s);
-                if (list.length() >= 100) break;
-            }
-            return list.toString();
-        }
-        Element item = css.isEmpty() ? doc.body().children().first() : doc.selectFirst(css);
+        String attr = query.substring(cut < 0 ? 0 : cut + 2).trim();
+        String selector = cut < 0 ? "" : css(query.substring(0, cut));
+        Element item = selector.isEmpty() ? root : root.selectFirst(selector);
         if (item == null) return "";
         if ("Text".equalsIgnoreCase(attr)) return item.text();
         if ("Html".equalsIgnoreCase(attr)) return item.html();
         return item.attr(attr);
     }
 
+    private static String elements(Element doc, String query) {
+        JSONArray list = new JSONArray();
+        int size = 0;
+        for (Element item : doc.select(css(query))) {
+            String s = item.outerHtml();
+            size += s.length();
+            if (size > LIMIT) throw new IllegalArgumentException();
+            list.put(s);
+            if (list.length() >= 100) break;
+        }
+        return list.toString();
+    }
+
+    // Read both fields directly from the selected nodes. The 100-result search
+    // limit must not truncate a series or force a reparse of each link.
+    private static String episodes(Element doc, String key) throws Exception {
+        if (key.length() > 16384) throw new IllegalArgumentException();
+        JSONArray args = new JSONArray(key);
+        String page = args.getString(0), text = args.getString(2), link = args.getString(3);
+        StringBuilder out = new StringBuilder();
+        int count = 0;
+        for (Element node : doc.select(css(args.getString(1)))) {
+            String href = field(node, link).trim();
+            if (href.isEmpty() || href.length() > 8192) continue;
+            try { href = url(page, href); }
+            catch (IllegalArgumentException invalid) { continue; }
+            if (href.length() > 8192) continue;
+            String label = field(node, text).replace("$","").replace("#","").trim();
+            if (out.length() > 0) out.append('#');
+            out.append(label).append('$').append(href);
+            if (out.length() > 192 * 1024) throw new IllegalArgumentException();
+            if (++count == 1000) break;
+        }
+        return out.toString();
+    }
+
     // Only strings cross this boundary. All network requests still go through
     // the parent process's exact host list, DNS validation and request budget.
     private static BaseFunction bridge(Scriptable scope, Fetch fetch) {
         return new BaseFunction(scope, ScriptableObject.getFunctionPrototype(scope)) {
+            // The bridge is private to this invocation. Keep the page separate
+            // from the most recent result fragment so tabs don't evict the page.
+            private String page, fragment;
+            private org.jsoup.nodes.Document document, row;
+            private org.jsoup.nodes.Document parse(String html, boolean full) {
+                if (html.length() > LIMIT) throw new IllegalArgumentException();
+                if (html.equals(page)) return document;
+                org.jsoup.nodes.Document parsed = html.equals(fragment) ? row : Jsoup.parse(html);
+                if (full) { page = html; document = parsed; }
+                else { fragment = html; row = parsed; }
+                return parsed;
+            }
             @Override public Object call(Context cx, Scriptable global, Scriptable self, Object[] args) {
                 if (args.length != 3) throw ScriptRuntime.typeError("arguments");
                 String op = Context.toString(args[0]);
@@ -75,8 +115,11 @@ final class MoonScriptEngine {
                     switch (op) {
                         case "get": return fetch.get(url("", raw));
                         case "join": return url(raw, key);
-                        case "one": return select(raw, key, false);
-                        case "all": return select(raw, key, true);
+                        case "one":
+                            org.jsoup.nodes.Document doc = parse(raw, false);
+                            return field(key.lastIndexOf("&&") > 0 ? doc : doc.body().children().first(), key);
+                        case "all": return elements(parse(raw, true), key);
+                        case "episodes": return episodes(parse(raw, true), key);
                         default: throw new IllegalArgumentException();
                     }
                 } catch (Exception failure) { throw ScriptRuntime.typeError("rule operation failed"); }
@@ -137,9 +180,15 @@ final class MoonScriptEngine {
             var fields = (!r.搜索 || r.搜索 === '*' ? r.一级 : r.搜索).split(';');
             var json = fields[0].indexOf('json:') === 0;
             function read(obj,path) {
-                return path.split('.').reduce(function(v,k){return v == null ? '' : v[k];},obj);
+                if (!path) return '';
+                if (path === '$') return obj;
+                var keys = path.replace(/^\\$\\.?/,'').replace(/\\[(\\d+)\\]/g,'.$1').split('.');
+                return keys.reduce(function(v,k){
+                    return v != null && Object.prototype.hasOwnProperty.call(v,k) ? v[k] : '';
+                },obj);
             }
-            var items = json ? read(JSON.parse(html),fields[0].slice(5)) : pdfa(html,fields[0]);
+            var items = json ? read(JSON.parse(html),fields[0].slice(5).replace(/\\[\\*\\]$/,'')) : pdfa(html,fields[0]);
+            if (!Array.isArray(items)) return {list:[]};
             var list = [];
             items.slice(0,100).forEach(function(row) {
                 function field(i) { return json ? read(row,fields[i]) : pdfh(row,fields[i]); }
@@ -147,7 +196,8 @@ final class MoonScriptEngine {
                 if (!title || link == null || link === '') return;
                 var path = String(link);
                 if (r.detailUrl && !/^(https:|\\/)/.test(path)) path = r.detailUrl.split('fyid').join(path);
-                var page = urljoin(base,path), pic = '';
+                var page, pic = '';
+                try { page = urljoin(base,path); } catch (invalid) { return; }
                 try { pic = urljoin(base,field(2)); } catch (ignored) {}
                 list.push({vod_id:JSON.stringify([page,title,pic]),vod_name:title,vod_pic:pic,
                            vod_remarks:String(field(3) || '')});
@@ -161,14 +211,24 @@ final class MoonScriptEngine {
             else {
                 var html = fetch(page);
                 row.vod_content = pdfh(html,spec.content);
-                row.vod_play_url = pdfa(html,spec.lists.replace(/#id/g,'0')).map(function(a) {
-                    return pdfh(a,'Text').replace(/[$#]/g,'') + '$' + pd(a,'href',page);
-                }).join('#');
+                var tabs = spec.tabs && spec.lists.indexOf('#id') >= 0 ? pdfa(html,spec.tabs) : [];
+                var names = [], lines = [];
+                for (var i=0; i<Math.min(16,tabs.length || 1); i++) {
+                    var episodes = __bridge('episodes',html,JSON.stringify([page,
+                        spec.lists.replace(/#id/g,String(i)),spec.list_text || 'Text',spec.list_url || 'href']));
+                    if (!episodes.length) continue;
+                    var name = tabs[i] ? pdfh(tabs[i],spec.tab_text || 'Text') : row.vod_play_from;
+                    names.push(String(name || ('线路' + (i+1))).replace(/[$#]/g,''));
+                    lines.push(episodes);
+                }
+                row.vod_play_from = names.join('$$$');
+                row.vod_play_url = lines.join('$$$');
             }
             return {list:[row]};
         }
-        function __lazy(r,input) {
+        function __lazy(r,input,flag) {
             if (r.lazy) {
+                if (typeof r.lazy === 'function') return r.lazy.call(r,input,flag);
                 if (typeof r.lazy !== 'string' || r.lazy.indexOf('js:') !== 0) throw Error('lazy');
                 eval(r.lazy.slice(3));
             } else if (r.play_parse) throw Error('missing lazy');
@@ -179,7 +239,7 @@ final class MoonScriptEngine {
             if (typeof rule !== 'undefined' && rule.searchUrl) {
                 if (p.op === 'search') result = __search(rule,value);
                 if (p.op === 'detail') result = __detail(rule,value);
-                if (p.op === 'play') result = __lazy(rule,value);
+                if (p.op === 'play') result = __lazy(rule,value,p.flag);
             } else {
                 var api = typeof __jsEvalReturn === 'function' ? __jsEvalReturn() : module.exports;
                 if (!api.search && !api.searchContent && !api.detail && !api.detailContent &&

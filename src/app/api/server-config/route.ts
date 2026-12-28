@@ -4,10 +4,10 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { getAuthInfoFromCookie, verifySignature } from '@/lib/auth';
 import { getAvailableApiSites, getConfig } from '@/lib/config';
-import { activeLiveSources } from '@/lib/tvbox-policy';
 import { getUserFeatureAccess } from '@/lib/permissions';
-import { mobileSources } from '@/lib/server/search-plan';
+import { mobilePlan } from '@/lib/server/search-plan';
 import { TOKEN_CONFIG } from '@/lib/token-config';
+import { activeLiveSources } from '@/lib/tvbox-policy';
 import { CURRENT_VERSION } from '@/lib/version';
 
 export const runtime = 'nodejs';
@@ -57,18 +57,13 @@ export async function GET(request: NextRequest) {
       ? getAvailableApiSites(auth.username, false, params.get('spider') === '1').catch(() => undefined)
       : undefined,
   ]);
-  const plan = sites && mobileSources(sites, publicConfig, params.get('js') === '1');
   const Mobile = mobile ? {
     Special: publicConfig.SpecialSourceApis || [],
     Voice: process.env.NEXT_PUBLIC_VOICE_CHAT_STRATEGY || 'webrtc-fallback',
     Categories: storageType === 'localstorage' ? [] : publicConfig.CustomCategories
       .filter((category) => !category.disabled)
       .map(({ name, type, query }) => ({ name: name || '', type, query })),
-    Plan: plan && sites ? {
-      version: 1,
-      ...plan,
-      server: !plan.sources.length || plan.sources.length !== sites.length,
-    } : undefined,
+    Plan: sites ? mobilePlan(sites, publicConfig, params) : undefined,
   } : undefined;
   const canManageOfflineDownload = process.env.NEXT_PUBLIC_ENABLE_OFFLINE_DOWNLOAD === 'true'
     && Boolean(auth?.username && (auth.role === 'owner' || auth.role === 'admin'));

@@ -148,7 +148,7 @@ func TestMobileCinemaHome(t *testing.T) {
 		if !ok || !found || first.Y != third.Y || third.X <= first.X+first.W || third.X+third.W > float32(width)+1 {
 			t.Errorf("width=%d expected three columns, first=%+v third=%+v", width, first, third)
 		}
-		for _, name := range []string{"搜索", "推荐", "查看详情", "热播推荐"} {
+		for _, name := range []string{"搜索", "推荐", "播放推荐影片", "热播推荐"} {
 			rect, ok := tt.Find(name)
 			if !ok || rect.X < 0 || rect.X+rect.W > float32(width)+1 || rect.Y > 520 {
 				t.Errorf("width=%d %s %+v", width, name, rect)
@@ -164,7 +164,7 @@ func TestMobileCinemaHome(t *testing.T) {
 		if !tt.HasText("第二部") {
 			t.Error(tt.Texts())
 		}
-		if err := tt.Click("查看详情"); err != nil || a.router.Path() != "/detail/douban/456" {
+		if err := tt.Click("播放推荐影片"); err != nil || a.router.Path() != "/detail/douban/456" {
 			t.Errorf("%v %s", err, a.router.Path())
 		}
 		tt.Close()

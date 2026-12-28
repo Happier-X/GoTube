@@ -47,8 +47,37 @@ abstract class SpiderServiceBase extends Service {
     private static final int RUN = IBinder.FIRST_CALL_TRANSACTION, GET = RUN + 1, DONE = RUN + 2;
     private static final int JAR_LIMIT = 8 << 20, RESPONSE_LIMIT = 192 << 10;
     private static final AtomicInteger serial = new AtomicInteger();
-    private static final ExecutorService workers = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS,
+    private static final ThreadPoolExecutor workers = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(4), new ThreadPoolExecutor.AbortPolicy());
+    private static long nextSample;
+
+    static int backgroundLimit(int cpus, long ramMiB, boolean constrained) {
+        if (constrained || cpus <= 2 || ramMiB < 3072) return 1;
+        return cpus >= 6 && ramMiB >= 6144 ? 3 : 2;
+    }
+
+    static synchronized int tuneWorkers(Context ctx) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now < nextSample) return workers.getCorePoolSize();
+        nextSample = now + 3000;
+        android.app.ActivityManager am = ctx.getSystemService(android.app.ActivityManager.class);
+        android.os.PowerManager pm = ctx.getSystemService(android.os.PowerManager.class);
+        if (am == null || pm == null) return workers.getCorePoolSize();
+        android.app.ActivityManager.MemoryInfo memory = new android.app.ActivityManager.MemoryInfo();
+        am.getMemoryInfo(memory);
+        boolean constrained = am.isLowRamDevice() || memory.lowMemory || pm.isPowerSaveMode()
+            || (Build.VERSION.SDK_INT >= 29 && pm.getCurrentThermalStatus() >= android.os.PowerManager.THERMAL_STATUS_MODERATE);
+        int limit = backgroundLimit(Runtime.getRuntime().availableProcessors(), memory.totalMem >> 20, constrained);
+        if (limit > workers.getMaximumPoolSize()) workers.setMaximumPoolSize(limit);
+        if (limit != workers.getCorePoolSize()) workers.setCorePoolSize(limit);
+        if (limit != workers.getMaximumPoolSize()) workers.setMaximumPoolSize(limit);
+        return limit;
+    }
+    static int workerLimit() { return workers.getCorePoolSize(); }
+    // A cold search can remain in native code after the caller has cancelled it.
+    // Keep a separate bounded worker for the selected video's detail and play.
+    private static final ExecutorService playback = new ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(2), new ThreadPoolExecutor.AbortPolicy());
     private static final ExecutorService connections = Executors.newFixedThreadPool(2);
     private static final class Failure extends IOException {
         final String stage;
@@ -100,15 +129,29 @@ abstract class SpiderServiceBase extends Service {
         }
     }
 
-    // A shared JAR is fetched only once. Never cache an unverified response.
+    // Coalesce requests by approved digest or by site, engine and artifact URL.
     private static final ConcurrentHashMap<String, CompletableFuture<File>> downloads = new ConcurrentHashMap<>();
-    private static File artifact(Context ctx, JSONObject plugin) throws Exception {
+    private static File artifact(Context ctx, JSONObject args) throws Exception {
+        JSONObject plugin = args.getJSONObject("plugin");
         String key = plugin.getString("sha256");
+        String site = args.optString("pinSite", "");
+        args.remove("pinSite");
+        boolean local = plugin.optBoolean("devicePin");
+        if (local) {
+            if (!key.isEmpty() || !site.startsWith("https://")) throw new Failure("digest");
+            key = "local-" + digest((site + "\n" + plugin.optString("engine", "") + "\n"
+                + plugin.getString("jar")).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } else if (!key.matches("[a-f0-9]{64}")) throw new Failure("digest");
         CompletableFuture<File> task = new CompletableFuture<>();
         CompletableFuture<File> active = downloads.putIfAbsent(key, task);
-        if (active != null) return active.get();
+        if (active != null) {
+            File file = active.get();
+            if (local) plugin.put("sha256", file.getName());
+            return file;
+        }
         try {
-            File file = loadArtifact(ctx, plugin);
+            File file = loadArtifact(ctx, plugin, local ? key : null);
+            if (local) plugin.put("sha256", file.getName());
             task.complete(file);
             return file;
         } catch (Exception e) {
@@ -119,16 +162,22 @@ abstract class SpiderServiceBase extends Service {
         }
     }
 
-    private static File loadArtifact(Context ctx, JSONObject plugin) throws Exception {
+    private static File loadArtifact(Context ctx, JSONObject plugin, String localKey) throws Exception {
         String pin = plugin.getString("sha256");
         int limit = artifactLimit(plugin);
-        if (!pin.matches("[a-f0-9]{64}")) throw new IOException();
+        // Local trust survives cache eviction. Never replace an established digest.
+        android.content.SharedPreferences pins = ctx.getSharedPreferences("tvbox-device-pins", Context.MODE_PRIVATE);
+        if (localKey != null) pin = pins.getString(localKey, null);
+        if (pin != null && !pin.matches("[a-f0-9]{64}")) throw new Failure("digest");
         File folder = new File(ctx.getCacheDir(), "tvbox-pins");
-        if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException();
-        File file = new File(folder, pin);
-        if (file.isFile()) {
+        if (!folder.isDirectory() && !folder.mkdirs() && !folder.isDirectory()) throw new IOException();
+        File file = pin == null ? null : new File(folder, pin);
+        if (file != null && file.isFile()) {
             try (InputStream in = new FileInputStream(file)) {
-                if (matches(read(in, limit), pin)) return file;
+                if (matches(read(in, limit), pin)) {
+                    file.setLastModified(System.currentTimeMillis());
+                    return file;
+                }
             }
             if (!file.delete()) throw new IOException();
         }
@@ -136,14 +185,60 @@ abstract class SpiderServiceBase extends Service {
         URI uri = new URI(url);
         if (uri.getQuery() != null || uri.getUserInfo() != null || uri.getFragment() != null) throw new IOException();
         byte[] data = Network.get(url, Collections.singleton(uri.getHost()), limit);
+        if (pin == null) {
+            if (data.length < 4) throw new Failure("download");
+            if (limit == JAR_LIMIT) {
+                if (data[0] != 'P' || data[1] != 'K' || data[2] != 3 || data[3] != 4)
+                    throw new Failure("archive");
+            } else {
+                String start = new String(data, java.nio.charset.StandardCharsets.UTF_8).trim();
+                if (start.isEmpty() || start.startsWith("<") || start.indexOf(0) >= 0)
+                    throw new Failure("script");
+            }
+            pin = digest(data);
+            if (!pins.edit().putString(localKey, pin).commit()) throw new IOException();
+            file = new File(folder, pin);
+        }
         if (!matches(data, pin)) throw new Failure("digest");
         return store(folder, file, data);
     }
-    private static synchronized File store(File folder, File file, byte[] data) throws IOException {
+    // Keep a large background scan from evicting the last few playback plugins.
+    // These are soft priorities only: both the byte and file limits still apply.
+    private static final LinkedHashMap<String,Long> played = new LinkedHashMap<>();
+    static synchronized void markPlayed(File file, long now) {
+        String key = file.getName();
+        played.remove(key);
+        played.put(key, now);
+        if (played.size() > 4) played.remove(played.keySet().iterator().next());
+    }
+
+    static synchronized void evictionOrder(File[] files, long now) {
+        played.values().removeIf(time -> now - time >= 30 * 60_000L);
+        Arrays.sort(files, Comparator.comparing((File f) -> played.containsKey(f.getName()))
+            .thenComparingLong(File::lastModified));
+    }
+
+    private static synchronized File store(File folder, File file, byte[] data) throws Exception {
+        if (file.isFile()) {
+            try (InputStream in = new FileInputStream(file)) {
+                if (matches(read(in, data.length), file.getName())) return file;
+            }
+            if (!file.delete()) throw new IOException();
+        }
         File[] cached = folder.listFiles();
-        if (cached != null && cached.length >= 8) {
-            Arrays.sort(cached, Comparator.comparingLong(File::lastModified));
-            for (int i = 0; i <= cached.length - 8; i++) cached[i].delete();
+        if (cached != null) {
+            long budget = Math.max(JAR_LIMIT, Math.min(96L << 20, folder.getUsableSpace() / 64));
+            long used = data.length;
+            for (File entry : cached) used += entry.length();
+            if (used > budget || cached.length >= 256) {
+                evictionOrder(cached, android.os.SystemClock.elapsedRealtime());
+                int count = cached.length;
+                for (File entry : cached) {
+                    if (used <= budget && count < 256) break;
+                    long size = entry.length();
+                    if (entry.delete()) { used -= size; count--; }
+                }
+            }
         }
         try (FileOutputStream out = new FileOutputStream(file)) {
             if (!file.setReadOnly()) throw new IOException();
@@ -153,10 +248,14 @@ abstract class SpiderServiceBase extends Service {
     }
 
     private static boolean matches(byte[] data, String pin) throws Exception {
+        return pin.equals(digest(data));
+    }
+
+    private static String digest(byte[] data) throws Exception {
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(data);
         StringBuilder hex = new StringBuilder(64);
         for (byte b : digest) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
-        return pin.equals(hex.toString());
+        return hex.toString();
     }
 
     @androidx.annotation.Keep
@@ -164,20 +263,33 @@ abstract class SpiderServiceBase extends Service {
         if (Build.VERSION.SDK_INT < 29) { reply.accept(null, "android"); return; }
         long queued = android.os.SystemClock.elapsedRealtime();
         try {
-            workers.execute(() -> {
+            String op = args.optString("op");
+            boolean selected = args.optBoolean("foreground", true) && ("detail".equals(op) || "play".equals(op));
+            if (!selected) tuneWorkers(app);
+            ExecutorService executor = selected ? playback : workers;
+            long end = queued + Math.min(22000, Math.max(0, args.optLong("budget", 10000)));
+            executor.execute(() -> {
                 String result = null, stage = "busy";
                 try {
-                    if (android.os.SystemClock.elapsedRealtime() - queued < 4000) {
+                    long started = android.os.SystemClock.elapsedRealtime();
+                    if (started - queued < 4000 && started + 300 < end) {
                         stage = "download";
-                        File jar = artifact(app, args.getJSONObject("plugin"));
+                        if ("warm".equals(op) && args.getJSONObject("plugin").optBoolean("devicePin"))
+                            throw new Failure("digest");
+                        File jar = artifact(app, args);
+                        if ("warm".equals(op)) {
+                            reply.accept("ready", "");
+                            return;
+                        }
                         // Keep a verified download for the next search, but never
                         // start a late provider call after its caller gave up.
                         stage = "loading";
                         long now = android.os.SystemClock.elapsedRealtime();
-                        long end = queued + Math.min(22000, Math.max(0, args.optLong("budget", 10000)));
                         if (now + 300 < end) {
                             stage = "process";
                             result = invoke(app, args, jar, Math.min(end, now + 5500));
+                            if (selected && "play".equals(op) && result != null)
+                                markPlayed(jar, android.os.SystemClock.elapsedRealtime());
                         }
                     }
                 } catch (Exception failure) {

@@ -70,7 +70,7 @@ func playbackIconButton(label string, icon *ui.SVG, color s.Color, click func())
 
 func (a *app) androidVideoFrame() ui.Element {
 	return ui.Column().Style(s.Width(s.Fill), s.Background(s.Hex("#000000")), s.Dynamic(func() s.Attr {
-		if a.fullscreen.Get() {
+		if a.fullscreen.Get() || a.pipVisible() {
 			return s.Of(s.Grow(1), s.MinHeight(0))
 		}
 		return s.Of(s.AspectRatio(16.0/9), s.MaxHeight(360), s.Shrink(0))
@@ -79,7 +79,7 @@ func (a *app) androidVideoFrame() ui.Element {
 
 func (a *app) playbackFrame(chrome androidPlayback) ui.Element {
 	if chrome.cinema != nil {
-		return ui.Column().Label("沉浸播放").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Background(s.Hex("#000000")))
+		return a.androidVideoFrame().Label("视频播放")
 	}
 	return a.androidVideoFrame()
 }
@@ -280,7 +280,7 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 			ui.Show(func() bool { return problem.Get() == "" }, func() {
 				bottomPadding := s.Padding(4, 12, 2)
 				if chrome.cinema != nil {
-					bottomPadding = s.Padding(6, 4, 4)
+					bottomPadding = s.Padding(2, 4, 2)
 				}
 				ui.Column().Style(s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0),
 					bottomPadding, ui.GradientFill(ui.LinearGradient{
@@ -299,13 +299,26 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 							return clock(int64(progress.Get()*float64(duration)/float64(time.Millisecond))) + " / " + clock(duration.Milliseconds())
 						}
 					}
+					compact := func() bool { return chrome.cinema != nil && !a.fullscreen.Get() }
 					if chrome.cinema != nil {
-						ui.Text(timeLabel).Style(s.FontSize(12), s.TextColor(videoInk), s.Padding(0, 6), s.SingleLine(true))
+						ui.Show(func() bool { return !compact() || !seekable.Get() }, func() {
+							ui.Text(timeLabel).Style(s.FontSize(12), s.TextColor(videoInk), s.Padding(0, 6), s.SingleLine(true))
+						})
+						ui.Show(func() bool { return compact() && seekable.Get() }, func() {
+							ui.Row().Style(rowStyle, s.Gap(2)).Children(func() {
+								stamp := s.Of(s.Width(56), s.TextAlign(s.Center), s.FontSize(12), s.TextColor(videoInk), s.SingleLine(true))
+								ui.Text(func() string {
+									return clock(int64(progress.Get() * float64(state.Get().Duration) / float64(time.Millisecond)))
+								}).Style(stamp)
+								ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() { androidProgressSlider(progress, scrubbing, seek, chrome.buffered, 32) })
+								ui.Text(func() string { return clock(state.Get().Duration.Milliseconds()) }).Style(stamp)
+							})
+						})
 					}
-					ui.Show(seekable.Get, func() {
+					ui.Show(func() bool { return !compact() && seekable.Get() }, func() {
 						ui.Row().Style(rowStyle, s.Gap(2)).Children(func() {
 							playbackIconButton(fmt.Sprintf("快退 %d 秒", seekStep), videoBackSeek, videoInk, func() { showControls(); jump(-seekStep) })
-							ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() { androidProgressSlider(progress, scrubbing, seek, chrome.buffered) })
+							ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() { androidProgressSlider(progress, scrubbing, seek, chrome.buffered, 44) })
 							if chrome.quick > 0 && chrome.quick != seekStep {
 								ui.ButtonBase().Label(fmt.Sprintf("快捷快进 %d 秒", chrome.quick)).Style(s.Height(44), s.MinWidth(40), s.Justify(s.Center)).OnClick(func() { showControls(); jump(chrome.quick) }).Children(func() { ui.Text(fmt.Sprintf("+%ds", chrome.quick)).Style(s.TextColor(videoInk), s.FontSize(12)) })
 							}
@@ -389,9 +402,9 @@ func playbackToggleButton(state *ui.Signal[platformVideoState], wantPlay *ui.Sig
 	})
 }
 
-func androidProgressSlider(progress *ui.Signal[float64], scrubbing *ui.Signal[bool], seek func(), buffered *ui.Signal[int]) {
+func androidProgressSlider(progress *ui.Signal[float64], scrubbing *ui.Signal[bool], seek func(), buffered *ui.Signal[int], height float32) {
 	var start float64
-	slider := ui.SliderBase(progress, 0, 1).Label("播放进度").Style(s.Width(s.Fill), s.Height(44), s.Padding(0, 6))
+	slider := ui.SliderBase(progress, 0, 1).Label("播放进度").Style(s.Width(s.Fill), s.Height(height), s.Padding(0, 6))
 	slider.OnPointer(func(event ui.PointerEvent) {
 		switch event.Kind {
 		case ui.PointerPress:

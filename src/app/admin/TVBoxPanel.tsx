@@ -1,20 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import {
-  BoxRow,
-  BoxSubscription,
-  boxNames,
-  localBox,
-  PhoneApproval,
-} from '@/lib/tvbox';
-import TVBoxPluginApproval from './TVBoxPluginApproval';
+import { boxNames, BoxRow, BoxSubscription, localBox } from '@/lib/tvbox';
 
 import {
   groupPlugins,
+  initialPin,
+  permitsRow,
+  PluginSelection,
   Preview,
   readPreview,
-  initialPin,
 } from './tvbox-preview';
+import { prepareSubscription, QuickSubscription } from './tvbox-quick';
+import TVBoxPluginApproval from './TVBoxPluginApproval';
+const sourcePage = 40;
+const pluginPage = 8;
 const button =
   'rounded-lg border border-white/15 px-3 py-2 text-sm text-zinc-100 hover:bg-white/10 disabled:opacity-40';
 
@@ -30,11 +29,15 @@ export default function TVBoxPanel({
   onBusy?: (busy: boolean) => void;
 }) {
   const [url, setUrl] = useState('');
+  const [manual, setManual] = useState(false);
+  const [confirmation, setConfirmation] = useState<QuickSubscription>();
   const local = url === localBox;
   const [path, setPath] = useState<string[]>([]);
   const [preview, setPreview] = useState<Preview>();
   const [selected, setSelected] = useState<string[]>([]);
   const [checks, setChecks] = useState<Record<string, string>>({});
+  const [checking, setChecking] = useState<AbortController>();
+  useEffect(() => () => checking?.abort(), [checking]);
   const [auto, setAuto] = useState(true);
   const [busy, setLocalBusy] = useState(false);
   function setBusy(value: boolean) {
@@ -45,8 +48,10 @@ export default function TVBoxPanel({
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('');
+  const [sourceLimit, setSourceLimit] = useState(sourcePage);
+  const [pluginLimit, setPluginLimit] = useState(0);
   const [revision, setRevision] = useState(0);
-  const [pins, setPins] = useState<Record<string, PhoneApproval>>({});
+  const [pins, setPins] = useState<Record<string, PluginSelection>>({});
   const skippedWhilePending = useRef(new Set<string>());
   const activePreview = useRef<AbortController>();
   useEffect(() => () => activePreview.current?.abort(), []);
@@ -54,13 +59,15 @@ export default function TVBoxPanel({
     () => groupPlugins(preview?.rows || []),
     [preview?.rows]
   );
+  const pending = useMemo(() => new Set(preview?.pending), [preview?.pending]);
+  const compactPlugins = plugins.size > 3;
   const savedSub = preview
     ? subs.find((s) => s.url === new URL(url).href)
     : undefined;
   function selectPlugin(
     jar: string,
     group: BoxRow[],
-    pin?: PhoneApproval,
+    pin?: PluginSelection,
     automatic = false
   ) {
     setPins((old) => {
@@ -72,7 +79,11 @@ export default function TVBoxPanel({
     const keys = new Set(
       group
         .map((row) => row.key)
-        .filter((key) => !automatic || !skippedWhilePending.current.has(key))
+        .filter(
+          (key) =>
+            !automatic ||
+            (permitsRow(pin, key) && !skippedWhilePending.current.has(key))
+        )
     );
     setSelected((old) =>
       pin
@@ -81,8 +92,14 @@ export default function TVBoxPanel({
     );
   }
   const enabled = (row: BoxRow) =>
-    row.phone ? !!pins[row.phone.jar] : !row.reason;
+    row.phone ? permitsRow(pins[row.phone.jar], row.key) : !row.reason;
   const selectedKeys = new Set(selected);
+  const selectableCount = preview?.rows.filter(enabled).length ?? 0;
+  const pendingCount =
+    preview?.rows.filter((r) => r.phone && pending.has(r.phone.jar)).length ??
+    0;
+  const unavailableCount =
+    (preview?.rows.length ?? 0) - selectableCount - pendingCount;
   const phonePins = Object.entries(pins).filter(([jar]) =>
     plugins.get(jar)?.some((row) => selectedKeys.has(row.key))
   );
@@ -95,7 +112,7 @@ export default function TVBoxPanel({
       .map((row) => row.key) || [];
   const canImport =
     !!preview &&
-    !preview.pending?.length &&
+    !pending.size &&
     selected.length > 0 &&
     preview.rows.filter((row) => selectedKeys.has(row.key) && enabled(row))
       .length === selected.length;
@@ -107,7 +124,18 @@ export default function TVBoxPanel({
     ) || [];
   const usable = rows.filter(enabled).map((r) => r.key);
   const all = usable.length > 0 && usable.every((key) => selectedKeys.has(key));
+  function skipPending() {
+    activePreview.current?.abort();
+    setPreview((old) => {
+      if (!old?.pending?.length) return old;
+      const inspections = { ...old.inspections };
+      for (const jar of old.pending)
+        inspections[jar] = { error: '已跳过，可单独重新识别' };
+      return { ...old, pending: [], inspections };
+    });
+  }
   function reset() {
+    setConfirmation(undefined);
     activePreview.current?.abort();
     skippedWhilePending.current.clear();
     setPins({});
@@ -116,6 +144,55 @@ export default function TVBoxPanel({
     setSelected([]);
     setFilter('');
     setPath([]);
+  }
+  async function addSubscription() {
+    if (busy) return;
+    const controller = new AbortController();
+    activePreview.current = controller;
+    const { signal } = controller;
+    setBusy(true);
+    setError('');
+    setMessage('');
+    setProgress('正在查找可用片源…');
+    try {
+      const plan =
+        confirmation ?? (await prepareSubscription(url, subs, signal));
+      if (!confirmation && Object.keys(plan.pins).length) {
+        setConfirmation(plan);
+        return;
+      }
+      const { skipped, ...payload } = plan;
+      setProgress('正在添加订阅…');
+      const response = await fetch('/api/admin/tvbox', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({ action: 'import', ...payload }),
+      });
+      if (!response.ok)
+        throw new Error((await response.json()).error || '添加失败，请重试');
+      if (signal.aborted) return;
+      setMessage(
+        '已添加 ' +
+          plan.keys.length +
+          ' 个片源' +
+          (skipped
+            ? '，另有 ' + skipped + ' 个未导入，可在手动设置中查看原因'
+            : '')
+      );
+      setConfirmation(undefined);
+      setUrl('');
+      await refresh();
+    } catch (err) {
+      if (signal.aborted) return;
+      setConfirmation(undefined);
+      setError(err instanceof Error ? err.message : '添加失败，请检查订阅地址');
+    } finally {
+      if (!signal.aborted) {
+        setBusy(false);
+        setProgress('');
+      }
+    }
   }
   async function request(
     action: string,
@@ -144,12 +221,16 @@ export default function TVBoxPanel({
     );
     setError('');
     setMessage('');
+    const batch = action === 'check' ? new AbortController() : undefined;
+    let completed = 0;
     try {
-      if (action === 'check') {
+      if (batch) {
+        setChecking(batch);
         for (let i = 0; i < checkable.length; i += 6) {
           setMessage('检测中 ' + i + ' / ' + checkable.length);
           const res = await fetch('/api/admin/tvbox', {
             method: 'POST',
+            signal: batch.signal,
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               action,
@@ -159,8 +240,10 @@ export default function TVBoxPanel({
             }),
           });
           const data = await res.json();
+          if (batch.signal.aborted) throw new Error('已停止检测');
           if (!res.ok) throw new Error(data.error || '检测失败');
           setChecks((old) => ({ ...old, ...data.checks }));
+          completed = Math.min(i + 6, checkable.length);
         }
         setMessage(
           '已检测 ' + checkable.length + ' 个接口，手机插件需在 App 内试播'
@@ -180,7 +263,15 @@ export default function TVBoxPanel({
           auto: nextAuto,
           rowKey,
           keys: selected,
-          pins: action === 'import' ? Object.fromEntries(phonePins) : undefined,
+          pins:
+            action === 'import'
+              ? Object.fromEntries(
+                  phonePins.map(([jar, { sha256, hosts }]) => [
+                    jar,
+                    { sha256, hosts },
+                  ])
+                )
+              : undefined,
           version: preview?.version,
         }),
       });
@@ -192,11 +283,13 @@ export default function TVBoxPanel({
         const saved = subs.find((s) => s.url === new URL(target).href);
         skippedWhilePending.current.clear();
         const groups = groupPlugins(snapshot.rows);
-        const restored: Record<string, PhoneApproval> = {};
+        const restored: Record<string, PluginSelection> = {};
         groups.forEach((group, jar) => {
           const pin = initialPin(group, snapshot.inspections?.[jar], saved);
           if (pin) restored[jar] = pin;
         });
+        setSourceLimit(sourcePage);
+        setPluginLimit(0);
         setRevision((value) => value + 1);
         setAuto(target !== localBox && (saved?.auto ?? true));
         setUrl(target);
@@ -209,7 +302,9 @@ export default function TVBoxPanel({
           snapshot.rows
             .filter(
               (r) =>
-                (r.phone ? !!restored[r.phone.jar] : !r.reason) &&
+                (r.phone
+                  ? permitsRow(restored[r.phone.jar], r.key)
+                  : !r.reason) &&
                 (saved
                   ? saved.keys.includes(r.reuse?.key ?? r.key)
                   : target !== localBox)
@@ -265,27 +360,62 @@ export default function TVBoxPanel({
       await refresh();
     } catch (err) {
       if (previewRequest?.signal.aborted) return;
+      if (batch?.signal.aborted) {
+        setMessage('已停止检测，完成 ' + completed + ' / ' + checkable.length);
+        return;
+      }
       setMessage('');
       setError(err instanceof Error ? err.message : '操作失败');
       if (action === 'refresh') await refresh();
     } finally {
+      if (batch) setChecking(undefined);
       setProgress('');
       setBusy(false);
     }
   }
   return (
     <section className='mb-5 rounded-xl border border-white/10 bg-white/[0.025] p-4 text-zinc-100'>
-      <h3 className='font-semibold'>添加 TVBox 源</h3>
+      <div className='flex items-center justify-between gap-2'>
+        <h3 className='font-semibold'>添加 TVBox 订阅</h3>
+        <button
+          type='button'
+          disabled={busy}
+          className='text-sm text-zinc-400 hover:text-white'
+          onClick={() => {
+            reset();
+            if (local) setUrl('');
+            setError('');
+            setMessage('');
+            setManual(!manual);
+          }}
+        >
+          {manual ? '返回一键添加' : '手动设置'}
+        </button>
+      </div>
       <p className='mt-2 text-sm text-zinc-400'>
-        粘贴 TVBox
-        地址后自动预览。新订阅默认全选可用片源和建议域名，多仓请先选择仓库。
+        {manual
+          ? '预览后可自选片源、仓库和更新方式。'
+          : '粘贴订阅地址即可，自动添加可用片源并开启定时更新。'}
       </p>
+      {checking && (
+        <div className='mt-3 flex items-center justify-between gap-2 text-sm'>
+          <span role='status'>{message}</span>
+          <button
+            type='button'
+            className={button}
+            onClick={() => checking.abort()}
+          >
+            停止检测
+          </button>
+        </div>
+      )}
       <fieldset disabled={busy} className='mt-4 min-w-0 space-y-4 text-sm'>
         <form
           className='flex flex-col gap-2 sm:flex-row'
           onSubmit={(e) => {
             e.preventDefault();
-            void request('preview');
+            if (manual) void request('preview');
+            else void addSubscription();
           }}
         >
           <input
@@ -296,6 +426,7 @@ export default function TVBoxPanel({
             autoComplete='off'
             value={local ? '' : url}
             onPaste={(event) => {
+              if (!manual) return;
               const input = event.currentTarget;
               if (
                 input.value &&
@@ -327,9 +458,9 @@ export default function TVBoxPanel({
             type='submit'
             className='rounded-lg bg-red-600 px-4 py-2 font-medium text-white hover:bg-red-500 disabled:opacity-40'
           >
-            预览订阅
+            {manual ? '预览订阅' : confirmation ? '信任并添加' : '添加订阅'}
           </button>
-          {hasLegacy && (
+          {manual && hasLegacy && (
             <button
               type='button'
               className={button}
@@ -339,6 +470,48 @@ export default function TVBoxPanel({
             </button>
           )}
         </form>
+        {confirmation && (
+          <div className='space-y-2 rounded-lg bg-white/5 p-3 text-sm'>
+            {subs.some((sub) => sub.url === confirmation.url) && (
+              <p>
+                将为已有订阅补充 {confirmation.keys.length}{' '}
+                个未导入的手机片源，保留原有设置。
+              </p>
+            )}
+            <p>
+              此订阅包含手机插件。开启本地爬虫的 Android
+              手机会运行这些插件，请仅添加信任的订阅。
+            </p>
+            {Object.values(confirmation.pins).some((pin) => pin.devicePin) && (
+              <p className='text-amber-300'>
+                部分插件将由手机首次使用时下载并信任该版本，后续变更会被拦截。
+              </p>
+            )}
+            <details className='text-xs text-zinc-400'>
+              <summary className='cursor-pointer'>查看来源和联网范围</summary>
+              <p className='mt-2 break-all'>
+                {new URL(confirmation.url).hostname}
+              </p>
+              <p className='break-all'>
+                插件来源：
+                {Array.from(
+                  new Set(
+                    Object.keys(confirmation.pins).map(
+                      (jar) => new URL(jar).hostname
+                    )
+                  )
+                ).join('、')}
+              </p>
+              <p className='break-all'>
+                {Array.from(
+                  new Set(
+                    Object.values(confirmation.pins).flatMap((pin) => pin.hosts)
+                  )
+                ).join('、') || '未授权插件联网'}
+              </p>
+            </details>
+          </div>
+        )}
         {busy && !message && (
           <p role='status'>{progress || '正在处理，请稍候…'}</p>
         )}
@@ -347,7 +520,7 @@ export default function TVBoxPanel({
             {error}
           </p>
         )}
-        {message && <p role='status'>{message}</p>}
+        {message && !checking && <p role='status'>{message}</p>}
         {path.length > 0 && (
           <button
             type='button'
@@ -386,11 +559,25 @@ export default function TVBoxPanel({
                 </p>
               </div>
             )}
-            {!!preview.pending?.length && (
-              <p role='status' className='text-xs text-zinc-400'>
-                还有 {preview.pending.length}{' '}
-                个插件正在识别，完成后自动选中可用项。
-              </p>
+            <div className='flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400'>
+              <span>共 {preview.rows.length} 个源</span>
+              <span className='text-zinc-100'>已选 {selected.length} 个</span>
+              {unavailableCount > 0 && (
+                <span className='text-amber-300'>
+                  未就绪 {unavailableCount} 个
+                </span>
+              )}
+            </div>
+            {pending.size > 0 && (
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <span role='status' className='text-xs text-zinc-400'>
+                  插件识别中 {plugins.size - pending.size} / {plugins.size}
+                  ，还有 {pendingCount} 个源待确认
+                </span>
+                <button type='button' className={button} onClick={skipPending}>
+                  跳过剩余插件
+                </button>
+              </div>
             )}
             {phonePins.length > 0 && (
               <div className='space-y-1 text-xs leading-5 text-amber-300'>
@@ -446,43 +633,70 @@ export default function TVBoxPanel({
               仅导入可信来源。重复导入会合并，取消勾选不会删除已有源。导入后可在下方片源列表中启用或停用。
             </p>
             {plugins.size > 0 && (
-              <div className='space-y-3'>
-                <h4 className='font-semibold'>Android 本地爬虫</h4>
+              <details
+                key={revision}
+                className='space-y-3'
+                open={!compactPlugins}
+                onToggle={(e) => {
+                  if (e.currentTarget.open)
+                    setPluginLimit((old) => Math.max(old, pluginPage));
+                }}
+              >
+                <summary className='cursor-pointer font-semibold'>
+                  Android 本地爬虫 · {plugins.size} 个插件
+                  <span className='ml-2 text-xs font-normal text-zinc-400'>
+                    查看或调整授权
+                  </span>
+                </summary>
                 <p className='text-xs leading-5 text-zinc-400'>
                   请核实插件来源，自动识别无法判断代码是否安全。手机需开启「片源直连」和「TVBox
                   本地爬虫」。
                 </p>
-                {Array.from(plugins, ([jar, group]) => (
-                  <TVBoxPluginApproval
-                    key={JSON.stringify([
-                      revision,
-                      jar,
-                      preview.inspections?.[jar],
-                    ])}
-                    jar={jar}
-                    rows={group}
-                    pending={!!preview.pending?.includes(jar)}
-                    inspection={preview.inspections?.[jar]}
-                    approved={pins[jar]}
-                    previous={group
-                      .map((r) => savedSub?.android?.[r.key])
-                      .find(Boolean)}
-                    setBusy={setBusy}
-                    onTrust={(pin) => selectPlugin(jar, group, pin)}
-                    onHosts={(pin) =>
-                      setPins((old) => ({ ...old, [jar]: pin }))
-                    }
-                    onInspect={() =>
-                      void request('inspect', url, auto, [], group[0].key)
-                    }
-                  />
-                ))}
-              </div>
+                {Array.from(plugins)
+                  .slice(0, compactPlugins ? pluginLimit : plugins.size)
+                  .map(([jar, group]) => (
+                    <TVBoxPluginApproval
+                      key={JSON.stringify([
+                        revision,
+                        jar,
+                        preview.inspections?.[jar],
+                      ])}
+                      jar={jar}
+                      rows={group}
+                      pending={pending.has(jar)}
+                      inspection={preview.inspections?.[jar]}
+                      approved={pins[jar]}
+                      previous={group
+                        .map((r) => savedSub?.android?.[r.key])
+                        .find(Boolean)}
+                      setBusy={setBusy}
+                      onTrust={(pin) => selectPlugin(jar, group, pin)}
+                      onHosts={(pin) =>
+                        setPins((old) => ({ ...old, [jar]: pin }))
+                      }
+                      onInspect={() =>
+                        void request('inspect', url, auto, [], group[0].key)
+                      }
+                    />
+                  ))}
+                {compactPlugins && pluginLimit < plugins.size && (
+                  <button
+                    type='button'
+                    className={button}
+                    onClick={() => setPluginLimit((n) => n + pluginPage)}
+                  >
+                    显示更多插件
+                  </button>
+                )}
+              </details>
             )}
             <div className='flex flex-wrap items-center gap-3'>
               <input
                 value={filter}
-                onChange={(e) => setFilter(e.target.value)}
+                onChange={(e) => {
+                  setFilter(e.target.value);
+                  setSourceLimit(sourcePage);
+                }}
                 placeholder='筛选名称或类型'
                 aria-label='筛选订阅源'
                 className='min-w-0 flex-1 rounded-lg bg-black/20 px-3 py-2'
@@ -493,7 +707,7 @@ export default function TVBoxPanel({
                 disabled={!usable.length}
                 onClick={() => {
                   for (const row of rows) {
-                    if (row.phone && preview.pending?.includes(row.phone.jar)) {
+                    if (row.phone && pending.has(row.phone.jar)) {
                       if (all) skippedWhilePending.current.add(row.key);
                       else skippedWhilePending.current.delete(row.key);
                     }
@@ -509,7 +723,10 @@ export default function TVBoxPanel({
               </button>
             </div>
             <div className='max-h-72 divide-y divide-white/5 overflow-y-auto'>
-              {rows.map((row) => (
+              {!rows.length && (
+                <p className='py-3 text-center text-zinc-400'>没有匹配的片源</p>
+              )}
+              {rows.slice(0, sourceLimit).map((row) => (
                 <div key={row.key} className='py-2'>
                   <label className='flex items-center gap-3'>
                     <input
@@ -557,7 +774,9 @@ export default function TVBoxPanel({
                   )}
                   {row.phone ? (
                     <p className='ml-6 break-all text-xs text-zinc-400'>
-                      {enabled(row)
+                      {pending.has(row.phone.jar)
+                        ? '等待插件识别'
+                        : enabled(row)
                         ? '仅 Android 本地运行'
                         : '请先识别并选中插件'}{' '}
                       · {new URL(row.phone.jar).hostname}
@@ -571,6 +790,15 @@ export default function TVBoxPanel({
                   )}
                 </div>
               ))}
+              {sourceLimit < rows.length && (
+                <button
+                  type='button'
+                  className={button + ' w-full'}
+                  onClick={() => setSourceLimit((n) => n + sourcePage)}
+                >
+                  显示更多片源（已显示 {sourceLimit} / {rows.length}）
+                </button>
+              )}
             </div>
           </>
         )}
@@ -586,7 +814,11 @@ export default function TVBoxPanel({
               <button
                 type='button'
                 className='break-all text-left hover:underline'
-                onClick={() => request('preview', sub.url)}
+                onClick={() => {
+                  setManual(true);
+                  setConfirmation(undefined);
+                  void request('preview', sub.url);
+                }}
               >
                 {sub.url === localBox
                   ? '本地 TVBox 列表'
@@ -596,6 +828,9 @@ export default function TVBoxPanel({
                 {sub.keys.length} 个源 ·{' '}
                 {sub.android &&
                   '手机插件 ' + Object.keys(sub.android).length + ' 个 · '}
+                {sub.android &&
+                  Object.values(sub.android).some((pin) => pin.devicePin) &&
+                  '含手机首次下载 · '}
                 {new Date(sub.checked).toLocaleString()}
               </p>
               {sub.problem && (

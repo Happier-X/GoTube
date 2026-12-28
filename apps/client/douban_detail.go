@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,6 +68,10 @@ func (speeds sourceSpeeds) pick(items []searchResult, title, year string) (searc
 	if len(candidates) == 0 {
 		return searchResult{}, false
 	}
+	return speeds.rankSources(candidates, year), true
+}
+
+func (speeds sourceSpeeds) rankSources(candidates []searchResult, year string) searchResult {
 	now := time.Now()
 	slices.SortStableFunc(candidates, func(a, b searchResult) int {
 		yearA, yearB := 0, 0
@@ -93,7 +98,7 @@ func (speeds sourceSpeeds) pick(items []searchResult, title, year string) (searc
 		}
 		return len(b.Episodes) - len(a.Episodes)
 	})
-	return candidates[0], true
+	return candidates[0]
 }
 
 type catalogCard struct {
@@ -187,11 +192,17 @@ func (a *app) catalogDetail(id string, initial doubanInfo, active func() bool) {
 			}
 			switch {
 			case err != nil:
+				if runtime.GOOS == "android" {
+					a.androidPlaybackLoadingHeader(nil)
+				}
 				ui.Column().Style(pageStyle).Children(func() {
 					ui.Text(humanError(err)).Style(dangerStyle)
 					ui.Button("重试").Style(touchStyle).OnClick(func() { reload.Set(reload.Peek() + 1) })
 				})
 			case data == nil:
+				if runtime.GOOS == "android" {
+					a.watchLoading("", nil)
+				}
 				ui.Text("正在加载详情…").Style(mutedStyle, s.Padding(16))
 			default:
 				a.matchCatalogSource(id, info, active)
@@ -226,8 +237,22 @@ func (a *app) matchCatalogSource(id string, info *ui.Signal[*doubanInfo], active
 	searching := ui.NewSignal(true)
 	expanded := ui.NewSignal(false)
 	sources := ui.NewSignalFunc([]searchResult(nil), nil)
+	targetID, _ := strconv.ParseInt(id, 10, 64)
 	choose := func(item searchResult) {
 		data := info.Peek()
+		if runtime.GOOS == "android" {
+			if !active() {
+				return
+			}
+			if targetID > 0 {
+				item.DoubanID = targetID
+			}
+			if knownYear(data.Year) {
+				item.Year = data.Year
+			}
+			a.router.Replace(watchPath(item, false))
+			return
+		}
 		item.Title = title
 		item.Poster = firstNonempty(data.posterURL(), item.Poster)
 		item.Year = firstNonempty(data.Year, item.Year)
@@ -239,6 +264,14 @@ func (a *app) matchCatalogSource(id string, info *ui.Signal[*doubanInfo], active
 		result.Set(&item)
 	}
 	ui.Dynamic(func() {
+		if runtime.GOOS == "android" {
+			if searching.Get() {
+				a.watchLoading(title, nil)
+				ui.Text("正在匹配片源…").Style(mutedStyle, s.Padding(0, 16))
+				return
+			}
+			a.androidPlaybackLoadingHeader(nil)
+		}
 		if detail := result.Get(); detail != nil {
 			a.renderDetail(detail, info, expanded, active, func() {
 				ui.Dynamic(func() { sourceChoices(detail, sources.Get(), choose) })
@@ -270,7 +303,6 @@ func (a *app) matchCatalogSource(id string, info *ui.Signal[*doubanInfo], active
 			cancelWait()
 		}
 	})
-	targetID, _ := strconv.ParseInt(id, 10, 64)
 	// Show an exact match as soon as it is usable. Later batches only add
 	// choices, never reset the episode list or a user's explicit selection.
 	update := func(matches []searchResult, done bool) {
@@ -285,7 +317,13 @@ func (a *app) matchCatalogSource(id string, info *ui.Signal[*doubanInfo], active
 			return
 		}
 		data := info.Peek()
-		best, ok := a.api.speeds.pick(matches, title, data.Year)
+		var best searchResult
+		var ok bool
+		if runtime.GOOS == "android" {
+			best, ok = a.api.speeds.watchSource(matches, searchResult{Title: title, Year: data.Year, DoubanID: targetID})
+		} else {
+			best, ok = a.api.speeds.pick(matches, title, data.Year)
+		}
 		if !ok {
 			return
 		}
@@ -318,7 +356,7 @@ func (a *app) matchCatalogSource(id string, info *ui.Signal[*doubanInfo], active
 		_ = client.streamScoped(ctx, title, false, func(batch []searchResult) {
 			var valid []searchResult
 			for _, v := range batch {
-				if catalogCandidate(v, target, targetID) {
+				if catalogCandidate(v, target, targetID) || (runtime.GOOS == "android" && spiderKey.MatchString(v.Source) && v.ID != "" && titleKey(title) == titleKey(v.Title)) {
 					valid = append(valid, v)
 				}
 			}

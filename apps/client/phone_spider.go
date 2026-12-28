@@ -15,13 +15,15 @@ import (
 )
 
 type phoneSpider struct {
-	Engine  string   `json:"engine,omitempty"`
-	Jar     string   `json:"jar"`
-	SHA256  string   `json:"sha256"`
-	Spider  string   `json:"spider"`
-	SiteKey string   `json:"siteKey"`
-	Ext     string   `json:"ext"`
-	Hosts   []string `json:"hosts"`
+	Engine    string `json:"engine,omitempty"`
+	Jar       string `json:"jar"`
+	SHA256    string `json:"sha256"`
+	DevicePin bool   `json:"devicePin,omitempty"`
+	pinSite   string
+	Spider    string   `json:"spider"`
+	SiteKey   string   `json:"siteKey"`
+	Ext       string   `json:"ext"`
+	Hosts     []string `json:"hosts"`
 }
 type spiderEpisode struct{ flag, id, pin string }
 type spiderRunner func(context.Context, phoneSpider, string, string, string) (string, error)
@@ -39,10 +41,22 @@ func (c *apiClient) spiderEnabled() bool {
 		c.playbackSettings.loadSettings().TrustedSpiderSite == c.base
 }
 
+func (c *apiClient) devicePinsEnabled() bool {
+	return c.spiderEnabled() && c.playbackSettings.loadSettings().DevicePinSite == c.base
+}
+
+func (c *apiClient) spiderParams() string {
+	if c.devicePinsEnabled() {
+		return "spider=1&js=1&devicePin=1"
+	}
+	return "spider=1&js=1"
+}
+
 func (c *apiClient) resetSpiderPlan() {
 	if d := c.direct; d != nil {
 		d.mu.Lock()
 		defer d.mu.Unlock()
+		d.cancelDetailsLocked()
 		d.plan = nil
 		d.expires = time.Time{}
 		clear(d.cache)
@@ -54,7 +68,14 @@ func (c *apiClient) resetSpiderPlan() {
 func (s cmsSite) validSpider() bool {
 	p := s.Plugin
 	if p == nil || !spiderKey.MatchString(s.Key) || s.API != "" || !spiderClass.MatchString(p.Spider) ||
-		!spiderDigest.MatchString(p.SHA256) || len(p.Hosts) > 12 || len(p.SiteKey) > 1024 || len(p.Ext) > 16384 || len(p.Jar) > 4096 {
+		len(p.Hosts) > 12 || len(p.SiteKey) > 1024 || len(p.Ext) > 16384 || len(p.Jar) > 4096 {
+		return false
+	}
+	if p.DevicePin {
+		if p.SHA256 != "" || p.pinSite == "" {
+			return false
+		}
+	} else if !spiderDigest.MatchString(p.SHA256) {
 		return false
 	}
 	kind := "jar"
@@ -183,8 +204,62 @@ func (c *apiClient) spiderSummary() string {
 	return strings.Join(rows, "\n")
 }
 
-func nativeSpider(ctx context.Context, p phoneSpider, op, value, flag string) (string, error) {
-	var result struct{ Data, Issue string }
+type spiderPreloadKey struct{}
+
+func (d *directCatalog) warmCandidate(now time.Time) *cmsSite {
+	if !d.wifiReady || d.preparedPlugin || d.plan == nil || !now.Before(d.expires) {
+		return nil
+	}
+	var best *cmsSite
+	var bestCost time.Duration
+	for i := range d.plan.Sources {
+		s := &d.plan.Sources[i]
+		v := d.ranking[s.Key]
+		if s.Plugin == nil || s.Plugin.DevicePin || v.Failed || v.Start <= 0 || v.recentStalls(now) > 0 || !recent(now, v.Updated, 30*time.Minute) || !s.validSpider() {
+			continue
+		}
+		// Give frequent, recent sources a bounded advantage without hiding stalls.
+		agePenalty := now.Sub(v.Updated) / (time.Minute / (50 * time.Millisecond))
+		usageBonus := time.Duration(min(v.Plays, 8)) * 100 * time.Millisecond
+		cost := d.ranking.cost(s.Key, now) + agePenalty - usageBonus
+		if best == nil || cost < bestCost {
+			best, bestCost = s, cost
+		}
+	}
+	return best
+}
+
+// At most one recently played, owner-pinned artifact per signed-in session.
+// No plugin code or title search is executed during preparation.
+func (c *apiClient) preparePluginLocked() {
+	d := c.direct
+	site := d.warmCandidate(time.Now())
+	if site == nil || !c.spiderEnabled() || !c.playbackSettings.loadSettings().NextEpisodePreCache {
+		return
+	}
+	plan := d.plan
+	d.preparedPlugin = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		d.mu.Lock()
+		current := d.plan == plan && d.wifiReady
+		d.mu.Unlock()
+		if current && c.spiderEnabled() && c.playbackSettings.loadSettings().NextEpisodePreCache {
+			_, _ = d.invokeSpider(ctx, plan, *site, "warm", "", "")
+		}
+	}()
+}
+
+func foregroundSpider(ctx context.Context, op string) bool {
+	return (op == "detail" || op == "play") && ctx.Value(spiderPreloadKey{}) == nil
+}
+
+func (d *directCatalog) nativeSpider(ctx context.Context, p phoneSpider, op, value, flag string) (string, error) {
+	var result struct {
+		Data, Issue string
+		Workers     int
+	}
 	budget := int64(22000)
 	if until, ok := ctx.Deadline(); ok {
 		budget = time.Until(until).Milliseconds() - 200
@@ -193,13 +268,20 @@ func nativeSpider(ctx context.Context, p phoneSpider, op, value, flag string) (s
 		}
 	}
 	err := mygo.Native(moonAndroidPlugin).Call(ctx, "tvBoxSpider", map[string]any{
-		"plugin": p, "op": op, "value": value, "flag": flag, "budget": budget,
+		"plugin": p, "op": op, "value": value, "flag": flag, "budget": budget, "pinSite": p.pinSite,
+		"foreground": foregroundSpider(ctx, op),
 	}, &result)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
 	if err != nil {
 		return "", spiderIssue("process")
+	}
+	// Thermal and power-saving limits can change without a network event.
+	if result.Workers > 0 {
+		d.mu.Lock()
+		d.spiderWorkers = min(result.Workers, cap(d.spiderSlots))
+		d.mu.Unlock()
 	}
 	if result.Issue != "" {
 		return "", spiderIssue(result.Issue)
@@ -213,12 +295,17 @@ func (d *directCatalog) invokeSpider(ctx context.Context, p *cmsPlan, s cmsSite,
 	if !s.validSpider() || len(value) > 8192 || len(flag) > 512 {
 		return "", errSpider
 	}
+	// Keep user playback independent of searches and next-episode preloads.
+	slots := d.spiderSlots
+	if foregroundSpider(ctx, op) {
+		slots = d.spiderPlayback
+	}
 	select {
 	case <-ctx.Done():
 		return "", ctx.Err()
-	case d.spiderSlots <- struct{}{}:
+	case slots <- struct{}{}:
 	}
-	defer func() { <-d.spiderSlots }()
+	defer func() { <-slots }()
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -274,6 +361,7 @@ func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, f
 		item := v.result(s)
 		if field == "ids" {
 			flags := strings.Split(v.From, "$$$")
+			var alternatives []spiderLine
 			for line, group := range strings.Split(play, "$$$") {
 				flag := ""
 				if line < len(flags) {
@@ -292,7 +380,10 @@ func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, f
 						continue
 					}
 					eps = append(eps, spiderEpisode{flag, id, pin})
-					titles = append(titles, firstNonempty(name, strconv.Itoa(len(eps))))
+					titles = append(titles, strings.TrimSpace(name))
+				}
+				if len(eps) > 0 && len(alternatives) < 16 {
+					alternatives = append(alternatives, spiderLine{titles, eps})
 				}
 				if len(eps) > len(item.spiderEpisodes) {
 					item.spiderEpisodes = eps
@@ -302,7 +393,9 @@ func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, f
 			if len(item.spiderEpisodes) == 0 {
 				continue
 			}
+			item.matchSpiderBackup(alternatives)
 			for i := range item.spiderEpisodes {
+				item.EpisodeTitles[i] = firstNonempty(item.EpisodeTitles[i], strconv.Itoa(i+1))
 				item.Episodes = append(item.Episodes, "tvbox-local:"+strconv.Itoa(i))
 			}
 		}
@@ -315,6 +408,53 @@ func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, f
 		return nil, errSpider
 	}
 	return out, nil
+}
+
+type spiderLine struct {
+	titles   []string
+	episodes []spiderEpisode
+}
+
+// Match explicit, unique labels before synthesizing display numbers.
+func uniqueSpiderLabels(titles []string) map[string]int {
+	keys := make(map[string]int, len(titles))
+	line := searchResult{EpisodeTitles: titles}
+	for i := range titles {
+		key := episodeKey(line, i)
+		if key == "" {
+			continue
+		}
+		if _, exists := keys[key]; exists {
+			keys[key] = -1
+		} else {
+			keys[key] = i
+		}
+	}
+	return keys
+}
+
+func (item *searchResult) matchSpiderBackup(lines []spiderLine) {
+	if len(lines) < 2 {
+		return
+	}
+	primary := uniqueSpiderLabels(item.EpisodeTitles)
+	for _, line := range lines {
+		if &line.episodes[0] == &item.spiderEpisodes[0] {
+			continue
+		}
+		for key, j := range uniqueSpiderLabels(line.titles) {
+			i, ok := primary[key]
+			if !ok || i < 0 || j < 0 || line.episodes[j] == item.spiderEpisodes[i] {
+				continue
+			}
+			if item.spiderBackup == nil {
+				item.spiderBackup = make([]spiderEpisode, len(item.spiderEpisodes))
+			}
+			if item.spiderBackup[i].id == "" {
+				item.spiderBackup[i] = line.episodes[j]
+			}
+		}
+	}
 }
 
 func (c *apiClient) resolvePhoneSpider(ctx context.Context, item *searchResult, index int) (err error) {
@@ -336,29 +476,60 @@ func (c *apiClient) resolvePhoneSpider(ctx context.Context, item *searchResult, 
 			defer d.mu.Unlock()
 			if p == d.plan && ctx.Err() == nil {
 				d.recordSpiderLocked(s, err)
+				key := phoneKey(s.Key, ep.pin, "ids", item.ID)
+				entry := d.cache[key]
+				if len(entry.items) == 1 && index < len(entry.items[0].spiderEpisodes) && entry.items[0].spiderEpisodes[index] == ep {
+					if err != nil {
+						delete(d.cache, key)
+					} else {
+						entry.playedEpisode = index + 1
+						entry.firstPlay = time.Time{}
+						d.cache[key] = entry
+					}
+				}
 			}
 		}()
 		request, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		data, err := c.direct.invokeSpider(request, p, s, "play", ep.id, ep.flag)
+		media, err := c.spiderMedia(request, p, s, ep)
+		switch err {
+		case spiderIssue("play"), spiderIssue("call"), spiderIssue("reply"):
+			if index < len(item.spiderBackup) && request.Err() == nil && c.spiderEnabled() {
+				backup := item.spiderBackup[index]
+				if backup.id != "" && backup.pin == ep.pin {
+					media, err = c.spiderMedia(request, p, s, backup)
+				}
+			}
+		}
 		if err != nil {
 			return err
 		}
-		var result struct {
-			URL   string
-			Parse cmsValue
-			Jx    cmsValue
-		}
-		if json.Unmarshal([]byte(data), &result) != nil || (result.Parse != "" && result.Parse != "0") ||
-			(result.Jx != "" && result.Jx != "0") || !cmsMediaURL(result.URL) {
-			return spiderIssue("play")
-		}
-		u, _ := url.Parse(result.URL)
-		if !spiderDomain.MatchString(strings.ToLower(u.Hostname())) || u.Port() != "" || !c.spiderEnabled() {
-			return errSpider
-		}
-		item.Episodes[index] = result.URL
+		item.Episodes[index] = media
 		return nil
 	}
 	return errSpider
+}
+
+func (c *apiClient) spiderMedia(ctx context.Context, p *cmsPlan, s cmsSite, ep spiderEpisode) (string, error) {
+	data, err := c.direct.invokeSpider(ctx, p, s, "play", ep.id, ep.flag)
+	if err != nil {
+		return "", err
+	}
+	var result struct {
+		URL   string
+		Parse cmsValue
+		Jx    cmsValue
+	}
+	if json.Unmarshal([]byte(data), &result) != nil || (result.Parse != "" && result.Parse != "0") ||
+		(result.Jx != "" && result.Jx != "0") || !cmsMediaURL(result.URL) {
+		return "", spiderIssue("play")
+	}
+	u, _ := url.Parse(result.URL)
+	c.direct.mu.Lock()
+	current := c.direct.plan == p
+	c.direct.mu.Unlock()
+	if !current || ctx.Err() != nil || !spiderDomain.MatchString(strings.ToLower(u.Hostname())) || u.Port() != "" || !c.spiderEnabled() {
+		return "", errSpider
+	}
+	return result.URL, nil
 }

@@ -53,6 +53,7 @@ class MoonAndroidPlugin : MyGoPlugin {
                 else -> "other"
             }
             PluginHost.emit("moonandroid", "videoNetwork", JSONObject()
+                .put("spiderWorkers", SpiderServiceBase.tuneWorkers(activity))
                 .put("kind", kind).put("preload", canPreloadVideo(caps)))
         }
         if (networkOwner !== activity) {
@@ -349,8 +350,14 @@ class MoonAndroidPlugin : MyGoPlugin {
             "tvBoxSpider" -> {
                 val app = PluginHost.activity?.applicationContext
                     ?: return reply.failure(PluginFailure("NoActivity", "No activity"))
+                if (args.optString("op") == "warm") {
+                    val cm = app.getSystemService(ConnectivityManager::class.java)
+                    if (cm == null || !canPreloadVideo(cm.getNetworkCapabilities(cm.activeNetwork)))
+                        return reply.success(JSONObject().put("issue", "busy"))
+                }
                 SpiderServiceBase.run(app, args) { result, issue ->
-                    reply.success(JSONObject().put("data", result ?: "").put("issue", issue))
+                    reply.success(JSONObject().put("data", result ?: "").put("issue", issue)
+                        .put("workers", SpiderServiceBase.workerLimit()))
                 }
                 return
             }

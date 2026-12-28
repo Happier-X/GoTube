@@ -36,10 +36,13 @@ type BoxOptions = {
   noRedirect?: boolean;
   ua?: string;
   timeout?: number;
+  signal?: AbortSignal;
   limit?: number;
 };
+export class BoxAccessError extends Error {}
+
 export async function boxResponse(url: string, opts: BoxOptions = {}) {
-  const signal = AbortSignal.timeout(opts.timeout ?? 8000);
+  const signal = opts.signal ?? AbortSignal.timeout(opts.timeout ?? 8000);
 
   for (let hop = 0; hop <= 3; hop++) {
     if (
@@ -49,7 +52,7 @@ export async function boxResponse(url: string, opts: BoxOptions = {}) {
           process.env.CF_PAGES !== '1' &&
           !(await validateProxyUrlServerSide(url))))
     )
-      throw new Error('地址不可访问或不属于公网');
+      throw new BoxAccessError('地址不可访问或不属于公网');
     const res = await fetch(url, {
       signal,
       redirect: 'manual',
@@ -70,6 +73,8 @@ export async function boxResponse(url: string, opts: BoxOptions = {}) {
     }
     if (!res.ok || !res.body) {
       await res.body?.cancel();
+      if (opts.noRedirect && res.status >= 300 && res.status < 400)
+        throw new BoxAccessError('插件地址不支持重定向');
       throw new Error('请求失败 HTTP ' + res.status);
     }
     return { res, url };

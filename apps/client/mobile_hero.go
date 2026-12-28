@@ -146,7 +146,7 @@ func (a *app) bannerCarousel(items []homeBanner) {
 			a.featured = b
 			a.router.Push("/featured")
 		}
-		hero := ui.Box().Label("首页轮播").Style(s.Width(s.Fill), s.Dynamic(func() s.Attr { return s.Height(min(356, max(228, view.Size().Get().Width*0.66))) }), s.Shrink(0), s.Overflow(s.Clip), s.Background(s.Palette.Surface))
+		hero := ui.ButtonBase().Label("播放推荐影片").OnClick(open).Style(s.Width(s.Fill), s.Dynamic(func() s.Attr { return s.Height(min(356, max(228, view.Size().Get().Width*0.66))) }), s.Shrink(0), s.Overflow(s.Clip), s.Background(s.Palette.Surface))
 		rotateBanner(items, slide, hero.InView(ui.InViewOptions{}), func(url string) ui.Reader[ui.ImageSource] {
 			return netimage.Load(url, netimage.Options{MaxSide: bannerMaxSide})
 		})
@@ -163,8 +163,8 @@ func (a *app) bannerCarousel(items []homeBanner) {
 				if b.meta != "" {
 					ui.Text(b.meta).Style(s.FontSize(13), s.SingleLine(true), s.TextColor(s.Hex("#e2e5eb")))
 				}
-				ui.ButtonBase().Label("查看详情").OnClick(open).Style(s.AlignSelf(s.Start), s.Height(38), s.Padding(0, 16), s.Justify(s.Center), s.Radius(9), s.Background(s.Hex("#e50914"))).Children(func() {
-					ui.Text("▶  查看详情").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Hex("#ffffff")))
+				ui.Box().Style(s.AlignSelf(s.Start), s.Height(38), s.Padding(0, 16), s.Justify(s.Center), s.Radius(9), s.Background(s.Hex("#e50914"))).Children(func() {
+					ui.Text("▶  播放").Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Hex("#ffffff")))
 				})
 			})
 		})

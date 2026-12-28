@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
+	"math/bits"
 	"slices"
 	"time"
 
@@ -18,10 +20,30 @@ type sourceSpeed struct {
 	Failed    bool
 	Stalls    int
 	LastStall time.Time
+	Plays     uint8
+	Stalled   uint16
 }
 type sourceSpeeds map[string]sourceSpeed
 
 const unknownStart = 3 * time.Second
+
+// Only shorten the head start on evidence from the current network.
+func (s sourceSpeeds) backupDelay(source string, now time.Time) time.Duration {
+	v := s[source]
+	if v.Failed && recent(now, v.Updated, 5*time.Minute) {
+		return 300 * time.Millisecond
+	}
+	if v.recentStalls(now) > 0 || v.Plays >= 2 && s.cost(source, now) > unknownStart {
+		return 600 * time.Millisecond
+	}
+	return androidHedgeAfter
+}
+
+func (s sourceSpeeds) reliableBackup(source string, now time.Time) bool {
+	v := s[source]
+	return !v.Failed && v.Start > 0 && v.Plays >= 2 && recent(now, v.Updated, 30*time.Minute) &&
+		v.recentStalls(now) == 0 && s.cost(source, now) < unknownStart
+}
 
 func (a *app) bindVideoNetwork() {
 	c := a.api
@@ -29,11 +51,21 @@ func (a *app) bindVideoNetwork() {
 	plugin := mygo.Native(moonAndroidPlugin)
 	off := plugin.On("videoNetwork", func(raw []byte) {
 		var event struct {
-			Kind    string
-			Preload bool
+			Kind          string
+			Preload       bool
+			SpiderWorkers int
 		}
 		if a.api == c && json.Unmarshal(raw, &event) == nil {
 			c.switchNetwork(event.Kind)
+			if d := c.direct; d != nil {
+				d.mu.Lock()
+				if event.SpiderWorkers > 0 {
+					d.spiderWorkers = min(event.SpiderWorkers, cap(d.spiderSlots))
+				}
+				d.wifiReady = event.Kind == "wifi" && event.Preload
+				c.preparePluginLocked()
+				d.mu.Unlock()
+			}
 			a.setPreloadWifi(event.Kind == "wifi" && event.Preload)
 		}
 	})
@@ -68,6 +100,17 @@ func (c *apiClient) switchNetwork(kind string) {
 	c.speeds = c.otherSpeeds[kind]
 	delete(c.otherSpeeds, kind)
 	c.speeds.prune(c.networkSince)
+	c.syncSearchRanking()
+}
+
+// Search workers only read immutable snapshots of the current network's scores.
+func (c *apiClient) syncSearchRanking() {
+	if d := c.direct; d != nil {
+		snapshot := maps.Clone(c.speeds)
+		d.mu.Lock()
+		d.ranking = snapshot
+		d.mu.Unlock()
+	}
 }
 
 func (v sourceSpeed) recentStalls(now time.Time) int {
@@ -89,7 +132,15 @@ func (s sourceSpeeds) cost(source string, now time.Time) time.Duration {
 	if !v.Failed && recent(now, v.Updated, 30*time.Minute) {
 		start = v.Start
 	}
-	return start + time.Duration(v.recentStalls(now))*3*time.Second
+	penalty := time.Duration(v.recentStalls(now)) * 3 * time.Second
+	// One bit per successful start. Multiple stalls during a single episode
+	// affect the short-term penalty, but count only once in the longer window.
+	if v.Plays >= 4 && v.Plays <= 16 && recent(now, v.LastStall, 30*time.Minute) {
+		affected := bits.OnesCount16(v.Stalled & uint16((uint32(1)<<v.Plays)-1))
+		rate := 6 * time.Second * time.Duration(affected) / time.Duration(v.Plays)
+		penalty = min(9*time.Second, penalty/2+rate)
+	}
+	return start + penalty
 }
 
 func (s sourceSpeeds) prune(now time.Time) {
@@ -130,6 +181,9 @@ func (c *apiClient) recordStall(item searchResult, since time.Time) {
 	now := time.Now()
 	v := c.speeds[item.Source]
 	v.Stalls, v.LastStall = min(3, v.recentStalls(now)+1), now
+	if v.Plays > 0 && !v.Failed && recent(now, v.Updated, 30*time.Minute) {
+		v.Stalled |= 1
+	}
 	c.storeSpeed(item.Source, v, now)
 }
 
@@ -143,6 +197,13 @@ func (c *apiClient) recordStart(item searchResult, started time.Time, failed boo
 		return
 	}
 	prev := c.speeds[item.Source]
+	if !recent(now, prev.Updated, 30*time.Minute) || prev.Plays > 16 {
+		prev.Plays, prev.Stalled = 0, 0
+	}
+	if !failed {
+		prev.Plays = min(16, prev.Plays+1)
+		prev.Stalled <<= 1
+	}
 	if !failed && !prev.Failed && recent(now, prev.Updated, 30*time.Minute) {
 		elapsed = (prev.Start + 2*elapsed) / 3
 	}
@@ -156,6 +217,7 @@ func (c *apiClient) storeSpeed(source string, v sourceSpeed, now time.Time) {
 	}
 	c.speeds[source] = v
 	c.speeds.prune(now)
+	c.syncSearchRanking()
 	c.savePhoneCache()
 }
 

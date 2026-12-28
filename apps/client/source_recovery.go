@@ -12,6 +12,7 @@ import (
 )
 
 type androidRecoveryHooks struct {
+	picking                   *ui.Signal[bool]
 	skip                      *ui.Signal[playbackSkip]
 	started                   func()
 	afterAdvance, interrupted func()
@@ -20,7 +21,7 @@ type androidRecoveryHooks struct {
 	fail                      func(reason string, automatic bool)
 	warm, quiet               func()
 	watch                     func(time.Time)
-	remember                  func([]searchResult)
+	manual                    *androidRecoverySession
 	rate                      *ui.Signal[int]
 }
 
@@ -49,6 +50,7 @@ type androidPlayAttempt struct {
 // the UI thread. Search spans attempts until playback actually advances.
 type androidRecoverySession struct {
 	androidSourceRecovery
+	watch                                            *watchResume
 	skip                                             *ui.Signal[playbackSkip]
 	cancelSkip                                       context.CancelFunc
 	startupSince, alternateSince                     time.Time
@@ -60,6 +62,7 @@ type androidRecoverySession struct {
 	failures                                         []string
 	direct                                           androidPlayAttempt
 	waiting, searched, primaryPending                bool
+	earlyBackup                                      string
 	searchCancel                                     context.CancelFunc
 	searchID                                         uint64
 	cancelWork                                       context.CancelFunc
@@ -124,6 +127,7 @@ func (r *androidRecoverySession) stopWork() {
 	clear(r.pending)
 	r.waiting = false
 	r.primaryPending = false
+	r.earlyBackup = ""
 }
 
 func (r *androidRecoverySession) close() {
@@ -247,6 +251,17 @@ func (r *androidRecoverySession) rememberFailure(item searchResult, result andro
 	r.failures = append(r.failures, searchSource(item)+" · "+result.problem)
 }
 
+// A full address timeout happens before a player exists. Do not penalize a
+// cancelled race, a truncated recovery budget, or a request on a previous network.
+func (r *androidRecoverySession) recordAddressTimeout(ctx context.Context, item searchResult, started time.Time) {
+	deadline, ok := ctx.Deadline()
+	if !ok || deadline.Sub(started) < androidSourceTimeout || ctx.Err() != context.DeadlineExceeded ||
+		r.special || r.disabled || !r.active() || !r.allowed() {
+		return
+	}
+	r.client.recordStart(item, started, true)
+}
+
 func (r *androidRecoverySession) pump() {
 	if !r.waiting {
 		return
@@ -262,6 +277,11 @@ func (r *androidRecoverySession) pump() {
 	}
 	for len(r.pending) < limit {
 		item, ok := r.next(options)
+		// Before the normal deadline, only the preselected backup can run.
+		// Its failure must not trigger broader discovery while the primary runs.
+		if r.primaryPending && r.earlyBackup != "" && (!ok || detailPath(item.Source, item.ID) != r.earlyBackup) {
+			return
+		}
 		if !ok {
 			if len(r.pending) > 0 {
 				return
@@ -280,11 +300,11 @@ func (r *androidRecoverySession) pump() {
 		key := detailPath(item.Source, item.ID)
 		r.pending[key], r.tried[key] = true, true
 		r.show(androidPlayAttempt{message: "正在核验当前分集 · " + searchSource(item)})
-		generation, anchor := r.generation, r.identity
+		generation, anchor, index := r.generation, r.identity, r.index
 		startedAt := time.Now()
 		ctx, cancel := context.WithTimeout(r.work, androidSourceTimeout)
 		r.request(ctx, cancel, func(ctx context.Context, c *apiClient) func() {
-			result := c.resolveAndroid(ctx, item, anchor, r.index, true, r.special)
+			result := c.resolveAndroid(ctx, item, anchor, index, true, r.special)
 			return func() {
 				if !r.valid(generation) || !r.waiting {
 					return
@@ -301,6 +321,7 @@ func (r *androidRecoverySession) pump() {
 					r.mount(result, true, startedAt)
 					return
 				}
+				r.recordAddressTimeout(ctx, item, startedAt)
 				r.rememberFailure(item, result)
 				r.pump()
 			}
@@ -348,7 +369,7 @@ func (r *androidRecoverySession) load(item searchResult, allowPrepared bool) {
 	r.arm(startedAt)
 	generation := r.begin(item)
 	r.show(androidPlayAttempt{message: "正在获取播放地址…"})
-	if allowPrepared && r.takePrepared != nil && !r.suppressPrepared && r.position == 0 {
+	if r.watch == nil && allowPrepared && r.takePrepared != nil && !r.suppressPrepared && r.position == 0 {
 		if p := r.takePrepared(item, r.index); p != nil {
 			r.identity = fillIdentity(p.detail, item)
 			r.show(androidPlayAttempt{detail: &p.detail, media: p.media, generation: generation, prepared: p})
@@ -358,49 +379,102 @@ func (r *androidRecoverySession) load(item searchResult, allowPrepared bool) {
 	r.prepareSkip(item)
 	r.work, r.cancelWork = context.WithDeadline(r.page, r.deadline)
 	ctx, cancel := context.WithTimeout(r.work, androidSourceTimeout)
-	r.slow = time.AfterFunc(androidHedgeAfter, func() {
+	if r.watch != nil {
+		watch := r.watch
+		r.watch = nil
+		r.startWatch(ctx, cancel, item, generation, startedAt, watch)
+		return
+	}
+	r.hedge(ctx, item, generation, startedAt)
+	r.resolvePrimary(ctx, cancel, item, generation, startedAt, nil)
+}
+
+func (r *androidRecoverySession) hedge(ctx context.Context, item searchResult, generation uint64, startedAt time.Time) {
+	if r.disabled || item.short {
+		return
+	}
+	deadline := startedAt.Add(androidHedgeAfter)
+	current := func() bool {
+		return r.valid(generation) && ctx.Err() == nil && !r.disabled && r.allowed() && r.active()
+	}
+	start := func() {
+		r.primaryPending, r.waiting = true, true
+		r.notify("正在同时核验备用片源…")
+		r.pump()
+	}
+	normal := func() {
 		r.post(func() {
-			if r.valid(generation) && ctx.Err() == nil && !r.disabled && !item.short && r.allowed() && r.active() {
-				r.primaryPending = true
-				r.waiting = true
-				r.notify("正在同时核验备用片源…")
-				r.pump()
+			if current() {
+				r.earlyBackup = ""
+				start()
+			}
+		})
+	}
+	delay := r.client.speeds.backupDelay(item.Source, time.Now())
+	if delay >= androidHedgeAfter || len(r.rows) == 0 || r.special || !time.Now().Before(deadline) {
+		r.slow = time.AfterFunc(time.Until(deadline), normal)
+		return
+	}
+	r.slow = time.AfterFunc(time.Until(startedAt.Add(delay)), func() {
+		r.post(func() {
+			if !r.valid(generation) || ctx.Err() != nil {
+				return
+			}
+			r.slow = time.AfterFunc(time.Until(deadline), normal)
+			if !current() || !r.client.canMeasure(item, startedAt) || !time.Now().Before(deadline) {
+				return
+			}
+			backup, ok := r.next(r.candidates())
+			if ok && sameAndroidTitle(r.identity, backup) && r.client.speeds.reliableBackup(backup.Source, time.Now()) {
+				r.earlyBackup = detailPath(backup.Source, backup.ID)
+				start()
 			}
 		})
 	})
+}
+
+func (r *androidRecoverySession) resolvePrimary(ctx context.Context, cancel context.CancelFunc, item searchResult, generation uint64, startedAt time.Time, initial *watchDetail) {
+	index := r.index
 	r.request(ctx, cancel, func(ctx context.Context, c *apiClient) func() {
-		result := c.resolveAndroid(ctx, item, item, r.index, false, r.special)
+		result := c.resolvePlayback(ctx, item, item, index, false, r.special, initial)
 		return func() {
-			if !r.valid(generation) {
-				return
+			if result.problem != "" && r.valid(generation) {
+				r.recordAddressTimeout(ctx, item, startedAt)
 			}
-			if result.detail.Source != "" {
-				if !identifiable(r.identity) || compatibleTitle(r.identity, result.detail) {
-					r.identity = fillIdentity(result.detail, r.identity)
-				} else {
-					r.identity = result.detail
-				}
-			}
-			if result.problem != "" {
-				if result.direct != "" {
-					r.direct = androidPlayAttempt{detail: &result.detail, media: result.direct}
-				}
-				if r.primaryPending {
-					r.primaryPending = false
-					r.failures = append(r.failures, searchSource(item)+" · "+result.problem)
-					r.pump()
-				} else {
-					r.failed(item, result.problem)
-				}
-				return
-			}
-			if item.Source != "directplay" && !r.allowed() {
-				r.finish("当前来源不可用。")
-				return
-			}
-			r.mount(result, false, startedAt)
+			r.acceptPrimary(item, generation, startedAt, result)
 		}
 	})
+}
+
+func (r *androidRecoverySession) acceptPrimary(item searchResult, generation uint64, startedAt time.Time, result androidResolved) {
+	if !r.valid(generation) {
+		return
+	}
+	if result.detail.Source != "" {
+		if !identifiable(r.identity) || compatibleTitle(r.identity, result.detail) {
+			r.identity = fillIdentity(result.detail, r.identity)
+		} else {
+			r.identity = result.detail
+		}
+	}
+	if result.problem != "" {
+		if result.direct != "" {
+			r.direct = androidPlayAttempt{detail: &result.detail, media: result.direct}
+		}
+		if r.primaryPending {
+			r.primaryPending = false
+			r.failures = append(r.failures, searchSource(item)+" · "+result.problem)
+			r.pump()
+		} else {
+			r.failed(item, result.problem)
+		}
+		return
+	}
+	if item.Source != "directplay" && !r.allowed() {
+		r.finish("当前来源不可用。")
+		return
+	}
+	r.mount(result, false, startedAt)
 }
 
 func (r *androidRecoverySession) start(suppressAuto bool) {
@@ -425,9 +499,9 @@ func (r *androidRecoverySession) start(suppressAuto bool) {
 	r.load(r.identity, r.generation == 0)
 }
 
-func (a *app) androidPlayPage(original searchResult, index int, position int64, manualSource bool) {
+func (a *app) androidPlayPage(original searchResult, index int, position int64, manualSource, resume bool) {
 	page, closePage := context.WithCancel(context.Background())
-	client, location := a.api, a.router.Location()
+	client, location := a.api, ui.Untrack(a.router.Location)
 	special := client.scope.special(original.Source)
 
 	view := ui.NewSignal(androidPlayAttempt{message: "正在获取播放地址…"})
@@ -465,6 +539,12 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 		}
 		r.seed = append(alternatives, r.seed...)
 	}
+	if resume && !original.short && original.Source != "directplay" {
+		r.watch = &watchResume{filter: prefs.EpisodeFilter}
+		if !special {
+			r.watch.history = a.episodeHistory
+		}
+	}
 	ui.OnCleanup(func() { closePage(); r.close() })
 	retry := func() { r.start(manualSource) }
 	var cancelManual context.CancelFunc
@@ -480,27 +560,11 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 		}
 		manualStatus.Set("正在查找可换片源…")
 		manualSearching.Set(true)
-		ctx, cancel := context.WithTimeout(page, androidSourceTimeout)
-		cancelManual = cancel
-		generation := r.generation
-		title := r.identity.Title
-		a.runRequest(ctx, cancel, func(ctx context.Context, client *apiClient) func() {
-			items, err := client.searchScoped(ctx, title, special)
-			return func() {
-				if !r.valid(generation) || !picking.Peek() || !r.allowed() {
-					return
-				}
-				manualSearching.Set(false)
-				if err != nil {
-					manualStatus.Set("查找片源失败，请重试。")
-					return
-				}
-				matches := androidManualSources(r.identity, r.index, items)
-				manual.Set(matches)
-				manualStatus.Set("")
-				if len(matches) == 0 {
-					manualStatus.Set("暂无包含当前分集的其他片源")
-				}
+		cancelManual = r.lookupManual(r.identity, r.index, len(manual.Peek()) > 0, func(result manualResult) {
+			if picking.Peek() {
+				manual.Set(result.rows)
+				manualStatus.Set(result.status())
+				manualSearching.Set(!result.done)
 			}
 		})
 	}
@@ -546,7 +610,7 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 		if current.detail != nil {
 			generation := current.generation
 			preparedStarted := false
-			hooks := &androidRecoveryHooks{prepared: current.prepared, rate: rate, skip: r.skip,
+			hooks := &androidRecoveryHooks{prepared: current.prepared, rate: rate, skip: r.skip, picking: picking,
 				started: func() {
 					if r.valid(generation) && r.allowed() && !r.special {
 						r.recordPlayback()
@@ -563,11 +627,7 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 						client.recordStall(*current.detail, since)
 					}
 				},
-				remember: func(items []searchResult) {
-					if r.valid(generation) && r.allowed() {
-						r.rows = append(r.rows, items...)
-					}
-				},
+				manual: r,
 				watch: func(since time.Time) {
 					if r.valid(generation) {
 						r.arm(since)
@@ -625,7 +685,11 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 			retryPlayback = retry
 		}
 		// Keep navigation and actions accessible in both orientations.
-		a.androidPlaybackLoadingHeader(picking)
+		if !current.failed && !original.short && !a.fullscreen.Get() {
+			a.watchLoading(detail.Title, picking)
+		} else {
+			a.androidPlaybackLoadingHeader(picking)
+		}
 		ui.ScrollView().Style(scrollBodyStyle).Children(func() {
 			ui.Column().Style(s.Padding(12), s.Gap(8)).Children(func() {
 				ui.Text(current.message).Role(ui.RoleStatus)

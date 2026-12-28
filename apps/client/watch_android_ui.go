@@ -70,7 +70,7 @@ func cinemaDrawer(open *ui.Signal[bool], label string, content func()) {
 	})
 }
 
-func (a *app) cinemaTools(detail *searchResult, index int, seekStep int64, open *ui.Signal[bool], tools func()) {
+func (a *app) cinemaTools(detail *searchResult, index int, seekStep int64, open *ui.Signal[bool], tools, favorite func()) {
 	cinemaDrawer(open, "播放工具", func() {
 		ui.Row().Style(rowStyle).Children(func() {
 			ui.Text("更多").Style(titleStyle, equalCellStyle)
@@ -80,7 +80,7 @@ func (a *app) cinemaTools(detail *searchResult, index int, seekStep int64, open 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 					ui.Button("详情").Style(touchStyle).OnClick(func() { open.Set(false); a.openDetail(detail.Source, detail.ID) })
-					a.favoriteButton(detail)
+					ui.Show(a.fullscreen, favorite)
 					a.aiButton(detail, index+1)
 				})
 				help := ui.NewSignal(false)
@@ -124,7 +124,12 @@ func watchChoiceTabs(detail *searchResult, sourceTab *ui.Signal[bool], choice an
 		ui.Button(fmt.Sprintf("选集 · %d 集", len(detail.Episodes))).Style(touchStyle, equalCellStyle).
 			Disabled(func() bool { return !sourceTab.Get() }).OnClick(func() { sourceTab.Set(false) })
 		ui.Button("换源").Style(touchStyle, equalCellStyle).
-			Disabled(sourceTab).OnClick(func() { sourceTab.Set(true); choice.findSources() })
+			Disabled(sourceTab).OnClick(func() {
+			sourceTab.Set(true)
+			if len(choice.sources.Peek()) == 0 || choice.status.Peek() != "" {
+				choice.findSources()
+			}
+		})
 	})
 }
 
@@ -350,10 +355,19 @@ func (v *phoneEpisodeView) episodeCell(d *searchResult, i, current int, names ma
 }
 
 func (a *app) androidWatchPicker(detail *searchResult, index int, open, sourceTab *ui.Signal[bool], choice androidWatchChoices) {
-	body := func() {
+	content := func(inline bool) {
 		ui.Row().Style(rowStyle).Children(func() {
-			ui.Text(strings.Join(compactPlaybackMeta(androidWatchEpisode(detail, index), searchSource(*detail)), " · ")).
-				Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontWeight(s.Bold))
+			if inline {
+				ui.Text(func() string {
+					if sourceTab.Get() {
+						return "换源"
+					}
+					return "选集"
+				}).Style(watchHeading, equalCellStyle)
+			} else {
+				ui.Text(strings.Join(compactPlaybackMeta(androidWatchEpisode(detail, index), searchSource(*detail)), " · ")).
+					Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontWeight(s.Bold))
+			}
 			if index > 0 && !detail.short && choice.selectEpisode != nil {
 				ui.Dynamic(func() {
 					var hidden map[int]bool
@@ -367,11 +381,20 @@ func (a *app) androidWatchPicker(detail *searchResult, index int, open, sourceTa
 			}
 			playbackIconButton("关闭选集与换源", videoClose, s.Palette.Text, func() { open.Set(false) })
 		})
-		watchChoiceTabs(detail, sourceTab, choice)
+		if !inline {
+			watchChoiceTabs(detail, sourceTab, choice)
+		}
 		watchChoiceBody(detail, index, sourceTab, choice)
 	}
+	body := func() { content(false) }
 	if !detail.short {
-		cinemaDrawer(open, "播放来源与分集", body)
+		ui.Show(func() bool { return a.fullscreen.Get() || choice.episodes == nil }, func() {
+			cinemaDrawer(open, "播放来源与分集", body)
+		}, func() {
+			ui.Show(open, func() {
+				ui.Column().Label("播放来源与分集").Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Padding(8, 16, 16, 16), s.Gap(8), s.Background(s.Hex("#14171f"))).Children(func() { content(true) })
+			})
+		})
 		return
 	}
 	ui.DialogBase(open, func(backdrop, panel ui.Element) {
