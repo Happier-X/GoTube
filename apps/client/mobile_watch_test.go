@@ -214,15 +214,18 @@ func TestWatchSummaryExpansion(t *testing.T) {
 		})
 	}, 360, 800)
 	defer tt.Close()
-	before, _ := tt.Find("选集")
-	if before.Y > 68 {
+	before, ok := tt.Find("选集")
+	summary, visible := tt.Find(d.Desc)
+	if !ok || !visible || before.Y > 68 || tt.HasText("林海") {
 		t.Fatal("summary not clamped", before)
 	}
 	if err := tt.Click("切换简介"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
-	if after, _ := tt.Find("选集"); after.Y < before.Y+100 || !tt.HasText("林海") {
+	// Font metrics vary by platform. Check the actual description, not the height of the credits.
+	full, visible := tt.Find(d.Desc)
+	if after, ok := tt.Find("选集"); !ok || !visible || !expanded.Peek() || full.H <= summary.H || after.Y <= before.Y || !tt.HasText("林海") {
 		t.Fatal(before, after, tt.Texts())
 	}
 }
