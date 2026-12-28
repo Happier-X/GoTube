@@ -156,19 +156,23 @@ it('requires a fresh preview and refuses ambiguous, private and incompatible mig
   const { rows, version } = await (
     await send('preview', { url: localBox })
   ).json();
-  for (const row of rows.slice(0, 4)) {
+  for (const row of rows.slice(0, 3)) {
     expect(row.reason).toBeTruthy();
     expect(
       (await send('import', { url: localBox, version, keys: [row.key] })).status
     ).toBe(400);
   }
+  expect(
+    (await send('import', { url: localBox, version, keys: [rows[3].key] }))
+      .status
+  ).toBe(200);
   cfg.SourceConfig[4].api = 'https://different.example/other';
   expect(
     (await send('import', { url: localBox, version, keys: [rows[4].key] }))
       .status
   ).toBe(400);
   expect(readBox).not.toHaveBeenCalled();
-  expect(setCachedConfig).not.toHaveBeenCalled();
+  expect(setCachedConfig).toHaveBeenCalledTimes(1);
 });
 
 it('links a remote row by address, updates only its approved key and rejects takeover by another subscription', async () => {

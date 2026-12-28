@@ -421,8 +421,6 @@ export function markDuplicates(
       (row.kind === 'live') !== live
     ) {
       row.reason = '已存在同地址的源，类型或标识冲突';
-    } else if ('detail' in source && source.detail) {
-      row.reason = '独立详情接口无法迁移，请导入兼容的 TVBox 订阅';
     } else {
       row.reuse = {
         key: source.key,
