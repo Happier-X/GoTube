@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+
 	"net/url"
 	"strings"
 	"time"
@@ -23,10 +23,11 @@ type mobileTask struct {
 	status *ui.Signal[string]
 }
 
-func (a *app) task() mobileTask {
+func (a *app) task() mobileTask { return a.newTask(false) }
+func (a *app) newTask(busy bool) mobileTask {
 	ctx, stop := context.WithCancel(context.Background())
 	ui.OnCleanup(stop)
-	return mobileTask{a, ctx, ui.NewSignal(false), ui.NewSignal("")}
+	return mobileTask{a, ctx, ui.NewSignal(busy), ui.NewSignal("")}
 }
 
 func (t mobileTask) feedback() {
@@ -282,7 +283,7 @@ func (a *app) securityPage(target string) {
 								stamp int64
 							}{{"登录", d.CreatedAt}, {"最后活动", d.LastUsed}} {
 								if v.stamp > 0 {
-									ui.Text(fmt.Sprintf("%s · %s", v.label, time.UnixMilli(v.stamp).Format("2006-01-02 15:04"))).Style(mutedStyle)
+									ui.Textf("%s · %s", v.label, time.UnixMilli(v.stamp).Format("2006-01-02 15:04")).Style(mutedStyle)
 								}
 							}
 							if d.IsCurrent {

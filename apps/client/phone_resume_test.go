@@ -24,7 +24,7 @@ func TestEpisodeStartFor(t *testing.T) {
 		{"bad index", 8, 20, nil, episodeStart{0, 0, "立即播放"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			record := libraryEntry{playRecord: playRecord{Index: tc.episode, PlayTime: tc.seconds, TotalTime: 90}}
+			record := libraryEntry{Index: tc.episode, PlayTime: tc.seconds, TotalTime: 90}
 			if got := episodeStartFor(record, 3, tc.hidden); got != tc.want {
 				t.Fatal(got, tc.want)
 			}
@@ -37,8 +37,8 @@ func TestPhonePlayActionAndPrevious(t *testing.T) {
 	d := &searchResult{Title: "山海之间", Source: "tv", ID: "1", Episodes: []string{"a", "b", "c"}}
 	v := newEpisodeView(d, -1)
 	v.hidden.Set(map[int]bool{1: true})
-	record := ui.NewSignal(libraryEntry{playRecord: playRecord{Index: 1, PlayTime: 90, TotalTime: 90}})
-	tt := ui.NewTester(func() { a.phonePlayAction(d, v, record) }, 320, 640)
+	record := ui.NewSignal(libraryEntry{Index: 1, PlayTime: 90, TotalTime: 90})
+	tt := newTestUI(t, func() { a.phonePlayAction(d, v, record) }, 320, 640)
 	if err := tt.Click("播放第 3 集"); err != nil || a.router.Location() != "/play/tv/1/2?position=0" {
 		t.Fatal(err, a.router.Location())
 	}
@@ -46,7 +46,7 @@ func TestPhonePlayActionAndPrevious(t *testing.T) {
 	v = newEpisodeView(d, 2)
 	v.hidden.Set(map[int]bool{1: true})
 	target := -1
-	tt = ui.NewTester(func() {
+	tt = newTestUI(t, func() {
 		a.androidWatchPicker(d, 2, ui.NewSignal(true), ui.NewSignal(false), androidWatchChoices{episodes: v, selectEpisode: func(i int) { target = i }})
 	}, 320, 640)
 	defer tt.Close()
@@ -74,8 +74,8 @@ func TestShortDramaResumeAndGroup(t *testing.T) {
 	if a.phoneEpisodes(&other, -1, false).resume(53) != 0 {
 		t.Fatal("progress shared across providers")
 	}
-	record := ui.NewSignal(libraryEntry{playRecord: playRecord{Index: 56, PlayTime: 27.8, TotalTime: 60, TotalEpisodes: 80}})
-	tt := ui.NewTester(func() {
+	record := ui.NewSignal(libraryEntry{Index: 56, PlayTime: 27.8, TotalTime: 60, TotalEpisodes: 80})
+	tt := newTestUI(t, func() {
 		ui.Column().Children(func() {
 			progressCaption(record)
 			a.phonePlayAction(&item, view, record)

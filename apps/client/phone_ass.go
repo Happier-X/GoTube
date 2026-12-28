@@ -259,7 +259,7 @@ func phoneSubtitles(chrome androidPlayback, state *ui.Signal[platformVideoState]
 		if active[0].text == "" {
 			return
 		}
-		for row := 0; row < 3; row++ {
+		for row := range 3 {
 			var lines []subtitleCue
 			for _, line := range active {
 				if line.text == "" {

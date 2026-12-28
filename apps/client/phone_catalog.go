@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"fmt"
+
 	"net/url"
 	"slices"
 	"strconv"
@@ -82,6 +82,11 @@ func channelYears() []string {
 func channelFilterRow(label string, options []string, selected *ui.Signal[string]) {
 	expanded := ui.NewSignal(false)
 	ui.Dynamic(func() {
+		open := expanded.Get()
+		current := ""
+		if !open && len(options) > 12 {
+			current = selected.Get()
+		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			ui.Row().Style(rowStyle, s.Justify(s.SpaceBetween)).Children(func() {
 				ui.Text(label).Style(mutedStyle, s.FontSize(12))
@@ -111,7 +116,7 @@ func channelFilterRow(label string, options []string, selected *ui.Signal[string
 					}))
 				})
 			}
-			if expanded.Get() {
+			if open {
 				ui.Row().Style(rowStyle, s.Wrap(true), s.Gap(6)).Children(func() {
 					for _, option := range options {
 						renderOption(option)
@@ -120,7 +125,7 @@ func channelFilterRow(label string, options []string, selected *ui.Signal[string
 				return
 			}
 			visible := options[:min(12, len(options))]
-			if current := selected.Get(); current != "" && !slices.Contains(visible, current) {
+			if current != "" && !slices.Contains(visible, current) {
 				visible = append(append([]string{}, visible...), current)
 			}
 			ui.Row().Style(rowStyle, s.Overflow(s.ScrollX), s.Gap(6)).Children(func() {
@@ -472,7 +477,7 @@ func (a *app) timeLine(d showTimeDay) {
 		ui.Text(d.CN + "暂无放送安排").Style(mutedStyle)
 		return
 	}
-	ui.Text(fmt.Sprintf("%s  %s · 共 %d 部", d.CN, d.EN, n)).Style(s.FontWeight(s.Bold))
+	ui.Textf("%s  %s · 共 %d 部", d.CN, d.EN, n).Style(s.FontWeight(s.Bold))
 	card := func(item showTimeItem) {
 		im := item.Images
 		year, _, _ := strings.Cut(item.AirDate, "-")
@@ -492,7 +497,7 @@ func (a *app) timeLine(d showTimeDay) {
 		})
 	}
 	if len(d.Unknown) > 0 {
-		ui.Text(fmt.Sprintf("未知时间 · 共 %d 部", len(d.Unknown))).Style(s.FontWeight(s.Bold))
+		ui.Textf("未知时间 · 共 %d 部", len(d.Unknown)).Style(s.FontWeight(s.Bold))
 		ui.Row().Style(rowStyle, s.Wrap(true), s.Gap(12)).Children(func() {
 			for _, item := range d.Unknown {
 				ui.Column().Style(s.Width(128)).Children(func() { card(item) })

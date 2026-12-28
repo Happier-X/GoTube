@@ -143,7 +143,7 @@ func renderComment(v doubanComment) {
 				ui.Text(v.Time).Style(mutedStyle, s.SingleLine(true))
 			})
 			if v.Votes > 0 {
-				ui.Text(fmt.Sprintf("%d 有用", v.Votes)).Style(mutedStyle)
+				ui.Textf("%d 有用", v.Votes).Style(mutedStyle)
 			}
 		})
 		if v.Rating > 0 {
@@ -187,9 +187,9 @@ func (a *app) doubanComments(id string) {
 		n := len(page.Comments)
 		if n > 0 {
 			if page.Total > n {
-				ui.Text(fmt.Sprintf("共 %d 条短评", page.Total)).Style(mutedStyle)
+				ui.Textf("共 %d 条短评", page.Total).Style(mutedStyle)
 			} else {
-				ui.Text(fmt.Sprintf("已加载 %d 条短评", n)).Style(mutedStyle)
+				ui.Textf("已加载 %d 条短评", n).Style(mutedStyle)
 			}
 			for _, v := range page.Comments {
 				renderComment(v)
@@ -313,7 +313,7 @@ func (a *app) tmdbSheet(d *searchResult, selectEpisode func(int)) {
 									meta, _ := requestJSON[struct{ Runtime int }](ctx, c, fmt.Sprintf("/api/tmdb/detail?id=%d&type=movie", id))
 									return func() { duration.Set(meta.Runtime) }
 								})
-								ui.Show(func() bool { return duration.Get() > 0 }, func() { ui.Text(fmt.Sprintf("%d 分钟", duration.Peek())).Style(mutedStyle) })
+								ui.Show(func() bool { return duration.Get() > 0 }, func() { ui.Textf("%d 分钟", duration.Peek()).Style(mutedStyle) })
 							}
 						}
 						if info.Overview != "" {
@@ -335,7 +335,7 @@ func (a *app) tmdbSheet(d *searchResult, selectEpisode func(int)) {
 						ui.Dynamic(func() {
 							n := season.Get()
 							retry.Get()
-							ui.Text(fmt.Sprintf("第 %d 季 · 按当前片源集号播放，请核对季度", n)).Style(mutedStyle)
+							ui.Textf("第 %d 季 · 按当前片源集号播放，请核对季度", n).Style(mutedStyle)
 							listPage(a, func(ctx context.Context, c *apiClient) ([]phoneEpisode, error) {
 								return c.phoneSeasonEpisodes(ctx, id, n, len(d.Episodes))
 							}, func() { retry.Set(retry.Peek() + 1) }, func(eps []phoneEpisode) {

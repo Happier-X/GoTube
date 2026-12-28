@@ -36,6 +36,33 @@ type feedRow[T any] struct {
 	items []T
 }
 
+func posterRows[T any](items []T) []feedRow[T] {
+	rows := make([]feedRow[T], 0, (len(items)+2)/3)
+	for row := range slices.Chunk(items, 3) {
+		rows = append(rows, feedRow[T]{len(rows) * 3, row})
+	}
+	return rows
+}
+
+// The surrounding page owns scrolling. Measure visible rows and reserve
+// space for distant posters without mounting their images or handlers.
+func posterList[T any, V ui.ListValue[feedRow[T]]](rows V, gap int, card func(T)) {
+	ui.List(rows, func(row feedRow[T]) int { return row.start }, func(row feedRow[T], _ ui.ListRow) {
+		mobileGrid(row.items, gap, card)
+	}).EstimatedRowHeight(224).
+		MadeWhileShown(func(feedRow[T]) bool { return true }).
+		RowStyle(s.Of(s.Padding(0), s.PaddingBottom(gap))).
+		Style(s.Width(s.Fill), s.Shrink(0))
+}
+
+func posterGrid[T any](items []T, gap int, card func(T)) {
+	if len(items) <= 12 {
+		mobileGrid(items, gap, card)
+		return
+	}
+	posterList(posterRows(items), gap, card)
+}
+
 func scrollFeed[T any](a *app, scroll *ui.ScrollState, fetch func(context.Context, *apiClient, int) ([]T, bool, error), card func(T)) {
 	progressiveFeed(a, scroll, func(ctx context.Context, c *apiClient, page int, _ func([]T)) ([]T, bool, error) {
 		return fetch(ctx, c, page)
@@ -51,11 +78,7 @@ func progressiveFeed[T any](a *app, scroll *ui.ScrollState, fetch func(context.C
 	failed := ui.NewSignal(false)
 	loading := ui.NewSignal(false)
 	draw := func(items []T) {
-		result := make([]feedRow[T], 0, (len(items)+2)/3)
-		for row := range slices.Chunk(items, 3) {
-			result = append(result, feedRow[T]{len(result) * 3, row})
-		}
-		rows.Set(result)
+		rows.Set(posterRows(items))
 	}
 	load := func() {
 		if !f.begin() {
@@ -104,7 +127,7 @@ func progressiveFeed[T any](a *app, scroll *ui.ScrollState, fetch func(context.C
 			}
 		})
 	}
-	ui.For(rows, func(row feedRow[T]) int { return row.start }, func(row feedRow[T]) { mobileGrid(row.items, 12, card) })
+	posterList(rows, 12, card)
 	ui.Show(func() bool { return status.Get() != "" }, func() { ui.Text(status).Style(mutedStyle, s.AlignSelf(s.Center)) })
 	ui.Show(func() bool { return !loading.Get() && (failed.Get() || status.Get() == "") }, func() {
 		ui.Button(func() string {

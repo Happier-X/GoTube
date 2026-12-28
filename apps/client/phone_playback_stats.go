@@ -120,14 +120,14 @@ func (c *apiClient) playbackStatsPanel() {
 				ui.Text(network.label).Style(titleStyle)
 				ui.Text(totals.startupText())
 				if n := totals.lookupFailures + totals.playerFailures; n > 0 {
-					ui.Text(fmt.Sprintf("起播失败 %d 次 · 平均等待 %.2f 秒", n, totals.failedWait.Seconds()/float64(n)))
-					ui.Text(fmt.Sprintf("未获取地址 %d 次 · 已交给播放器 %d 次", totals.lookupFailures, totals.playerFailures)).Style(mutedStyle)
+					ui.Textf("起播失败 %d 次 · 平均等待 %.2f 秒", n, totals.failedWait.Seconds()/float64(n))
+					ui.Textf("未获取地址 %d 次 · 已交给播放器 %d 次", totals.lookupFailures, totals.playerFailures).Style(mutedStyle)
 				}
 				if totals.samples > 0 {
 					n := float64(totals.samples)
-					ui.Text(fmt.Sprintf("平均准备片源 %.2f 秒 · 播放器起播 %.2f 秒", totals.beforePlayer.Seconds()/n, totals.playerWait.Seconds()/n)).Style(mutedStyle)
+					ui.Textf("平均准备片源 %.2f 秒 · 播放器起播 %.2f 秒", totals.beforePlayer.Seconds()/n, totals.playerWait.Seconds()/n).Style(mutedStyle)
 				}
-				ui.Text(fmt.Sprintf("卡顿 %d 次", totals.stalls))
+				ui.Textf("卡顿 %d 次", totals.stalls)
 				ui.Text(totals.switchText())
 			}
 		}

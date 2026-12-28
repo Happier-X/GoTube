@@ -204,7 +204,7 @@ func (r *phoneRender) controls() {
 	showLicense := ui.NewSignal(false)
 	ui.Button("渲染组件许可").Style(touchStyle).OnClick(func() { showLicense.Set(!showLicense.Peek()) })
 	ui.Show(showLicense.Get, func() {
-		for _, section := range strings.Split(renderNotices, "\n\n") {
+		for section := range strings.SplitSeq(renderNotices, "\n\n") {
 			ui.Text(section).Style(mutedStyle)
 		}
 	})

@@ -97,8 +97,8 @@ func (a *app) setPreloadWifi(allowed bool) {
 }
 
 func (b *episodeBuffer) watchNetwork(wifi *ui.Signal[bool]) {
-	ui.Effect(func() {
-		if wifi == nil || !wifi.Get() {
+	ui.Watch(func() bool { return wifi == nil || wifi.Get() }, func(allowed bool, _ bool) {
+		if !allowed {
 			b.drop()
 		}
 	})
@@ -107,10 +107,18 @@ func (b *episodeBuffer) watchNetwork(wifi *ui.Signal[bool]) {
 // Follow the same episode as auto-next. A prepared player starts at zero,
 // so it cannot be reused when the next episode has a saved position.
 func (b *episodeBuffer) retarget(current int, episodes *phoneEpisodeView) {
+	b.retargetTo(current, b.preloadTarget(current, episodes))
+}
+
+func (b *episodeBuffer) preloadTarget(current int, episodes *phoneEpisodeView) int {
 	target := nextVisible(current, len(b.current.Episodes), episodes.hidden.Get())
 	if !hasPlaybackEpisode(b.current, target) || episodes.resume(target) > 0 {
 		target = -1
 	}
+	return target
+}
+
+func (b *episodeBuffer) retargetTo(current, target int) {
 	if b.target == target {
 		return
 	}
@@ -345,7 +353,7 @@ func watchVideoBuffer(render *phoneRender, live bool) (*ui.Signal[int], func()) 
 			defer end()
 			// A prepared player can become ready before its 2dp staging view
 			// has been replaced by the visible TextureView.
-			for attempt := 0; attempt < 4; attempt++ {
+			for attempt := range 4 {
 				if attempt > 0 {
 					select {
 					case <-request.Done():

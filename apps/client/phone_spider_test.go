@@ -375,11 +375,8 @@ func testPhoneSpiderFlow(t *testing.T, kind string) {
 	c.direct = newDirectCatalog()
 	store := &deviceStore{dir: t.TempDir()}
 	c.playbackSettings = store
-	if c.spiderEnabled() {
-		t.Fatal("default trust")
-	}
-	if err := store.saveSettings(settings{TrustedSpiderSite: c.base}); err != nil {
-		t.Fatal(err)
+	if !c.spiderEnabled() {
+		t.Fatal("expected automatic spider enablement")
 	}
 	key := "tb_" + kind + "_0123456789abcdefabcd"
 	jar := "https://plugin.example/provider.jar"
@@ -438,29 +435,23 @@ func testPhoneSpiderFlow(t *testing.T, kind string) {
 	if c.resolveTVBoxEpisode(t.Context(), &detail, 1) == nil {
 		t.Fatal("accepted secondary parsing")
 	}
-	if err := store.saveSettings(settings{}); err != nil {
-		t.Fatal(err)
-	}
 	c.resetSpiderPlan()
 	if c.resolveTVBoxEpisode(t.Context(), &detail, 1) == nil {
-		t.Fatal("used after revocation")
+		t.Fatal("resolved plugin without current plan")
 	}
 }
 
-func TestSpiderDevicePinRequiresNewSiteConsent(t *testing.T) {
+func TestSpiderDevicePinAutoEnabledForCurrentSite(t *testing.T) {
 	c := newAPIClient("https://site.example", "test")
 	c.direct = newDirectCatalog()
 	store := &deviceStore{dir: t.TempDir()}
 	c.playbackSettings = store
 	p := &phoneSpider{Spider: "Test", Jar: "https://example.org/plugin.jar", DevicePin: true}
 	plan := cmsPlan{Version: 1, Sources: []cmsSite{{Key: "tb_jar_0123456789abcdefabcd", Plugin: p}}}
-	for _, site := range []string{"", "https://other.example", c.base} {
-		if err := store.saveSettings(settings{TrustedSpiderSite: c.base, DevicePinSite: site}); err != nil {
-			t.Fatal(err)
-		}
-		want := site == c.base
-		if strings.Contains(c.spiderParams(), "devicePin=1") != want || (c.installPlanLocked(plan) != nil) != want {
-			t.Fatalf("wrong trust for %q", site)
+	for _, legacy := range []string{"", "https://other.example", c.base} {
+		_ = store.saveSettings(settings{TrustedSpiderSite: "https://other.example", DevicePinSite: legacy})
+		if !strings.Contains(c.spiderParams(), "devicePin=1") || c.installPlanLocked(plan) == nil {
+			t.Fatalf("device pin not auto-enabled for legacy %q", legacy)
 		}
 	}
 	if p.pinSite != c.base {
@@ -483,8 +474,8 @@ func TestSpiderPlanRejectsUnsafeRules(t *testing.T) {
 		t.Fatal("valid plugin rejected")
 	}
 	plan := cmsPlan{Version: 1, Sources: []cmsSite{site}}
-	if c.installPlanLocked(plan) != nil {
-		t.Fatal("plugin authorized without consent")
+	if c.installPlanLocked(plan) == nil {
+		t.Fatal("valid plugin rejected on default auto-enabled client")
 	}
 	for _, bad := range []string{"https://127.0.0.1/a", "http://example.org/a", "https://x:y@example.org/a", "https://example.org/a?token=bad", "https://a.internal/a"} {
 		q := *p
@@ -544,5 +535,29 @@ func TestPhoneSpiderStatusAndRetry(t *testing.T) {
 	c.resetSpiderPlan()
 	if lookup(false) != errSpider || calls != 6 || len(d.spiderStatus) != 0 {
 		t.Fatal("stale plan used after reset")
+	}
+}
+
+func TestPlaybackOptionsHideSpiderControls(t *testing.T) {
+	store := &deviceStore{dir: t.TempDir()}
+	if err := store.saveSettings(settings{TrustedSpiderSite: "", DisableDirectCMS: true}); err != nil {
+		t.Fatal(err)
+	}
+	c := newAPIClient("https://site.example", "token")
+	c.direct = newDirectCatalog()
+	c.playbackSettings = store
+	if !c.spiderEnabled() || !c.directEnabled() {
+		t.Fatal("spider and direct must be enabled without user consent")
+	}
+	a := &app{store: store, api: c}
+	tt := newTestUI(t, func() { a.playbackOptions(true) }, 390, 844)
+	defer tt.Close()
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, "片源直连") || strings.Contains(text, "TVBox 本地爬虫") || strings.Contains(text, "信任此站点") {
+			t.Fatal("unexpected spider control visible:", text)
+		}
+	}
+	if err := tt.Click("TVBox 本地爬虫 · 开"); err == nil {
+		t.Fatal("spider toggle button still present")
 	}
 }

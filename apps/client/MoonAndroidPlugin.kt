@@ -351,6 +351,15 @@ class MoonAndroidPlugin : MyGoPlugin {
     }
 
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
+        if (method == "mediaRelay") {
+            val raw = args.optString("url", "")
+            val hdrs = LinkedHashMap<String, String>()
+            val obj = args.optJSONObject("headers")
+            obj?.keys()?.forEach { k -> obj.optString(k)?.let { v -> hdrs[k] = v } }
+            val wrapped = MoonMediaRelay.register(raw, hdrs)
+            if (wrapped != null) reply.success(wrapped) else reply.failure(PluginFailure("Relay", "Relay unavailable"))
+            return
+        }
         when (method) {
             "tvBoxSpider" -> {
                 val app = PluginHost.activity?.applicationContext

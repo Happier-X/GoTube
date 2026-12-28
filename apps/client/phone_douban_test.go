@@ -64,7 +64,7 @@ func TestPhoneDoubanDirect(t *testing.T) {
 	}
 }
 
-func TestPhoneDoubanBackoffAndConsent(t *testing.T) {
+func TestPhoneDoubanBackoffAutoDirect(t *testing.T) {
 	store := &deviceStore{dir: t.TempDir()}
 	synctest.Test(t, func(t *testing.T) {
 		c := newAPIClient("https://site.example", "private")
@@ -93,15 +93,9 @@ func TestPhoneDoubanBackoffAndConsent(t *testing.T) {
 		check("42", 1)
 		check("42", 1)
 		time.Sleep(time.Minute)
-		if err := store.saveSettings(settings{DisableDirectCMS: true}); err != nil {
-			t.Fatal(err)
-		}
-		check("42", 1)
-		if err := store.saveSettings(settings{}); err != nil {
-			t.Fatal(err)
-		}
+		_ = store.saveSettings(settings{DisableDirectCMS: true})
 		check("42", 2)
-		if remote.Load() != 5 {
+		if remote.Load() != 4 {
 			t.Fatal(remote.Load())
 		}
 	})

@@ -348,7 +348,7 @@ func (a *app) roomPage() {
 										}
 										names = append(names, name)
 									}
-									ui.Text(fmt.Sprintf("成员 %d · %s", len(names), strings.Join(names, "、"))).Style(mutedStyle)
+									ui.Textf("成员 %d · %s", len(names), strings.Join(names, "、")).Style(mutedStyle)
 								})
 								ui.Dynamic(func() {
 									for _, msg := range messages.Get() {

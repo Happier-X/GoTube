@@ -58,20 +58,6 @@ func (a *app) playbackOptions(phone bool) {
 		}
 	})
 	if phone {
-		direct := ui.NewSignal(!prefs.DisableDirectCMS)
-		ui.Button(func() string {
-			if direct.Get() {
-				return "片源直连 · 开"
-			}
-			return "片源直连 · 关"
-		}).Style(touchStyle).OnClick(func() {
-			next := !direct.Peek()
-			if save(func(p *settings) { p.DisableDirectCMS = !next }) {
-				direct.Set(next)
-				a.api.resetSpiderPlan()
-			}
-		})
-		ui.Text("手机直连豆瓣和公开片源，服务方可见你的 IP。豆瓣可见筛选条件和影片编号，片源可见搜索词。直连慢或失败时由站点代查。").Style(mutedStyle)
 		adBlock := ui.NewSignal(!prefs.DisablePlaybackAdBlock)
 		ui.Button(func() string {
 			if adBlock.Get() {
@@ -97,53 +83,7 @@ func (a *app) playbackOptions(phone bool) {
 				cache.Set(next)
 			}
 		})
-		ui.Text("仅在非计费 Wi-Fi 下预缓冲下一集，也会提前缓存最近使用的一个已校验插件。").Style(mutedStyle)
-		trusted := ui.NewSignal(prefs.TrustedSpiderSite == a.api.base && a.api.base != "")
-		devicePins := ui.NewSignal(prefs.DevicePinSite == a.api.base && a.api.base != "")
-		confirm := ui.NewSignal(false)
-		setTrusted := func(allow bool) {
-			site := ""
-			if allow {
-				site = a.api.base
-			}
-			if save(func(p *settings) {
-				p.TrustedSpiderSite = site
-				p.DevicePinSite = site
-			}) {
-				trusted.Set(allow)
-				devicePins.Set(allow)
-				a.api.resetSpiderPlan()
-			}
-		}
-		ui.Button(func() string {
-			if trusted.Get() && !direct.Get() {
-				return "TVBox 本地爬虫 · 已暂停"
-			}
-			if trusted.Get() {
-				return "TVBox 本地爬虫 · 开"
-			}
-			return "TVBox 本地爬虫 · 关"
-		}).Style(touchStyle).OnClick(func() {
-			if trusted.Peek() {
-				setTrusted(false)
-			} else {
-				confirm.Set(true)
-			}
-		})
-		ui.Text("Android 10 及以上支持 JAR、DRPY 和 JS。需开启片源直连，仅对当前站点有效。").Style(mutedStyle)
-		ui.Show(func() bool { return trusted.Get() && direct.Get() }, func() {
-			ui.Show(func() bool { return !devicePins.Get() }, func() {
-				ui.Button("允许手机补充下载站点未能获取的插件").Style(touchStyle).OnClick(func() {
-					confirm.Set(true)
-				})
-			})
-			summary := ui.NewSignal("")
-			ui.Button("查看本机插件状态").Style(touchStyle).OnClick(func() {
-				summary.Set(a.api.spiderSummary())
-			})
-			ui.Show(func() bool { return summary.Get() != "" }, func() { ui.Text(summary).Style(mutedStyle) })
-		})
-		ui.AlertDialog(confirm, "信任此站点的 TVBox 插件？", a.api.base+" 的站长可分发第三方代码。站长允许手机直接下载的插件会信任首次下载的版本，此后如有变化将拦截。插件在隔离进程中运行，可将搜索词和影片编号发送到授权域名。仅对可信站点开启。", ui.AlertButton{Label: "取消"}, ui.AlertButton{Label: "允许", OnClick: func() { setTrusted(true) }})
+		ui.Text("仅在非计费 Wi-Fi 下预缓冲下一集。").Style(mutedStyle)
 		quick := ui.NewSignal(prefs.quickSeconds())
 		ui.Button(func() string { return fmt.Sprintf("快捷快进 · %d 秒", quick.Get()) }).Style(touchStyle).OnClick(func() {
 			values := []int64{90, 120, 15, 30, 60}

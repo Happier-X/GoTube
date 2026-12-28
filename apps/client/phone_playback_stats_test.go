@@ -15,7 +15,7 @@ func TestPlaybackTimingIncludesRecovery(t *testing.T) {
 		c.switchNetwork("wifi")
 		r := &androidRecoverySession{client: c, original: recoveryItem("primary"), startupSince: time.Now(),
 			show: func(androidPlayAttempt) {}, notify: func(string) {},
-			androidSourceRecovery: androidSourceRecovery{tried: map[string]bool{}, media: map[string]bool{}},
+			tried: map[string]bool{}, media: map[string]bool{},
 		}
 		time.Sleep(2 * time.Second)
 		r.mount(androidResolved{detail: recoveryItem("alternate"), media: "https://example.org/a.mp4"}, true, time.Now())
@@ -93,7 +93,7 @@ func TestPlaybackFailureTiming(t *testing.T) {
 
 func TestPlaybackStatsPanel(t *testing.T) {
 	c := newAPIClient("https://site.example", "test")
-	tt := ui.NewTester(c.playbackStatsPanel, 390, 844)
+	tt := newTestUI(t, c.playbackStatsPanel, 390, 844)
 	defer tt.Close()
 	toggle := func() {
 		t.Helper()

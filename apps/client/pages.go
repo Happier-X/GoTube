@@ -273,17 +273,16 @@ func (a *app) recommendationSection(category browseCategory) {
 
 func (a *app) continueRow() {
 	reload := ui.NewSignal(0)
-	result := ui.NewSignal[*pageResult[libraryEntry]](nil)
 	ui.Dynamic(func() {
 		reload.Get()
 		a.historyRevision.Get()
-		result.Set(nil)
+		result := ui.NewSignal[*pageResult[libraryEntry]](nil)
 		a.load(func(ctx context.Context, client *apiClient) func() {
 			items, err := readLibrary(ctx, client, playRecordsPath)
 			return func() { result.Set(&pageResult[libraryEntry]{items, err}) }
 		})
+		a.continueSection(result, func() { reload.Set(reload.Peek() + 1) })
 	})
-	a.continueSection(result, func() { reload.Set(reload.Get() + 1) })
 }
 
 func (a *app) continueSection(result *ui.Signal[*pageResult[libraryEntry]], retry func()) {
@@ -364,6 +363,9 @@ type pageResult[T any] struct {
 }
 
 func listPage[T any](a *app, fetch func(context.Context, *apiClient) ([]T, error), retry func(), render func([]T)) {
+	listPageLoaded(a, fetch, retry, render, nil)
+}
+func listPageLoaded[T any](a *app, fetch func(context.Context, *apiClient) ([]T, error), retry func(), render, loaded func([]T)) {
 	result := ui.NewSignal[*pageResult[T]](nil)
 	ui.Dynamic(func() {
 		data := result.Get()
@@ -382,7 +384,12 @@ func listPage[T any](a *app, fetch func(context.Context, *apiClient) ([]T, error
 	})
 	a.load(func(ctx context.Context, client *apiClient) func() {
 		items, err := fetch(ctx, client)
-		return func() { result.Set(&pageResult[T]{items, err}) }
+		return func() {
+			if err == nil && len(items) > 0 && loaded != nil {
+				loaded(items)
+			}
+			result.Set(&pageResult[T]{items, err})
+		}
 	})
 }
 
@@ -406,7 +413,9 @@ func (a *app) recommendationCard(item recommendation) {
 		a.searchNow()
 	}
 	if a.mobileConfig != nil {
-		phoneBadges{rating: item.Rate, style: a.mobileConfig.Get().RateBadgeStyle}.card(item.Title, item.Year, item.Poster, 2.0/3, -1, open)
+		ui.Dynamic(func() {
+			phoneBadges{rating: item.Rate, style: a.mobileConfig.Get().RateBadgeStyle}.card(item.Title, item.Year, item.Poster, 2.0/3, -1, open)
+		})
 		return
 	}
 	posterCard(item.Title, meta, item.Poster, open)

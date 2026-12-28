@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"reflect"
@@ -163,9 +164,7 @@ func servicePatch(old, current adminSnapshot, kind string, changes map[string]st
 	for k, v := range current.service(kind) {
 		if group, ok := v.(map[string]any); ok {
 			clone := map[string]any{}
-			for key, val := range group {
-				clone[key] = val
-			}
+			maps.Copy(clone, group)
 			cfg[k] = clone
 		} else {
 			cfg[k] = v

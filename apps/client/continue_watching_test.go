@@ -13,7 +13,7 @@ func TestContinueWatchingStatesAndResume(t *testing.T) {
 	a := &app{router: ui.NewRouter("/")}
 	result := ui.NewSignal[*pageResult[libraryEntry]](nil)
 	retried := false
-	tester := ui.NewTester(func() {
+	tester := newTestUI(t, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			a.continueSection(result, func() { retried = true })
 		})

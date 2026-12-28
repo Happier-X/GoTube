@@ -190,7 +190,11 @@ func (a *app) siteLoginMethods(register bool) {
 }
 
 func (a *app) siteWarning() {
-	a.password.Set("")
+	ui.Watch(a.notice.Get, func(msg, _ string) {
+		if msg == errSiteWarning.Error() {
+			a.password.Set("")
+		}
+	})
 	back := func() { a.notice.Set("") }
 	ui.Shortcut(0, ui.KeyEscape, back)
 	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {

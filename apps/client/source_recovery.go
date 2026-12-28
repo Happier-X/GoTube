@@ -592,8 +592,8 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 	manualSearching := ui.NewSignal(false)
 
 	r := &androidRecoverySession{
-		androidSourceRecovery: androidSourceRecovery{index: index, position: max(0, position)},
-		page:                  page, client: client,
+		index: index, position: max(0, position),
+		page: page, client: client,
 		original: original, identity: original,
 		special: special, suppressPrepared: manualSource,
 		disableAuto: prefs.DisableAutoSource,

@@ -15,7 +15,7 @@ func TestCatalogPhoneLayout(t *testing.T) {
 		data := doubanInfo{Title: "山海之间的漫长旅程", Year: "2026", Original: "A Journey Between the Mountains and the Sea", Genres: []string{"奇幻", "冒险"}, EpisodeCount: 12, Directors: []doubanPerson{{Name: "林海"}}}
 		desc := strings.Repeat("在海边长大的少年，踏上了一段寻找故乡的旅途。", 6)
 		expanded := ui.NewSignal(false)
-		tt := ui.NewTester(func() {
+		tt := newTestUI(t, func() {
 			ui.Current().SetTheme(ui.DarkTheme().WithAccent(s.Hex("#ff5a65")))
 			ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(12)).Children(func() {
 				catalogHeader(data.Title, "", data.Year, "", "", &data)
@@ -54,7 +54,7 @@ func TestCatalogSourceSelection(t *testing.T) {
 	empty := alt
 	empty.Source, empty.Episodes = "d", nil
 	chosen := ""
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
 			sourceChoices(&current, []searchResult{current, old, empty, alt}, func(s searchResult) { chosen = s.ID })
 		})

@@ -36,7 +36,7 @@ func TestBannerPrefetch(t *testing.T) {
 	loaded := ui.NewSignal[ui.ImageSource](nil)
 	bitmap := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 2, 2)))
 	var requests []string
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Dynamic(func() {
 			ui.Text(items[slide.Get()].backdrop)
 			rotateBanner(items, slide, visible, func(url string) ui.Reader[ui.ImageSource] {
@@ -90,7 +90,7 @@ func TestHomeWallUpdates(t *testing.T) {
 	buckets := make([][]homeHotEntry, 6)
 	hot := ui.NewSignalFunc([]homeHotEntry(nil), nil)
 	var update func(int, []homeHotEntry)
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		update = homeWallUpdates(buckets, hot)
 	}, 390, 844)
 	defer tt.Close()
@@ -131,10 +131,14 @@ func TestMobileCinemaHome(t *testing.T) {
 		client.bannerTime = time.Now()
 		client.homeFeeds = map[string]homeFeedCache{}
 		for _, section := range androidHomeSections {
-			client.homeFeeds[section.id] = homeFeedCache{[]homeHotEntry{{kind: section.id, rec: recommendation{Title: section.title, Year: "2026", Rate: "8.4"}}}, time.Now()}
+			entries := []homeHotEntry{{kind: section.id, rec: recommendation{Title: section.title, Year: "2026", Rate: "8.4"}}}
+			for n := 2; n <= 12; n++ {
+				entries = append(entries, homeHotEntry{kind: section.id, rec: recommendation{Title: fmt.Sprintf("%s %d", section.title, n)}})
+			}
+			client.homeFeeds[section.id] = homeFeedCache{entries, time.Now()}
 		}
 		a := &app{api: client, router: ui.NewRouter("/"), mobileConfig: ui.NewSignal(androidHomeConfig{}), notice: ui.NewSignal("")}
-		tt := ui.NewTester(func() {
+		tt := newTestUI(t, func() {
 			theme := ui.DarkTheme().WithAccent(s.Hex("#ff5a65"))
 			theme.Background = s.Hex("#0a0b0e")
 			theme.Surface = s.Hex("#14171f")
@@ -143,6 +147,7 @@ func TestMobileCinemaHome(t *testing.T) {
 		}, float32(width), 844)
 		tt.Advance(time.Second)
 		capturePhone(t, tt, fmt.Sprintf("native-home-%d", width))
+		checkUIBindings(t, tt)
 		first, ok := tt.Find("电视剧热播")
 		third, found := tt.Find("综艺热播")
 		if !ok || !found || first.Y != third.Y || third.X <= first.X+first.W || third.X+third.W > float32(width)+1 {
@@ -173,7 +178,7 @@ func TestMobileCinemaHome(t *testing.T) {
 
 func TestMobileChannelHeader(t *testing.T) {
 	sort := ui.NewSignal("U")
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(16)).Children(func() {
 			channelHeader("电视剧", sort)
 		})

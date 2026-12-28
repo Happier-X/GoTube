@@ -4,6 +4,7 @@ import JSON5 from 'json5';
 import type { AdminConfig } from '@/lib/admin.types';
 import {
   BoxKind,
+  BoxParseRule,
   BoxPreview,
   BoxRow,
   localBox,
@@ -25,6 +26,57 @@ function str(v: unknown) {
 }
 function hash(text: string) {
   return createHash('sha256').update(text).digest('hex').slice(0, 20);
+}
+const safeParseHeader = (name: string) => {
+  const lower = name.toLowerCase();
+  return (
+    /^[A-Za-z0-9-]{1,40}$/.test(name) &&
+    !['authorization', 'cookie', 'proxy-authorization', 'host'].includes(lower)
+  );
+};
+export function cleanBoxParses(input: unknown): BoxParseRule[] {
+  if (!Array.isArray(input)) return [];
+  const out: BoxParseRule[] = [];
+  const seen = new Set<string>();
+  for (const item of input.slice(0, 64)) {
+    if (!object(item) || Number(item.type) !== 1) continue;
+    // TVBox JSON parsers append the encoded page URL; strip a {url} placeholder
+    // when present, otherwise keep the fixed prefix untouched.
+    const rawUrl = str(item.url).trim();
+    const endpoint = rawUrl.endsWith('{url}') ? rawUrl.slice(0, -6) : rawUrl;
+    if (!endpoint || !endpoint.startsWith('https://')) continue;
+    const parsed = new URL(endpoint);
+    if (
+      publicHttp(endpoint) !== endpoint ||
+      parsed.protocol !== 'https:' ||
+      parsed.username ||
+      parsed.password ||
+      parsed.port ||
+      !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(parsed.hostname)
+    )
+      continue;
+    if (seen.has(endpoint)) continue;
+    seen.add(endpoint);
+    const flags = Array.isArray(item.flags)
+      ? item.flags
+          .map(str)
+          .filter((f) => f && f.length <= 64)
+          .slice(0, 32)
+      : [];
+    const headers: Record<string, string> = {};
+    if (object(item.headers))
+      for (const [k, v] of Object.entries(item.headers))
+        if (safeParseHeader(k) && str(v) && str(v).length <= 512)
+          headers[k] = str(v);
+    out.push({
+      ...(str(item.name) ? { name: str(item.name).slice(0, 60) } : {}),
+      type: 1,
+      url: endpoint,
+      ...(flags.length ? { flags } : {}),
+      ...(Object.keys(headers).length ? { headers } : {}),
+    });
+  }
+  return out;
 }
 export function runtimeEndpoint(key: string) {
   try {
@@ -222,7 +274,8 @@ export function parseBox(
     throw new Error('订阅中没有可识别的仓库或源');
   if (rows.length > 1000 || folders.length > 200)
     throw new Error('订阅过大，请分仓导入');
-  return { folders, rows };
+  const parses = cleanBoxParses(root.parses);
+  return { folders, rows, ...(parses.length ? { parses } : {}) };
 }
 
 export async function loadBox(url: string) {
@@ -470,9 +523,13 @@ export function mergeBox(
     accepted.push(key);
   }
   if (!accepted.length) throw new Error('未找到可同步的已选源，已保留原配置');
+  const freshParses = cleanBoxParses(preview.parses);
   const next = {
     url,
     android: Object.keys(android).length ? android : undefined,
+    ...(url !== localBox
+      ? { parses: freshParses.length ? freshParses : old?.parses }
+      : {}),
     keys: refresh
       ? keys
       : Array.from(new Set([...(old?.keys || []), ...accepted])),

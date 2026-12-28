@@ -55,10 +55,10 @@ func (a *app) commentRuleEditor(track *commentTrack) {
 	expanded := ui.NewSignal(false)
 	ui.Button("站点弹幕过滤规则").Style(touchStyle).OnClick(func() { expanded.Set(!expanded.Peek()) })
 	ui.Show(expanded, func() {
-		t := a.task()
+		t := a.newTask(true)
 		rules := ui.NewSignalFunc([]commentRule(nil), nil)
+
 		t.feedback()
-		t.busy.Set(true)
 		a.load(func(ctx context.Context, c *apiClient) func() {
 			config, err := requestJSON[commentConfig](ctx, c, commentFilterPath)
 			return func() {

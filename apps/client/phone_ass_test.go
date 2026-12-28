@@ -44,7 +44,7 @@ func TestPhoneSubtitleControls(t *testing.T) {
 				delay := ui.NewSignal(int64(0))
 				chrome := androidPlayback{subtitleDelay: delay, subtitles: ui.NewSignalFunc(parseSubtitles("00:00:01.000 --> 00:00:02.000\n"+longFixture), nil)}
 				state := ui.NewSignal(platformVideoState{Position: time.Second})
-				tt := ui.NewTester(func() {
+				tt := newTestUI(t, func() {
 					if dark {
 						ui.Current().SetTheme(ui.DarkTheme())
 					} else {
@@ -100,7 +100,7 @@ Dialogue: 0:00:01.00,0:00:04.00,Default,{\k50\b1}春{\k50\b0\u1}夏{\r}秋{\s1}�
 		t.Fatal("run cap")
 	}
 	state := ui.NewSignal(platformVideoState{Position: time.Second})
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Box().Style(s.Width(320), s.Height(190)).Children(func() {
 			phoneSubtitles(androidPlayback{subtitles: ui.NewSignalFunc(cues, nil)}, state)
 		})

@@ -144,7 +144,7 @@ func watchChoiceBody(detail *searchResult, index int, sourceTab *ui.Signal[bool]
 				ui.Dynamic(func() {
 					items := choice.sources.Get()
 					if len(items) > 0 {
-						ui.Text(fmt.Sprintf("%d 个来源包含当前分集", len(items))).Style(mutedStyle)
+						ui.Textf("%d 个来源包含当前分集", len(items)).Style(mutedStyle)
 					}
 					for _, item := range items {
 						ui.Button(searchSource(item)).Style(touchStyle, s.Width(s.Fill)).OnClick(func() { choice.chooseSource(item) })

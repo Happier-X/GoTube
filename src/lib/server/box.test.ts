@@ -2,7 +2,12 @@
 import { ReadableStream } from 'node:stream/web';
 import { TextDecoder } from 'node:util';
 import type { AdminConfig } from '@/lib/admin.types';
-import { approvePhoneRows, mergeBox, parseBox } from './box-config';
+import {
+  approvePhoneRows,
+  cleanBoxParses,
+  mergeBox,
+  parseBox,
+} from './box-config';
 import { mobileSources } from './search-plan';
 import { publicHttp, readBox } from './box-http';
 import { tvboxPlayPath } from '@/lib/tvbox';
@@ -471,4 +476,65 @@ it('pins the DRPY rule instead of its interpreter and gates scripts on device su
       ).rows[0].phone
     ).toBeUndefined();
   }
+});
+
+it('keeps only safe type-1 JSON parsers and shares them with mobile plan sources', () => {
+  const preview = parseBox(
+    JSON.stringify({
+      sites: [
+        {
+          key: 'c',
+          name: 'C',
+          type: 1,
+          api: 'https://vod.example/api.php/provide/vod',
+        },
+      ],
+      parses: [
+        {
+          name: 'ok',
+          type: 1,
+          url: 'https://parse.example/json',
+          flags: ['qq'],
+          headers: { Referer: 'https://ref.example/', Cookie: 'secret' },
+        },
+        { name: 'web', type: 0, url: 'https://parse.example/web' },
+        { name: 'http', type: 1, url: 'http://parse.example/json' },
+        { name: 'local', type: 1, url: 'https://127.0.0.1/json' },
+      ],
+    }),
+    base
+  );
+  expect(preview.parses).toHaveLength(1);
+  expect(preview.parses?.[0]).toMatchObject({
+    url: 'https://parse.example/json',
+    flags: ['qq'],
+    headers: { Referer: 'https://ref.example/' },
+  });
+  expect(cleanBoxParses(preview.parses)).toHaveLength(1);
+  const cfg = {
+    SourceConfig: [],
+    LiveConfig: [],
+    TVBoxSubscriptions: [],
+    SiteConfig: {},
+  } as unknown as AdminConfig;
+  const saved = mergeBox(
+    cfg,
+    base,
+    preview,
+    preview.rows.map((r) => r.key),
+    true
+  );
+  expect(saved.TVBoxSubscriptions?.[0]?.parses).toHaveLength(1);
+  const plans = mobileSources(
+    (saved.SourceConfig || []).map((s) => ({
+      key: s.key,
+      name: s.name,
+      api: s.api,
+    })),
+    saved,
+    false,
+    false,
+    true
+  );
+  expect(plans.sources[0]?.parses).toHaveLength(1);
 });

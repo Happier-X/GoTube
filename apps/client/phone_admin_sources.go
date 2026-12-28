@@ -62,7 +62,7 @@ func adminPatch(data, current adminSnapshot, kind string, values map[string]any)
 	case "theme":
 		for _, key := range []string{"loginBackgroundImage", "registerBackgroundImage", "homeBackgroundImage"} {
 			if value, ok := values[key].(string); ok {
-				for _, line := range strings.Split(value, "\n") {
+				for line := range strings.SplitSeq(value, "\n") {
 					raw := strings.TrimSpace(line)
 					if raw != "" && !sourceAddress(raw) {
 						return nil, errors.New("每行需填写有效的 HTTP 或 HTTPS 图片地址")

@@ -15,7 +15,7 @@ import (
 func TestMobileMenuAccessAndBack(t *testing.T) {
 	cfg := ui.NewSignal(androidHomeConfig{SiteName: "站点", StorageType: "redis"})
 	a := &app{router: ui.NewRouter("/"), api: newAPIClient("https://site.example", ""), username: ui.NewSignal("用户"), notice: ui.NewSignal(""), mobileConfig: cfg}
-	tt := ui.NewTester(func() { testPhoneTabs(a, func() { ui.Text("首页内容") }) }, 390, 844)
+	tt := newTestUI(t, func() { testPhoneTabs(a, func() { ui.Text("首页内容") }) }, 390, 844)
 	defer tt.Close()
 	if err := tt.Click("我的"); err != nil {
 		t.Fatal(err)
@@ -49,7 +49,7 @@ func TestMobileMenuAccessAndBack(t *testing.T) {
 
 func TestPhoneWarningBack(t *testing.T) {
 	a := &app{siteURL: ui.NewSignal("https://demo.example"), notice: ui.NewSignal(errSiteWarning.Error()), password: ui.NewSignal("test")}
-	tt := ui.NewTester(a.siteWarning, 390, 844)
+	tt := newTestUI(t, a.siteWarning, 390, 844)
 	defer tt.Close()
 	if !tt.HasText("站点未启用访问控制") || a.password.Peek() != "" {
 		t.Fatal(tt.Texts())
@@ -63,7 +63,7 @@ func TestPhoneQueueSheet(t *testing.T) {
 	cfg := androidHomeConfig{EnableOfflineDownload: true, CanManageOfflineDownload: true, ManageUsersRole: "admin"}
 	a := &app{mobileConfig: ui.NewSignal(cfg)}
 	d := searchResult{ID: "id", Source: "test", Episodes: []string{"https://example.org/movie.mp4", "https://example.org/next.m3u8", "https://example.org/last.m3u8"}}
-	tt := ui.NewTester(func() { a.phoneDownloadButton(d, 0, true) }, 390, 844)
+	tt := newTestUI(t, func() { a.phoneDownloadButton(d, 0, true) }, 390, 844)
 	defer tt.Close()
 	for _, label := range []string{"下载到站点", "第 2 集", "清空选择", "全选", "提交 2 集到站点"} {
 		if err := tt.Click(label); err != nil {
@@ -80,7 +80,7 @@ func TestPhoneChatSheet(t *testing.T) {
 	a := &app{chats: map[string][]chatLine{}, mobileConfig: ui.NewSignal(androidHomeConfig{AIEnabled: true, AIEnableHomepageEntry: true})}
 	ok := true
 	a.rememberChat("home", []chatLine{{Role: "user", Content: "问片"}, {Role: "assistant", Content: "**详情**", Tools: []chatTool{{Name: "tmdb_lookup", OK: &ok, Result: "资料"}}}})
-	tt := ui.NewTester(func() { a.aiButton(nil, 0) }, 390, 844)
+	tt := newTestUI(t, func() { a.aiButton(nil, 0) }, 390, 844)
 	defer tt.Close()
 	for _, label := range []string{"AI 问片", "查看结果", "清空"} {
 		if err := tt.Click(label); err != nil {
@@ -97,7 +97,7 @@ func TestPhoneChatSheet(t *testing.T) {
 }
 func TestMobileLoginOptionsAndRoleSeparation(t *testing.T) {
 	a := &app{busy: ui.NewSignal(false), siteURL: ui.NewSignal("http://example.invalid"), notice: ui.NewSignal("")}
-	tt := ui.NewTester(a.loginMethods, 390, 844)
+	tt := newTestUI(t, a.loginMethods, 390, 844)
 	defer tt.Close()
 	if tt.HasText("Telegram 登录") || tt.HasText("注册账号") {
 		t.Fatal("login methods exposed before discovery")
@@ -124,7 +124,7 @@ func TestMobileLoginOptionsAndRoleSeparation(t *testing.T) {
 func TestMobileAggregatedWatch(t *testing.T) {
 	a := &app{router: ui.NewRouter("/search"), api: newAPIClient("https://site.example", ""), mobileConfig: ui.NewSignal(androidHomeConfig{})}
 	choices := []searchResult{{Title: "同名", Year: "2023", Source: "a", ID: "1"}, {Title: "同名", Year: "2023", Source: "b", ID: "2"}, {Title: "同名", Year: "2024", Source: "c", ID: "3"}}
-	tt := ui.NewTester(func() { a.mobileResults(choices[:1], choices) }, 390, 844)
+	tt := newTestUI(t, func() { a.mobileResults(choices[:1], choices) }, 390, 844)
 	defer tt.Close()
 	if err := tt.Click("同名 2023 · 2 个片源"); err != nil {
 		t.Fatal(err)
@@ -286,7 +286,7 @@ func testPhoneTabs(a *app, home func()) {
 
 func TestBottomTabsAndFullscreen(t *testing.T) {
 	a := &app{router: ui.NewRouter("/"), mobileConfig: ui.NewSignal(androidHomeConfig{}), fullscreen: ui.NewSignal(false), username: ui.NewSignal("用户"), api: newAPIClient("https://site.example", "")}
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Current().SetTheme(ui.DarkTheme())
 		a.androidBackShortcut()
 		testPhoneTabs(a, func() { ui.Text("首页内容") })

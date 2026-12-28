@@ -17,7 +17,7 @@ import (
 func phoneBackground(value func() string, shared ...bool) {
 	ui.Dynamic(func() {
 		var urls []string
-		for _, raw := range strings.Split(value(), "\n") {
+		for raw := range strings.SplitSeq(value(), "\n") {
 			src := strings.TrimSpace(raw)
 			if strings.HasPrefix(src, "https://") && isAllowedPlaybackURL(src) {
 				urls = append(urls, src)
@@ -196,18 +196,24 @@ func (a *app) tvAccess() {
 	})
 }
 
-func remoteControls(devices []remoteDevice, selected *ui.Signal[string], busy *ui.Signal[bool], post func(string, map[string]any)) {
+func remoteControls(devices []remoteDevice, preferred *ui.Signal[string], busy *ui.Signal[bool], post func(string, map[string]any)) {
 	initial := ""
 	for _, d := range devices {
 		if d.DeviceID == "" {
 			continue
 		}
-		if initial == "" || d.DeviceID == selected.Peek() {
+		if initial == "" || d.DeviceID == preferred.Peek() {
 			initial = d.DeviceID
 		}
-		ui.Button(firstNonempty(d.DeviceName, "电视")+" · "+d.CurrentPath).Style(touchStyle, s.Width(s.Fill)).Disabled(func() bool { return busy.Get() || selected.Get() == d.DeviceID }).OnClick(func() { selected.Set(d.DeviceID) })
 	}
-	selected.Set(initial)
+	selected := ui.NewSignal(initial)
+	for _, d := range devices {
+		if d.DeviceID == "" {
+			continue
+		}
+		ui.Button(firstNonempty(d.DeviceName, "电视")+" · "+d.CurrentPath).Style(touchStyle, s.Width(s.Fill)).Disabled(func() bool { return busy.Get() || selected.Get() == d.DeviceID }).OnClick(func() { preferred.Set(d.DeviceID); selected.Set(d.DeviceID) })
+	}
+
 	if initial == "" {
 		ui.Text("没有在线的 Web 电视端")
 		return
@@ -232,7 +238,7 @@ func remoteControls(devices []remoteDevice, selected *ui.Signal[string], busy *u
 		}
 	})
 	ui.Row().Style(rowStyle, s.Overflow(s.ScrollX)).Children(func() {
-		for _, digit := range strings.Split("1234567890", "") {
+		for digit := range strings.SplitSeq("1234567890", "") {
 			ui.Button(digit).Style(touchStyle, s.MinWidth(40), s.Shrink(0)).Disabled(busy).OnClick(func() { send("key", map[string]any{"key": "digit", "digit": digit, "repeat": false}) })
 		}
 	})

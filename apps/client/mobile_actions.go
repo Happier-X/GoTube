@@ -160,7 +160,7 @@ func (a *app) libraryManagement(entries []libraryEntry, path, title string, relo
 			if all {
 				a.removeLibraryEntries("清空", "确定清空"+title+"？此操作不可恢复。", keys, path, reload, busy)
 			} else {
-				ui.Text(fmt.Sprintf("匹配 %d 条", len(keys))).Style(mutedStyle)
+				ui.Textf("匹配 %d 条", len(keys)).Style(mutedStyle)
 			}
 		})
 	})

@@ -88,28 +88,35 @@ func commentLanes(items []timedComment, second int, opt commentOptions) [5]timed
 	}
 	return lanes
 }
-func renderComments(state *ui.Signal[platformVideoState], chrome androidPlayback, rate *ui.Signal[int]) {
-	ui.Show(func() bool { return len(chrome.comments.Get()) > 0 }, func() {
+func renderComments(state *ui.Signal[platformVideoState], chrome androidPlayback, rate *ui.Signal[int], comments func() []timedComment) {
+	ui.Show(func() bool { return len(comments()) > 0 }, func() {
 		opt := chrome.commentStyle
 		ctx := ui.Current()
 		size := ctx.Size()
 		current := ui.NewSignal(state.Peek().Position)
-		ui.Dynamic(func() {
+		type clockTick struct {
+			position time.Duration
+			running  bool
+			rate     int
+		}
+		ui.Watch(func() clockTick {
 			st := state.Get()
-			current.Set(st.Position)
-			if !st.Playing || st.Ended || opt.Get().Fixed {
+			return clockTick{st.Position, st.Playing && !st.Ended && !opt.Get().Fixed, rate.Get()}
+		}, func(tick, _ clockTick) {
+			current.Set(tick.position)
+			if !tick.running {
 				return
 			}
-			speed := playbackRates[rate.Get()]
-			start := time.Now()
+			speed := playbackRates[tick.rate]
+			start := ctx.Now()
 			var frame func()
 			var cancel func()
 			frame = func() {
-				elapsed := time.Since(start)
+				elapsed := ctx.Now().Sub(start)
 				if elapsed > 450*time.Millisecond {
 					return
 				}
-				current.Set(st.Position + time.Duration(float64(elapsed)*speed))
+				current.Set(tick.position + time.Duration(float64(elapsed)*speed))
 				cancel = ctx.After(time.Second/30, frame)
 			}
 			cancel = ctx.After(time.Second/30, frame)
@@ -119,7 +126,7 @@ func renderComments(state *ui.Signal[platformVideoState], chrome androidPlayback
 		ui.Box().Style(videoOverlay, s.Overflow(s.Clip)).Children(func() {
 			ui.Dynamic(func() {
 				style := opt.Get()
-				rows := commentLanes(chrome.comments.Get(), sec.Get(), style)
+				rows := commentLanes(comments(), sec.Get(), style)
 				for lane, cue := range rows {
 					if cue.Text == "" {
 						continue

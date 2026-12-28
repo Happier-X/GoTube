@@ -6,7 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+
 	"io"
 	"net/http"
 	"net/url"
@@ -744,8 +744,7 @@ func searchFilterRow(source, title, year, order *ui.Signal[string], exactItems f
 func (a *app) searchResultsView() {
 	source, title, year := ui.NewSignal(allSources), ui.NewSignal(allTitles), ui.NewSignal(allYears)
 	order, showFilters := ui.NewSignal(defaultOrder), ui.NewSignal(false)
-	ui.Effect(func() {
-		a.submittedQuery.Get()
+	ui.Watch(a.submittedQuery.Get, func(_, _ string) {
 		source.Set(allSources)
 		title.Set(allTitles)
 		year.Set(allYears)
@@ -791,7 +790,7 @@ func (a *app) searchResultsView() {
 					ui.Text("未找到相关结果").Style(mutedStyle)
 				}
 				if len(groups) > 0 {
-					ui.Text(fmt.Sprintf("%d 条结果 / 筛选前 %d 条", len(groups), len(exactItems))).Style(mutedStyle)
+					ui.Textf("%d 条结果 / 筛选前 %d 条", len(groups), len(exactItems)).Style(mutedStyle)
 					if a.mobileConfig != nil {
 						a.mobileGroupResults(groups)
 					} else {
@@ -814,9 +813,9 @@ func (a *app) searchResultsView() {
 				ui.Text("未找到相关结果").Style(mutedStyle)
 			}
 			if len(matches) > 0 {
-				ui.Text(fmt.Sprintf("%d 条结果 / 筛选前 %d 条", len(matches), len(exactItems))).Style(mutedStyle)
+				ui.Textf("%d 条结果 / 筛选前 %d 条", len(matches), len(exactItems)).Style(mutedStyle)
 				if a.mobileConfig != nil {
-					mobileGrid(matches, 8, a.resultCard)
+					posterGrid(matches, 8, a.resultCard)
 				} else {
 					mediaGrid(matches, a.resultCard)
 				}

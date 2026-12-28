@@ -163,8 +163,8 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 	visible := ui.NewSignal(true)
 	locked := ui.NewSignal(false)
 	capture := a.task()
-	ui.Effect(func() {
-		if !a.fullscreen.Get() || problem.Get() != "" {
+	ui.Watch(func() bool { return a.fullscreen.Get() && problem.Get() == "" }, func(canLock, _ bool) {
+		if !canLock {
 			locked.Set(false)
 		}
 	})
@@ -227,16 +227,15 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 			ui.Show(func() bool { return chrome.render == nil || !chrome.render.advanced.Get() }, func() { phoneSubtitles(chrome, state) })
 		}
 		if chrome.comments != nil {
+			comments := chrome.comments.Get
 			if a.store != nil {
 				limit := a.store.loadSettings().commentLimit()
 				src := chrome.comments
 				if limit > 0 {
-					reduced := ui.NewSignalFunc([]timedComment(nil), nil)
-					ui.Effect(func() { reduced.Set(limitComments(src.Get(), limit)) })
-					chrome.comments = reduced
+					comments = ui.NewMemoFunc(func() []timedComment { return limitComments(src.Get(), limit) }, nil).Get
 				}
 			}
-			renderComments(state, chrome, rate)
+			renderComments(state, chrome, rate, comments)
 		}
 		surface := ui.ButtonBase().Style(videoOverlay).Label(func() string {
 			if visible.Get() {
@@ -320,7 +319,7 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 							playbackIconButton(fmt.Sprintf("快退 %d 秒", seekStep), videoBackSeek, videoInk, func() { showControls(); jump(-seekStep) })
 							ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() { androidProgressSlider(progress, scrubbing, seek, chrome.buffered, 44) })
 							if chrome.quick > 0 && chrome.quick != seekStep {
-								ui.ButtonBase().Label(fmt.Sprintf("快捷快进 %d 秒", chrome.quick)).Style(s.Height(44), s.MinWidth(40), s.Justify(s.Center)).OnClick(func() { showControls(); jump(chrome.quick) }).Children(func() { ui.Text(fmt.Sprintf("+%ds", chrome.quick)).Style(s.TextColor(videoInk), s.FontSize(12)) })
+								ui.ButtonBase().Label(fmt.Sprintf("快捷快进 %d 秒", chrome.quick)).Style(s.Height(44), s.MinWidth(40), s.Justify(s.Center)).OnClick(func() { showControls(); jump(chrome.quick) }).Children(func() { ui.Textf("+%ds", chrome.quick).Style(s.TextColor(videoInk), s.FontSize(12)) })
 							}
 							playbackIconButton(fmt.Sprintf("快进 %d 秒", seekStep), videoForwardSeek, videoInk, func() { showControls(); jump(seekStep) })
 						})

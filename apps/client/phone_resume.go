@@ -101,9 +101,8 @@ func (h *episodeHistory) latest(detail *searchResult) (libraryEntry, episodeChec
 				continue
 			}
 			latest = ep
-			result = libraryEntry{Source: detail.Source, ID: detail.ID, playRecord: playRecord{
-				Index: index + 1, TotalEpisodes: count, PlayTime: float64(ep.Seconds), TotalTime: ep.Duration, SaveTime: saved,
-			}}
+			result = libraryEntry{Source: detail.Source, ID: detail.ID,
+				Index: index + 1, TotalEpisodes: count, PlayTime: float64(ep.Seconds), TotalTime: ep.Duration, SaveTime: saved}
 			if ep.Finished {
 				result.PlayTime = ep.Duration
 			}
@@ -136,11 +135,15 @@ func (h *episodeHistory) reconcile(detail *searchResult, cloud libraryEntry) lib
 
 func (a *app) detailProgress(detail *searchResult, active func() bool) *ui.Signal[libraryEntry] {
 	resume := ui.NewSignal(libraryEntry{})
-	ui.Dynamic(func() {
-		if !active() {
+	type resumeKey struct {
+		active   bool
+		revision int
+	}
+	ui.Watch(func() resumeKey { return resumeKey{active(), a.historyRevision.Get()} }, func(key, _ resumeKey) {
+		if !key.active {
 			return
 		}
-		revision := a.historyRevision.Get()
+		revision := key.revision
 		history := a.episodeHistory
 		special := a.api.scope.special(detail.Source)
 		if special {
@@ -190,12 +193,13 @@ func (a *app) detailEpisodeGrid(detail *searchResult, v *phoneEpisodeView, resum
 		}
 		return episodeStartFor(record, len(detail.Episodes), v.hidden.Get()).index
 	})
-	ui.Dynamic(func() {
-		i := last.Get()
+	ui.Watch(last.Get, func(i, _ int) {
 		v.focus = i
 		if i >= 0 {
 			v.focusGroup(i)
 		}
+	})
+	ui.DynamicOn(last.Get, func(int) {
 		v.render(detail, -1, func(target int) {
 			pos := v.resume(target)
 			if resume.Peek().Index-1 == target {

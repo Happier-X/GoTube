@@ -93,6 +93,10 @@ func playbackURLProblem(raw string) string {
 		return noticePlayScheme
 	}
 
+	if parsed.Scheme == "http" && (strings.EqualFold(parsed.Hostname(), "127.0.0.1") || strings.EqualFold(parsed.Hostname(), "localhost")) && strings.HasPrefix(parsed.Path, "/m/") {
+		return ""
+	}
+
 	switch parsed.Scheme {
 	case "https":
 		return ""

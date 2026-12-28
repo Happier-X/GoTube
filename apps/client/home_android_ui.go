@@ -223,34 +223,42 @@ func (a *app) homeHotWall(mobile bool) {
 	buckets := make([][]homeHotEntry, len(sections))
 	pending := len(sections)
 	var problem error
-	hot := ui.NewSignalFunc([]homeHotEntry(nil), nil)
+	fresh := make([]bool, len(sections))
+	for i, section := range sections {
+		cached := a.api.homeFeeds[section.id]
+		buckets[i] = cached.entries
+		if len(cached.entries) > 0 && time.Since(cached.saved) < 10*time.Minute {
+			fresh[i] = true
+			pending--
+		}
+	}
+	hot := ui.NewSignalFunc(mergeHomeBuckets(buckets), nil)
 	update := homeWallUpdates(buckets, hot)
-	status := ui.NewSignal("正在加载热播内容…")
+	initial := "正在加载热播内容…"
+	if pending == 0 {
+		initial = "暂无热播内容，请稍后再试"
+	}
+	status := ui.NewSignal(initial)
 	ui.Column().Style(s.Width(s.Fill), s.Padding(12, 8), s.Gap(16)).Children(func() {
 		ui.Text("热播推荐").Role(ui.RoleHeading).Level(2).Style(titleStyle, s.FontSize(22))
 		ui.Dynamic(func() {
 			list := hot.Get()
 			if len(list) == 0 {
 				ui.Row().Style(rowStyle, s.Justify(s.Center), s.Padding(24)).Children(func() {
-					ui.Text(status.Get()).Style(mutedStyle)
+					ui.Text(status).Style(mutedStyle)
 				})
 				return
 			}
 			if mobile {
-				mobileGrid(list, 8, a.homeHotCard)
+				posterGrid(list, 8, a.homeHotCard)
 			} else {
 				mediaGrid(list, a.homeHotCard)
 			}
 		})
 	})
 	for i, section := range sections {
-		cached := a.api.homeFeeds[section.id]
-		if len(cached.entries) > 0 {
-			buckets[i] = cached.entries
-			if time.Since(cached.saved) < 10*time.Minute {
-				pending--
-				continue
-			}
+		if fresh[i] {
+			continue
 		}
 		a.load(func(ctx context.Context, client *apiClient) func() {
 			entries, err := a.homeHotSectionFetch(ctx, client, section)
@@ -277,11 +285,7 @@ func (a *app) homeHotWall(mobile bool) {
 			}
 		})
 	}
-	if list := mergeHomeBuckets(buckets); len(list) > 0 {
-		hot.Set(list)
-	} else if pending == 0 {
-		status.Set("暂无热播内容，请稍后再试")
-	}
+
 }
 
 func (a *app) androidHomePage() {
@@ -506,5 +510,7 @@ func (a *app) discoveryCard(title, meta, poster string) {
 }
 func (a *app) ratedCard(title, meta, poster, rating string) {
 	open := func() { a.searchFromHome(title) }
-	phoneBadges{rating: strings.TrimPrefix(rating, "★ "), style: a.mobileConfig.Get().RateBadgeStyle}.card(title, meta, poster, 2.0/3, -1, open, a.holdCard(searchResult{Title: title, Poster: poster, Remarks: strings.TrimSpace(meta + " " + rating)}, false, open))
+	ui.Dynamic(func() {
+		phoneBadges{rating: strings.TrimPrefix(rating, "★ "), style: a.mobileConfig.Get().RateBadgeStyle}.card(title, meta, poster, 2.0/3, -1, open, a.holdCard(searchResult{Title: title, Poster: poster, Remarks: strings.TrimSpace(meta + " " + rating)}, false, open))
+	})
 }

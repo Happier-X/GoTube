@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"strconv"
@@ -156,9 +157,7 @@ func mergePhoneSettings(current cloudSettings, p settings) (map[string]string, e
 		if v.Version != 1 || v.Data == nil {
 			return nil, errors.New("云端副本格式不兼容")
 		}
-		for k, value := range v.Data {
-			data[k] = value
-		}
+		maps.Copy(data, v.Data)
 	} else if current.UpdatedAt != nil {
 		return nil, errors.New("云端副本损坏，未覆盖")
 	}

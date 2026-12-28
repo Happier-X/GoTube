@@ -21,7 +21,7 @@ import (
 func TestRecentSeriesRefresh(t *testing.T) {
 	var rows []libraryEntry
 	for i := range 10 {
-		rows = append(rows, libraryEntry{Source: "src", ID: fmt.Sprint(i), playRecord: playRecord{TotalEpisodes: 1}})
+		rows = append(rows, libraryEntry{Source: "src", ID: fmt.Sprint(i), TotalEpisodes: 1})
 	}
 	rows[0].IsShort = true
 	rows[1].Source = "directplay"
@@ -81,7 +81,7 @@ func TestPhoneContinueClear(t *testing.T) {
 	item := searchResult{Source: "src", ID: "1", Title: "测试影片", Episodes: make([]string, 3)}
 	a.episodeHistory.checkpoint(&item, 0, 3)
 	key := progressIdentity(&item)
-	tt := ui.NewTester(func() { ui.Column().Style(pageStyle).Children(a.phoneContinue) }, 390, 844)
+	tt := newTestUI(t, func() { ui.Column().Style(pageStyle).Children(a.phoneContinue) }, 390, 844)
 	defer tt.Close()
 	wait := func(ok func() bool) {
 		t.Helper()
@@ -137,7 +137,7 @@ func TestPhoneHistoryOldResponse(t *testing.T) {
 		return updateResponse(200, `{"new+2":{"title":"新记录"}}`), nil
 	})}
 	a := &app{api: c, historyRevision: ui.NewSignal(0), router: ui.NewRouter("/")}
-	tt := ui.NewTester(func() { ui.Column().Style(pageStyle).Children(a.phoneContinue) }, 390, 844)
+	tt := newTestUI(t, func() { ui.Column().Style(pageStyle).Children(a.phoneContinue) }, 390, 844)
 	defer tt.Close()
 	select {
 	case <-start:
@@ -182,7 +182,7 @@ func TestPhoneCatalogNarrow(t *testing.T) {
 		a := &app{api: newAPIClient("https://site.example", ""), router: ui.NewRouter("/browse/anime"), mobileConfig: ui.NewSignal(cfg)}
 		selected := ui.NewSignal("时刻表")
 		var query func() string
-		tt := ui.NewTester(func() {
+		tt := newTestUI(t, func() {
 			ui.Current().SetTheme(ui.DarkTheme().WithAccent(s.Hex("#ff5a65")))
 			a.mobileBrowseShell("动漫", func() {
 				ui.ScrollView().Style(scrollBodyStyle).Children(func() {
@@ -257,7 +257,7 @@ func TestPhoneCatalogNarrow(t *testing.T) {
 func TestReverseEpisodeMapping(t *testing.T) {
 	d := &searchResult{Episodes: make([]string, 4)}
 	selected := -1
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Column().Style(pageStyle).Children(func() { episodeOrder(d, -1, func(i int) { selected = i }, false) })
 	}, 320, 700)
 	defer tt.Close()
@@ -274,7 +274,7 @@ func TestReverseEpisodeMapping(t *testing.T) {
 func TestPhoneSettingsAndTheme(t *testing.T) {
 	store := &deviceStore{dir: t.TempDir()}
 	a := &app{api: newAPIClient("https://site.example", ""), router: ui.NewRouter("/"), theme: ui.NewSignal(mygo.ThemeDark), store: store, notice: ui.NewSignal(""), mobileConfig: ui.NewSignal(androidHomeConfig{}), specialCount: ui.NewSignal(0)}
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Current().SetTheme(ui.LightTheme())
 		a.mobileBrowseShell("首页", func() {
 			ui.ScrollView().Style(scrollBodyStyle).Children(func() { ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(a.phoneSettings) })

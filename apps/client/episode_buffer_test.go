@@ -37,7 +37,7 @@ func TestEpisodeRequestsOverlap(t *testing.T) {
 		var applied int
 		var p settings
 		hooks := androidRecoveryHooks{skip: h.skip}
-		tt := ui.NewTester(func() {
+		tt := newTestUI(t, func() {
 			hooks.onSkipReady(func(cfg *skipConfig) {
 				applied++
 				p = applyVideoSkip(settings{}, cfg)
@@ -89,7 +89,7 @@ func TestSkipReadyBeforePlayerMount(t *testing.T) {
 	hooks := androidRecoveryHooks{skip: ui.NewSignal(playbackSkip{ready: true, config: &skipConfig{Enable: false}})}
 	applied := 0
 	p := settings{IntroSeconds: 12, OutroSeconds: 30}
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		hooks.onSkipReady(func(cfg *skipConfig) {
 			applied++
 			p = applyVideoSkip(p, cfg)
@@ -119,19 +119,26 @@ func TestPreparedEpisodeOwnership(t *testing.T) {
 	p.state.Error = ""
 	ctx, cancel := context.WithCancel(t.Context())
 	a := &app{api: c}
-	tt := ui.NewTester(func() {
-		b := episodeBuffer{target: 1, view: ui.Current(), staged: ui.NewSignal(p), cancel: cancel, current: item, client: c}
-		p.stop = func() {}
-		b.handoff(a, 0)
-		if a.prepared != nil || b.staged.Peek() != p {
-			t.Fatal("wrong selection took player")
-		}
-		b.handoff(a, 1)
-		if b.staged.Peek() != nil || ctx.Err() == nil {
-			t.Fatal("old work still attached")
-		}
+	b := episodeBuffer{target: 1, staged: ui.NewSignal(p), cancel: cancel, current: item, client: c}
+	p.stop = func() {}
+	tt := newTestUI(t, func() {
+		b.view = ui.Current()
+		ui.Button("切到 0").OnClick(func() { b.handoff(a, 0) })
+		ui.Button("切到 1").OnClick(func() { b.handoff(a, 1) })
 	}, 390, 844)
 	defer tt.Close()
+	if err := tt.Click("切到 0"); err != nil {
+		t.Fatal(err)
+	}
+	if a.prepared != nil || b.staged.Peek() != p {
+		t.Fatal("wrong selection took player")
+	}
+	if err := tt.Click("切到 1"); err != nil {
+		t.Fatal(err)
+	}
+	if b.staged.Peek() != nil || ctx.Err() == nil {
+		t.Fatal("old work still attached")
+	}
 	if a.takePrepared(item, 1) != p || p.player != fake || a.takePrepared(item, 1) != nil {
 		t.Fatal("handoff must transfer the same instance once")
 	}
@@ -168,8 +175,8 @@ func TestPreloadTracksVisibleEpisode(t *testing.T) {
 	v := newEpisodeView(&d, 0)
 	v.history, v.identity = newEpisodeHistory(nil, "site", "user"), progressIdentity(&d)
 	b := episodeBuffer{current: d, target: -1, staged: ui.NewSignal[*preparedEpisode](nil)}
-	tt := ui.NewTester(func() {
-		ui.Effect(func() { b.retarget(0, v) })
+	tt := newTestUI(t, func() {
+		ui.Watch(func() int { return b.preloadTarget(0, v) }, func(target, _ int) { b.retargetTo(0, target) })
 	}, 360, 660)
 	defer tt.Close()
 	if b.target != 1 {
@@ -218,7 +225,7 @@ func TestNetworkLossReleasesPreload(t *testing.T) {
 	defer stop()
 	released := 0
 	b := &episodeBuffer{target: 1, cancel: stop, staged: ui.NewSignal(&preparedEpisode{stop: func() { released++ }})}
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		b.watchNetwork(a.preloadWifi)
 	}, 390, 844)
 	defer tt.Close()

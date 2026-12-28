@@ -127,16 +127,16 @@ func TestPlaybackURLProblem(t *testing.T) {
 }
 
 func TestAPIClientLANHTTPByChannel(t *testing.T) {
-	var hits int32
+	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&hits, 1)
+		hits.Add(1)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"results":[]}`))
 	}))
 	defer server.Close()
 
 	client := newAPIClient(server.URL, "test-token")
-	if _, err := client.search(context.Background(), "测试"); err == nil || atomic.LoadInt32(&hits) != 0 {
+	if _, err := client.search(context.Background(), "测试"); err == nil || hits.Load() != 0 {
 		t.Fatal("正式版请求了明文站点")
 	}
 	if isAllowedPlaybackURL(server.URL + "/video.mp4") {
@@ -146,7 +146,7 @@ func TestAPIClientLANHTTPByChannel(t *testing.T) {
 	if _, err := client.search(context.Background(), "测试"); err != nil {
 		t.Fatal(err)
 	}
-	if got := atomic.LoadInt32(&hits); got != 1 {
+	if got := hits.Load(); got != 1 {
 		t.Fatalf("请求次数 = %d，期望 1", got)
 	}
 }

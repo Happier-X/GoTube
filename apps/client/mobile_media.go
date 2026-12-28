@@ -60,8 +60,17 @@ func (c *apiClient) resolveTVBoxEpisode(ctx context.Context, d *searchResult, in
 	if err != nil {
 		return err
 	}
-	if !isAllowedPlaybackURL(out.URL) && c.siteHLSPlaybackURL(out.PlaybackURL) == "" {
-		return errors.New("解析地址不可用")
+	if out.PlaybackURL != "" && c.siteHLSPlaybackURL(out.PlaybackURL) != "" {
+		// Site HLS proxy handles ad blocking on its own.
+		if !isAllowedPlaybackURL(out.URL) && !validHTTPURL(out.URL) {
+			return errors.New("解析地址不可用")
+		}
+	} else {
+		wrapped, err := c.preparePlayableMedia(ctx, out.URL, nil)
+		if err != nil || wrapped == "" {
+			return errors.New("解析地址不可用")
+		}
+		out.URL = wrapped
 	}
 	d.Episodes[index] = out.URL
 	if out.PlaybackURL != "" {

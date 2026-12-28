@@ -18,8 +18,19 @@ export type PhoneRule = {
 export type PhoneInspection =
   | { sha256: string; suggestedHosts?: string[] }
   | { error: string; retryOnDevice?: boolean };
-export type PhoneApproval = { sha256: string; hosts: string[]; devicePin?: true };
+export type PhoneApproval = {
+  sha256: string;
+  hosts: string[];
+  devicePin?: true;
+};
 export type PhoneSpider = PhoneRule & PhoneApproval;
+export type BoxParseRule = {
+  name?: string;
+  type: 1;
+  url: string;
+  flags?: string[];
+  headers?: Record<string, string>;
+};
 export const phoneApi = 'https://mobile.tvbox.invalid/';
 // Internal identifier only. This subscription never makes a network request.
 export const localBox = 'local:legacy';
@@ -39,6 +50,7 @@ export type BoxRow = {
 export type BoxPreview = {
   folders: { name: string; url: string }[];
   rows: BoxRow[];
+  parses?: BoxParseRule[];
 };
 export type BoxSubscription = {
   url: string;
@@ -47,6 +59,7 @@ export type BoxSubscription = {
   checked: string;
   problem?: string;
   android?: Record<string, PhoneSpider>;
+  parses?: BoxParseRule[];
 };
 export const boxNames: Record<BoxKind, string> = {
   cms: 'CMS',

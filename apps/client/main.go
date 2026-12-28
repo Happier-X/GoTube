@@ -127,7 +127,7 @@ func newApp() *app {
 
 	a := &app{
 		router:         ui.NewRouter("/"),
-		update:         newReleaseUpdateUI(),
+		update:         newReleaseUpdateUI(saved),
 		fullscreen:     ui.NewSignal(false),
 		store:          store,
 		api:            newAPIClient(site, token),
@@ -605,8 +605,10 @@ func (a *app) loadDetail(source, id string, fresh bool, loading string, render f
 
 func (a *app) detailBody(detail *searchResult, active func() bool) {
 	a.renderDetail(detail, nil, ui.NewSignal(false), active, func() {
-		sourceChoices(detail, a.results.Get(), func(item searchResult) {
-			a.router.Replace(detailPath(item.Source, item.ID))
+		ui.Dynamic(func() {
+			sourceChoices(detail, a.results.Get(), func(item searchResult) {
+				a.router.Replace(detailPath(item.Source, item.ID))
+			})
 		})
 	})
 }
@@ -806,7 +808,9 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 				chrome.buffer.current.skip = config
 			})
 		}
-		ui.Effect(func() { chrome.buffer.retarget(index, episodes) })
+		ui.Watch(func() int { return chrome.buffer.preloadTarget(index, episodes) }, func(target, _ int) {
+			chrome.buffer.retargetTo(index, target)
+		})
 	}
 	selectEpisode := func(target int) {
 		if target < 0 || target >= len(detail.Episodes) {
@@ -1072,8 +1076,9 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 						})
 					})
 					ui.Dynamic(func() {
+						items := sources.Get()
 						ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
-							for _, item := range sources.Get() {
+							for _, item := range items {
 								ui.Button(searchSource(item)).Style(touchStyle).OnClick(func() { chooseSource(item) })
 							}
 						})
@@ -1365,8 +1370,7 @@ func humanError(err error) string {
 		return "站点判定未登录（401），请在「我的」退出后重新登录"
 	}
 
-	var apiErr *apiError
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*apiError](err); ok {
 		return apiErr.Error()
 	}
 	return "请求失败：" + truncateRunes(err.Error(), 160)
@@ -1446,8 +1450,10 @@ func (a *app) phoneSettings() {
 			ui.Show(open, group.draw)
 		})
 	}
-	if a.update.release != nil && previewLANHTTP != "1" && a.router.Path() == "/settings" {
-		ui.Column().Style(sectionStyle).Children(func() { ui.Text("应用更新").Style(titleStyle); a.releaseUpdateControls() })
+	if a.update.release != nil && previewLANHTTP != "1" {
+		ui.Show(func() bool { return a.router.Path() == "/settings" }, func() {
+			ui.Column().Style(sectionStyle).Children(func() { ui.Text("应用更新").Style(titleStyle); a.releaseUpdateControls() })
+		})
 	}
 	a.specialSettings()
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -171,7 +170,7 @@ func watchSummary(d *searchResult, info doubanInfo, expanded *ui.Signal[bool]) {
 	if score || len(meta) > 0 {
 		ui.Row().Style(rowStyle, s.Gap(8)).Children(func() {
 			if score {
-				ui.Text(fmt.Sprintf("★ %.1f", info.Rating.Value)).Style(s.TextColor(s.Hex("#ffca67")), s.FontSize(13), s.FontWeight(s.Bold))
+				ui.Textf("★ %.1f", info.Rating.Value).Style(s.TextColor(s.Hex("#ffca67")), s.FontSize(13), s.FontWeight(s.Bold))
 			}
 			ui.Text(strings.Join(meta, "  ·  ")).Style(equalCellStyle, s.TextColor(watchMuted), s.FontSize(13), s.LineHeight(1.45))
 		})

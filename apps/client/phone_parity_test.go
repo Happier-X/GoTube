@@ -43,7 +43,9 @@ func TestPhoneComparison(t *testing.T) {
 				d := &searchResult{Episodes: make([]string, 112)}
 				selected := -1
 				var query func() string
-				tt := ui.NewTester(func() {
+				episodeView := newEpisodeView(d, 102)
+				episodeView.names.Set(map[int]string{102: longFixture})
+				tt := newTestUI(t, func() {
 					if dark {
 						ui.Current().SetTheme(ui.DarkTheme())
 					} else {
@@ -55,9 +57,7 @@ func TestPhoneComparison(t *testing.T) {
 						query = func() string { return q().Get("label") }
 						mobileGrid([]phoneBadges{{rating: "8.5", style: "flag"}, {episodes: 112, source: "超长测试来源名称", year: "2025"}, {episodes: 112, source: "超长测试来源名称", year: "2025"}}, 8, func(b phoneBadges) { b.card(longFixture, "", "", 2.0/3, -1, func() {}) })
 						ui.Column().Style(s.Width(s.Fill), s.Height(300), s.Gap(6)).Children(func() {
-							v := newEpisodeView(d, 102)
-							v.names.Set(map[int]string{102: longFixture})
-							v.render(d, 102, func(i int) { selected = i }, true)
+							episodeView.render(d, 102, func(i int) { selected = i }, true)
 						})
 					})
 				}, float32(width), float32(height))
@@ -181,7 +181,7 @@ func TestPhoneCategoryTree(t *testing.T) {
 		t.Fatal(tree)
 	}
 	chosen := ui.NewSignal(tree.selected)
-	tt := ui.NewTester(func() { ui.Column().Style(pageStyle).Children(func() { tree.render(chosen) }) }, 320, 700)
+	tt := newTestUI(t, func() { ui.Column().Style(pageStyle).Children(func() { tree.render(chosen) }) }, 320, 700)
 	defer tt.Close()
 	if tt.Click("甲") != nil || chosen.Peek() != "1" || tt.Click("乙") != nil || chosen.Peek() != "2" {
 		t.Fatal(tt.Texts(), chosen.Peek())
@@ -252,9 +252,9 @@ func TestLocalDownloadPermission(t *testing.T) {
 }
 
 func TestPhoneDisplayAndMenu(t *testing.T) {
-	a := &app{store: &deviceStore{dir: t.TempDir()}, router: ui.NewRouter("/"), api: newAPIClient("https://site.example", ""), username: ui.NewSignal("用户"), mobileConfig: ui.NewSignal(androidHomeConfig{StorageType: "redis", ManageUsersRole: "admin", EnableOfflineDownload: true, CanManageOfflineDownload: true}), update: newReleaseUpdateUI(), unread: ui.NewSignal(120)}
+	a := &app{store: &deviceStore{dir: t.TempDir()}, router: ui.NewRouter("/"), api: newAPIClient("https://site.example", ""), username: ui.NewSignal("用户"), mobileConfig: ui.NewSignal(androidHomeConfig{StorageType: "redis", ManageUsersRole: "admin", EnableOfflineDownload: true, CanManageOfflineDownload: true}), update: newReleaseUpdateUI(defaultSettings()), unread: ui.NewSignal(120)}
 	a.update.release.Set(releaseManifest{Version: "1.2.3"})
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		testPhoneTabs(a, func() { ui.Column().Style(pageStyle).Children(a.phoneDisplaySettings) })
 	}, 320, 700)
 	defer tt.Close()
@@ -335,7 +335,7 @@ func TestPhonePlaybackLock(t *testing.T) {
 	state := ui.NewSignal(platformVideoState{Ready: true, Playing: true, Duration: time.Minute})
 	want := ui.NewSignal(true)
 	seeks := 0
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			a.androidVideoControls(nil, androidPlayback{title: longFixture}, false, state, ui.NewSignal(""), ui.NewSignal(.25), want, ui.NewSignal(false), ui.NewSignal(0), nil, func() {}, func() { want.Set(!want.Peek()) }, func(int) {}, func() { seeks++ }, 10, func(int64) {})
 		})
@@ -387,7 +387,7 @@ func TestAggregateBadges(t *testing.T) {
 
 func TestPhoneRemote(t *testing.T) {
 	var sent []map[string]any
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Column().Style(pageStyle).Children(func() {
 			remoteControls([]remoteDevice{{"one", "客厅", "/tv"}, {"two", "卧室", "/tv"}}, ui.NewSignal(""), ui.NewSignal(false), func(path string, p map[string]any) {
 				if path != "/api/tv-remote/key" || p["deviceId"] != "two" {
@@ -423,7 +423,7 @@ func TestPhoneRemote(t *testing.T) {
 
 func TestPhoneFilterEdge(t *testing.T) {
 	var region func() string
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Column().Style(pageStyle, s.Padding(16)).Children(func() {
 			ui.Box().Style(s.Height(560))
 			q := discoverFilters("anime")
@@ -451,7 +451,7 @@ func TestPhoneFilterEdge(t *testing.T) {
 func TestPhoneEpisodeInnerScroll(t *testing.T) {
 	d := &searchResult{Episodes: make([]string, 500)}
 	outer := ui.NewScrollState()
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.ScrollView().TrackScroll(outer).Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(16)).Children(func() {
 				ui.Box().Style(s.Height(610))
@@ -473,7 +473,7 @@ func TestFavoriteCardProgressAndHold(t *testing.T) {
 	e := libraryEntry{Source: "site", ID: "42"}
 	e.Title, e.TotalEpisodes, e.Year = longFixture, 112, "2025"
 	opened := false
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		a.cardActions()
 		ui.Column().Style(s.Width(90)).Children(func() {
 			a.favoriteCard(e, ui.NewSignalFunc(map[string]int{"other+42": 12, "site+42": 103}, nil), func() { opened = true }, func(close func()) { ui.Button("取消收藏").OnClick(close) })

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+
 	"time"
 
 	"github.com/egoist/mygo"
@@ -50,17 +50,14 @@ func (a *app) notificationPage() {
 		t.feedback()
 		ui.Dynamic(func() {
 			reload.Get()
-			listPage(a, func(ctx context.Context, c *apiClient) ([]inbox, error) {
+			listPageLoaded(a, func(ctx context.Context, c *apiClient) ([]inbox, error) {
 				out, err := requestJSON[inbox](ctx, c, notificationPath)
 				return []inbox{out}, err
 			}, refresh, func(items []inbox) {
 				box := items[0]
-				if a.unread != nil {
-					a.inboxRevision++
-					a.unread.Set(max(0, box.UnreadCount))
-				}
+
 				ui.Row().Style(rowStyle).Children(func() {
-					ui.Text(fmt.Sprintf("未读 %d", box.UnreadCount)).Style(equalCellStyle)
+					ui.Textf("未读 %d", box.UnreadCount).Style(equalCellStyle)
 					ui.Button("刷新").Style(touchStyle).Disabled(t.busy).OnClick(refresh)
 					if len(box.Notifications) > 0 {
 						clear := ui.NewSignal(false)
@@ -110,6 +107,11 @@ func (a *app) notificationPage() {
 						}
 					})
 				})
+			}, func(items []inbox) {
+				if a.unread != nil {
+					a.inboxRevision++
+					a.unread.Set(max(0, items[0].UnreadCount))
+				}
 			})
 		})
 	})

@@ -26,8 +26,8 @@ func newRecoveryHarness(t *testing.T, handler updateRoundTrip) *recoveryHarness 
 	item := searchResult{Title: "剧", Year: "2026", Source: "a", ID: "1"}
 	h := &recoveryHarness{updates: make(chan func(), 64)}
 	h.androidRecoverySession = &androidRecoverySession{
-		androidSourceRecovery: androidSourceRecovery{index: 1, position: 76},
-		page:                  page, client: c, identity: item, original: item,
+		index: 1, position: 76,
+		page: page, client: c, identity: item, original: item,
 		active: func() bool { return true }, visible: func() bool { return true },
 		post: func(fn func()) { h.updates <- fn }, show: func(v androidPlayAttempt) { h.view = v }, notify: func(string) {},
 	}

@@ -33,7 +33,8 @@ type levelChange struct {
 
 var levelOwner uint64 // UI thread
 
-func videoLevels(view *ui.Context, feedback *ui.Signal[string]) (func(string, float64), func(), func()) {
+func videoLevels(feedback *ui.Signal[string]) (func(string, float64), func(), func()) {
+	view := ui.Current()
 	levelOwner++
 	owner := levelOwner
 	var drag, revision uint64
@@ -108,7 +109,7 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 	view := ui.Current()
 	feedback := ui.NewSignal("")
 	preview := ui.NewSignal(-1.0)
-	setLevel, endLevel, restore := videoLevels(view, feedback)
+	setLevel, endLevel, restore := videoLevels(feedback)
 	if chrome.level != nil {
 		setLevel = chrome.level
 	}
@@ -153,7 +154,7 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 		return !chrome.readOnly && chrome.follow == nil && canScrubVideo(live, state.Peek(), problem.Peek())
 	}
 	ui.Watch(func() bool { return a.fullscreen.Get() }, func(_, _ bool) { cancel() })
-	ui.Effect(func() {
+	ui.Watch(func() [4]bool { return [4]bool{active.Get(), problem.Get() != "", playing(), changing()} }, func(_, _ [4]bool) {
 		if blocked() || (!playing() && mode == motionFast) {
 			cancel()
 		}

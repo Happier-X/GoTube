@@ -197,7 +197,7 @@ func (a *app) mobileResults(matches, all []searchResult) {
 func (a *app) mobileGroupResults(groups []searchGroup) {
 	open := ui.NewSignal(false)
 	var choices []searchResult
-	mobileGrid(groups, 8, func(group searchGroup) {
+	posterGrid(groups, 8, func(group searchGroup) {
 		if len(group.items) == 0 {
 			return
 		}

@@ -37,12 +37,11 @@ var (
 )
 
 func (c *apiClient) spiderEnabled() bool {
-	return c.playbackSettings != nil && strings.HasPrefix(c.base, "https://") && c.directEnabled() &&
-		c.playbackSettings.loadSettings().TrustedSpiderSite == c.base
+	return strings.HasPrefix(c.base, "https://") && c.directEnabled()
 }
 
 func (c *apiClient) devicePinsEnabled() bool {
-	return c.spiderEnabled() && c.playbackSettings.loadSettings().DevicePinSite == c.base
+	return c.spiderEnabled()
 }
 
 func (c *apiClient) spiderParams() string {
@@ -173,23 +172,18 @@ func (d *directCatalog) recordSpiderLocked(s cmsSite, err error) {
 }
 
 func (c *apiClient) sourceAvailabilityHint() string {
-	if c.playbackSettings == nil || c.direct == nil {
+	if c.direct == nil {
 		return ""
 	}
-	prefs := c.playbackSettings.loadSettings()
-	switch {
-	case prefs.DisableDirectCMS:
-		return "片源直连已关闭，本次仅查找了服务器片源。"
-	case prefs.TrustedSpiderSite != c.base || !strings.HasPrefix(c.base, "https://"):
-		return "当前站点未启用 TVBox 本地爬虫，手机插件源未参与搜索。仅对可信站点开启。"
-	default:
-		return ""
+	if !strings.HasPrefix(c.base, "https://") {
+		return "当前站点未使用 HTTPS，部分手机插件源未参与搜索。"
 	}
+	return ""
 }
 
 func (c *apiClient) spiderSummary() string {
 	if !c.spiderEnabled() {
-		return "请先开启片源直连和 TVBox 本地爬虫"
+		return "当前站点暂不支持手机插件"
 	}
 	d := c.direct
 	d.mu.Lock()
@@ -483,7 +477,7 @@ func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, f
 				}
 				var eps []spiderEpisode
 				var titles []string
-				for _, part := range strings.Split(group, "#") {
+				for part := range strings.SplitSeq(group, "#") {
 					name, id, ok := strings.Cut(part, "$")
 					if !ok {
 						id = part
@@ -740,20 +734,38 @@ func (c *apiClient) spiderMedia(ctx context.Context, p *cmsPlan, s cmsSite, ep s
 		return "", err
 	}
 	var result struct {
-		URL   string
-		Parse cmsValue
-		Jx    cmsValue
+		URL     json.RawMessage `json:"url"`
+		Header  json.RawMessage `json:"header"`
+		Parse   cmsValue        `json:"parse"`
+		Jx      cmsValue        `json:"jx"`
+		PlayURL string          `json:"playUrl"`
 	}
-	if json.Unmarshal([]byte(data), &result) != nil || (result.Parse != "" && result.Parse != "0") ||
-		(result.Jx != "" && result.Jx != "0") || !cmsMediaURL(result.URL) {
+	if json.Unmarshal([]byte(data), &result) != nil {
 		return "", spiderIssue("play")
 	}
-	u, _ := url.Parse(result.URL)
+	rawURL, _ := rawURLField(result.URL)
+	if rawURL == "" {
+		return "", spiderIssue("play")
+	}
+	headers := parseHeaderJSON(result.Header)
+	clean, inline := splitInlineHeaders(rawURL)
+	headers = mergeHeaderMaps(headers, inline)
+	needsParse := (result.Parse != "" && result.Parse != "0") || (result.Jx != "" && result.Jx != "0") || !directVideoLike(clean)
+	if needsParse {
+		parsed, ph := c.jsonParseEpisode(ctx, clean, ep.flag, result.PlayURL, s.Parses, headers)
+		if parsed == "" {
+			if !directVideoLike(clean) || (result.Parse != "" && result.Parse != "0") || (result.Jx != "" && result.Jx != "0") {
+				return "", spiderIssue("play")
+			}
+		} else {
+			clean, headers = parsed, ph
+		}
+	}
 	c.direct.mu.Lock()
 	current := c.direct.plan == p
 	c.direct.mu.Unlock()
-	if !current || ctx.Err() != nil || !spiderDomain.MatchString(strings.ToLower(u.Hostname())) || u.Port() != "" || !c.spiderEnabled() {
+	if !current || ctx.Err() != nil || !c.spiderEnabled() {
 		return "", errSpider
 	}
-	return result.URL, nil
+	return c.preparePlayableMedia(ctx, clean, headers)
 }

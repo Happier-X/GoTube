@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 
 import type { AdminConfig } from '@/lib/admin.types';
 import type { ApiSite } from '@/lib/config';
-import { phoneApi, PhoneSpider } from '@/lib/tvbox';
+import { BoxParseRule, phoneApi, PhoneSpider } from '@/lib/tvbox';
 import { yellowWords } from '@/lib/yellow';
 
 // Only share public CMS paths and owner-approved phone plugins. The caller
@@ -20,10 +20,13 @@ export function mobileSources(
     config.SourceConfig.map((s) => [s.key, s.weight ?? 0])
   );
   const approved = new Map<string, PhoneSpider>();
+  const parsesByKey = new Map<string, BoxParseRule[]>();
   for (const sub of config.TVBoxSubscriptions || []) {
     const keys = new Set(sub.keys);
     for (const [key, pin] of Object.entries(sub.android || {}))
       if (keys.has(key)) approved.set(key, pin);
+    if (sub.parses?.length)
+      keys.forEach((key) => parsesByKey.set(key, sub.parses!));
   }
   const sources = sites
     .flatMap<{
@@ -32,6 +35,7 @@ export function mobileSources(
       api: string;
       weight: number;
       plugin?: PhoneSpider;
+      parses?: BoxParseRule[];
     }>((site) => {
       if (
         (!/^[\w-]{1,64}$/.test(site.key) &&
@@ -65,6 +69,9 @@ export function mobileSources(
             api: '',
             plugin,
             weight: weights.get(site.key) || 0,
+            ...(parsesByKey.has(site.key)
+              ? { parses: parsesByKey.get(site.key) }
+              : {}),
           },
         ];
       }
@@ -91,6 +98,9 @@ export function mobileSources(
           name: site.name,
           api: site.api,
           weight: weights.get(site.key) || 0,
+          ...(parsesByKey.has(site.key)
+            ? { parses: parsesByKey.get(site.key) }
+            : {}),
         },
       ];
     })

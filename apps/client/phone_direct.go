@@ -130,7 +130,7 @@ func newDirectCatalog() *directCatalog {
 }
 
 func (c *apiClient) directEnabled() bool {
-	return c.direct != nil && c.currentToken() != "" && (c.playbackSettings == nil || !c.playbackSettings.loadSettings().DisableDirectCMS)
+	return c.direct != nil && c.currentToken() != ""
 }
 
 // Cache only within the signed-in client, including failures on legacy sites.

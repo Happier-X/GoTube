@@ -97,7 +97,9 @@ func (a *app) upcomingCard(item upcomingTitle, poster string) {
 	}
 	hold := a.showCard(searchResult{Title: title, Poster: poster, Remarks: item.Date}, false, open, nil, &item)
 	ui.Box().Style(s.Width(s.Fill)).Children(func() {
-		phoneBadges{rating: strings.TrimPrefix(homeRating("", item.Rating), "★ "), style: a.mobileConfig.Get().RateBadgeStyle}.card(title, item.Date, poster, 2.0/3, -1, open, hold)
+		ui.Dynamic(func() {
+			phoneBadges{rating: strings.TrimPrefix(homeRating("", item.Rating), "★ "), style: a.mobileConfig.Get().RateBadgeStyle}.card(title, item.Date, poster, 2.0/3, -1, open, hold)
+		})
 		ui.Show(show, func() {
 			ui.Text(releaseMessage(item.Date, time.Now())).PassThrough(true).Style(s.Position(s.Absolute), s.Left(2), s.Right(2), s.Top(62), s.TextAlign(s.Center), s.TextColor(videoInk), s.Background(s.RGBA(0, 0, 0, .8)), s.Radius(8), s.Padding(6, 1), s.FontSize(12))
 		})

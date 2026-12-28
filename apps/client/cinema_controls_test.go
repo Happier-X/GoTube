@@ -18,7 +18,7 @@ func TestCinemaScreen(t *testing.T) {
 		chrome := androidPlayback{title: "山海之间的漫长旅程", episode: "第 2 集", nextEpisode: func() { selected = "下一集" }, cinema: &cinemaActions{more: more, episodes: func() { selected = "选集" }, sources: func() { selected = "线路" }}}
 		d := searchResult{Title: chrome.title, Year: "2026", TypeName: "电视剧", Episodes: make([]string, 36), SourceName: "本地测试片源", Desc: "一段穿过群山、抵达海岸的旅程。"}
 		choice := androidWatchChoices{episodes: newEpisodeView(&d, 1), selectEpisode: func(index int) { selected = fmt.Sprint(index) }}
-		tt := ui.NewTester(func() {
+		tt := newTestUI(t, func() {
 			ui.Current().SetTheme(ui.DarkTheme().WithAccent(videoAccent))
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				a.androidVideoControls(nil, chrome, false, state, ui.NewSignal(""), ui.NewSignal(.25), ui.NewSignal(false), ui.NewSignal(false), rate, nil, nil, func() {}, rate.Set, func() {}, 10, func(int64) {})

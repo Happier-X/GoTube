@@ -57,7 +57,7 @@ func TestPhoneIntegrationIsolation(t *testing.T) {
 		t.Fatal("lost update")
 	}
 	a := &app{api: newAPIClient("https://site.example", "")}
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.ScrollView().Style(scrollBodyStyle).Children(func() {
 			ui.Column().Style(s.Width(s.Fill)).Children(func() { a.advancedAdmin(d, a.task(), func() {}) })
 		})

@@ -411,7 +411,7 @@ func legacyWebManifest(ctx context.Context, client *http.Client, version string,
 		if err != nil {
 			return m, err
 		}
-		for _, line := range strings.Split(string(data), "\n") {
+		for line := range strings.SplitSeq(string(data), "\n") {
 			fields := strings.Fields(line)
 			if len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == m.apkName() {
 				m.SHA256 = strings.ToLower(fields[0])

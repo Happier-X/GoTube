@@ -71,7 +71,7 @@ func TestAnimeMobilePresets(t *testing.T) {
 			t.Fatal(err)
 		}
 		var r *phoneRender
-		tt := ui.NewTester(func() {
+		tt := newTestUI(t, func() {
 			if width == 320 {
 				ui.Current().SetTheme(ui.DarkTheme())
 			} else {

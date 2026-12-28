@@ -91,13 +91,15 @@ func (a *app) playVideoWithSettings(episode string, position int64, prefs settin
 // Call only after the network URL policy or the private download catalog has validated the source.
 func (a *app) playVerifiedMedia(episode string, position int64, prefs settings, live bool, openPicker func(), chrome androidPlayback, save func(videoState)) {
 	attempt := ui.NewSignal(0)
-	rate := ui.NewSignal(prefs.speedIndex())
-	if chrome.recovery != nil && chrome.recovery.rate != nil {
-		rate = chrome.recovery.rate
-	}
+	var rate *ui.Signal[int]
 	if live {
-		rate.Set(0)
+		rate = ui.NewSignal(0)
+	} else if chrome.recovery != nil && chrome.recovery.rate != nil {
+		rate = chrome.recovery.rate
+	} else {
+		rate = ui.NewSignal(prefs.speedIndex())
 	}
+
 	resume := max(0, position)
 	if runtime.GOOS != "android" || chrome.picking == nil {
 		ui.OnCleanup(func() {
@@ -158,7 +160,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	state := ui.NewSignal(platformVideoState{})
 	problem := ui.NewSignal("")
 	progress := ui.NewSignal(0.0)
-	wantPlay := ui.NewSignal(true)
+	wantPlay := ui.NewSignal(chrome.follow == nil || chrome.follow.Peek().Playing)
 	scrubbing := ui.NewSignal(false)
 	active := a.playbackActive()
 	closed := false
@@ -384,7 +386,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			}
 			applyPlay()
 		}
-		wantPlay.Set(chrome.follow.Peek().Playing)
+
 		ui.Watch(chrome.follow.Get, func(v, _ roomVideo) { follow(v) })
 		ui.Watch(func() bool { return state.Get().Ready }, func(ok, _ bool) {
 			if ok {

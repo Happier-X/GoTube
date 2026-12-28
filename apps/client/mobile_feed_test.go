@@ -38,7 +38,7 @@ func TestPhoneSelectionScope(t *testing.T) {
 func TestPhoneHoldDoesNotActivateCard(t *testing.T) {
 	a := &app{mobileConfig: ui.NewSignal(androidHomeConfig{}), router: ui.NewRouter("/")}
 	clicked := false
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		a.cardActions()
 		tap := func() { clicked = true }
 		homeCard("片名", "年份", "", 2.0/3, tap, a.holdCard(searchResult{Title: "片名"}, false, tap))

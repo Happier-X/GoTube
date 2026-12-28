@@ -87,12 +87,10 @@ type androidResolved struct {
 // A missing episode, a conflicting identity, or an account error says
 // nothing about the source's ability to serve the next title.
 func sourceUnavailable(err error) bool {
-	var site *apiError
-	if errors.As(err, &site) {
+	if site, ok := errors.AsType[*apiError](err); ok {
 		return site.Status == 429 || site.Status >= 500 && site.Status < 600 && site.Message != "该源无可用分集"
 	}
-	var issue spiderIssue
-	if errors.As(err, &issue) {
+	if issue, ok := errors.AsType[spiderIssue](err); ok {
 		switch issue {
 		case "download", "reply", "init", "class", "library", "archive", "digest", "script", "process", "timeout":
 			return true
@@ -216,6 +214,12 @@ func (c *apiClient) resolvePlayback(ctx context.Context, item, original searchRe
 	}
 	result.media = c.vodURL(&d, index)
 	result.problem = mediaURLProblem(result.media, c.base)
+	if result.problem != "" && !result.detail.ProxyMode {
+		if wrapped, werr := c.preparePlayableMedia(ctx, result.media, nil); werr == nil && wrapped != "" {
+			result.media = wrapped
+			result.problem = mediaURLProblem(result.media, c.base)
+		}
+	}
 	if result.problem != "" {
 		result.direct = androidDirectVODFallback(&d, index, result.media, c.base)
 	}

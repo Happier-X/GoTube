@@ -201,7 +201,7 @@ func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 func writePhoneMovie(ctx context.Context, raw string, fetch movieFetch, out io.Writer, progress func(int64)) (int64, error) {
 	var total int64
 	var parts []hlsPart
-	for depth := 0; depth < 4; depth++ {
+	for range 4 {
 		resp, err := fetch(ctx, raw)
 		if err != nil {
 			return total, errors.New("媒体读取失败")

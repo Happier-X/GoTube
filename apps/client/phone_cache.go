@@ -131,7 +131,7 @@ func (c *apiClient) savePhoneCache() {
 			card := cachedCard{recommendation: v.rec}
 			if v.kind == "duanju" {
 				d := v.short
-				card = cachedCard{recommendation: recommendation{ID: d.ID, Title: d.Title, Poster: d.Poster, Year: d.Year}, Source: d.Source, SourceName: d.SourceName, Remarks: d.Remarks, Episodes: len(d.Episodes)}
+				card = cachedCard{ID: d.ID, Title: d.Title, Poster: d.Poster, Year: d.Year, Source: d.Source, SourceName: d.SourceName, Remarks: d.Remarks, Episodes: len(d.Episodes)}
 			}
 			shelf.Cards = append(shelf.Cards, card)
 		}

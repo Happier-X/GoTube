@@ -30,10 +30,10 @@ type releaseUpdateUI struct {
 	automatic                       bool
 }
 
-func newReleaseUpdateUI() releaseUpdateUI {
+func newReleaseUpdateUI(saved settings) releaseUpdateUI {
 	return releaseUpdateUI{
 		busy:        ui.NewSignal(false),
-		auto:        ui.NewSignal(true),
+		auto:        ui.NewSignal(!saved.DisableAutoUpdate),
 		downloading: ui.NewSignal(false),
 		prompt:      ui.NewSignal(false),
 		status:      ui.NewSignal(""),
@@ -47,7 +47,7 @@ func newReleaseUpdateUI() releaseUpdateUI {
 
 func releaseNotes(body string) string {
 	lines := []string{}
-	for _, line := range strings.Split(body, "\n") {
+	for line := range strings.SplitSeq(body, "\n") {
 		line = strings.TrimSpace(strings.TrimLeft(line, "#* -"))
 		if line == "" || releaseCode.MatchString(line) || strings.Contains(line, "sha256:") {
 			continue
@@ -66,7 +66,7 @@ func (a *app) startReleaseUpdates() {
 	ctx, stop := context.WithCancel(context.Background())
 	st.lifetime = ctx
 	ui.OnCleanup(stop)
-	st.auto.Set(!a.store.loadSettings().DisableAutoUpdate)
+
 	ui.OnCleanup(ui.Current().After(2*time.Second, func() {
 		if ctx.Err() == nil && !st.busy.Peek() && st.current.Peek() == "" {
 			a.checkAppRelease(true)
@@ -131,7 +131,7 @@ func (a *app) releasePanel(dialog bool) {
 			title = "正在下载 v" + m.Version
 		}
 		ui.Text(title).Style(s.FontSize(17), s.FontWeight(s.Bold))
-		ui.Text(fmt.Sprintf("安装包 %.1f MB", float64(m.Size)/(1<<20))).Style(mutedStyle, s.FontSize(13))
+		ui.Textf("安装包 %.1f MB", float64(m.Size)/(1<<20)).Style(mutedStyle, s.FontSize(13))
 		if st.downloading.Get() {
 			ui.ProgressBar(st.progress).Label("更新下载进度").Style(s.Width(s.Fill), s.Height(5))
 			ui.Button("取消下载").Style(touchStyle).OnClick(func() {

@@ -17,7 +17,7 @@ import (
 func TestWatchCardAndHistoryRoutes(t *testing.T) {
 	a := &app{router: ui.NewRouter("/search"), mobileConfig: ui.NewSignal(androidHomeConfig{}), fullscreen: ui.NewSignal(false)}
 	item := searchResult{Source: "tv", ID: "a/1", Title: "山海", Year: "2026", EpisodeTitles: []string{"预告", "正片"}}
-	tt := ui.NewTester(func() { a.resultCard(item) }, 390, 844)
+	tt := newTestUI(t, func() { a.resultCard(item) }, 390, 844)
 	defer tt.Close()
 	if err := tt.Click("山海 2026"); err != nil {
 		t.Fatal(err, tt.Texts())
@@ -26,7 +26,7 @@ func TestWatchCardAndHistoryRoutes(t *testing.T) {
 		t.Fatal(loc)
 	}
 	a.androidBack()
-	a.openHistoryEntry(libraryEntry{Source: "tv", ID: "1", playRecord: playRecord{Index: 4, PlayTime: 74}})
+	a.openHistoryEntry(libraryEntry{Source: "tv", ID: "1", Index: 4, PlayTime: 74})
 	if loc := a.router.Location(); !strings.HasPrefix(loc, "/play/tv/1/3?position=74") || strings.Contains(loc, "resume=1") {
 		t.Fatal(loc)
 	}
@@ -134,7 +134,7 @@ func TestWatchFirstEpisodeAfterResume(t *testing.T) {
 	d := recoveryItem("a")
 	d.ID = "a/1"
 	mounts, cleanups := 0, 0
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		a.router.View(func(r *ui.Route) {
 			if r.Match("/play/{source}/{id}/{index}") || r.Match("/play/{source}/{id}") {
 				a.androidPlaybackWhileVisible(r.Path(), func() {
@@ -184,7 +184,7 @@ func TestWatchCancelOnBack(t *testing.T) {
 func TestWatchManualSourceLongPress(t *testing.T) {
 	a := &app{router: ui.NewRouter("/search"), api: newAPIClient("https://site.example", ""), mobileConfig: ui.NewSignal(androidHomeConfig{})}
 	choices := []searchResult{recoveryItem("a"), recoveryItem("b")}
-	tt := ui.NewTester(func() { a.cardActions(); a.mobileGroupResults(aggregateSearchGroups(choices)) }, 390, 844)
+	tt := newTestUI(t, func() { a.cardActions(); a.mobileGroupResults(aggregateSearchGroups(choices)) }, 390, 844)
 	defer tt.Close()
 	rect, ok := tt.Find("剧 2026 · 2 个片源")
 	if !ok {
@@ -215,7 +215,7 @@ func TestWatchInlineEpisodes(t *testing.T) {
 	v.hidden.Set(map[int]bool{56: true})
 	selected := -1
 	all := false
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
 			watchEpisodes(&d, 55, androidWatchChoices{episodes: v, selectEpisode: func(i int) { selected = i }}, func() { all = true })
 		})
@@ -246,7 +246,7 @@ func TestWatchLongSeriesAndInlinePicker(t *testing.T) {
 	a.router.Push(watchPath(d, false))
 	open := ui.NewSignal(false)
 	choice := androidWatchChoices{episodes: v, selectEpisode: func(int) {}}
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		a.androidPlaybackBackShortcut(open)
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			a.androidVideoFrame().Label("视频")
@@ -281,7 +281,7 @@ func TestWatchSummaryExpansion(t *testing.T) {
 	d := searchResult{Desc: strings.Repeat("跨越海峡，重返故乡。", 12)}
 	expanded := ui.NewSignal(false)
 	info := doubanInfo{Directors: []doubanPerson{{Name: "林海"}}}
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Column().Style(s.Width(s.Fill)).Children(func() {
 			watchSummary(&d, info, expanded)
 			ui.Text("选集")
@@ -422,7 +422,7 @@ func TestWatchPositionSurvivesPanel(t *testing.T) {
 	a := &app{fullscreen: ui.NewSignal(false)}
 	picking := ui.NewSignal(false)
 	facts := ui.NewSignalFunc(watchFacts{}, nil)
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 			ui.Show(func() bool { return !picking.Get() && !a.fullscreen.Get() }, func() {
 				a.watchInfo(&d, 40, androidWatchChoices{episodes: v}, func() { picking.Set(true) }, func() {}, facts)
@@ -477,7 +477,7 @@ func TestWatchNamesLoadedOnlyForPicker(t *testing.T) {
 	p := a.store.loadSettings()
 	key := episodeNameKey(&d, p, phoneCorrection{}, p.autoComments(a.mobileConfig.Peek()))
 	var first, next *phoneEpisodeView
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		first = a.phoneEpisodes(&d, 0, true)
 		c.episodeNames = episodeNameCache{key: key, names: map[int]string{1: "归途"}, saved: time.Now()}
 		next = a.phoneEpisodes(&d, 1, true)

@@ -133,12 +133,20 @@ type phoneEpisodeView struct {
 }
 
 func newEpisodeView(d *searchResult, current int) *phoneEpisodeView {
-	v := &phoneEpisodeView{focus: current, hidden: ui.NewSignalFunc(map[int]bool{}, nil), names: ui.NewSignalFunc(map[int]string{}, nil), backdrop: ui.NewSignal(""), reverse: ui.NewSignal(false), mode: ui.NewSignal(""), group: ui.NewSignal(0), groups: groupEpisodes(d)}
-	v.focusGroup(current)
+	groups := groupEpisodes(d)
+	v := &phoneEpisodeView{focus: current, hidden: ui.NewSignalFunc(map[int]bool{}, nil), names: ui.NewSignalFunc(map[int]string{}, nil), backdrop: ui.NewSignal(""), reverse: ui.NewSignal(false), mode: ui.NewSignal(""), group: ui.NewSignal(episodeGroupIndex(groups, current)), groups: groups}
 	if current >= 0 {
 		v.watch = newWatchPosition()
 	}
 	return v
+}
+func episodeGroupIndex(groups []episodeGroup, current int) int {
+	for i, g := range groups {
+		if slices.Contains(g.indices, current) {
+			return i
+		}
+	}
+	return 0
 }
 func (v *phoneEpisodeView) resume(i int) int64 {
 	if v == nil {
@@ -147,12 +155,7 @@ func (v *phoneEpisodeView) resume(i int) int64 {
 	return v.history.position(v.identity, i)
 }
 func (v *phoneEpisodeView) focusGroup(current int) {
-	for i, g := range v.groups {
-		if slices.Contains(g.indices, current) {
-			v.group.Set(i)
-			break
-		}
-	}
+	v.group.Set(episodeGroupIndex(v.groups, current))
 }
 
 func (c *apiClient) danmakuNames(ctx context.Context, d *searchResult) map[int]string {

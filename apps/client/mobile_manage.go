@@ -59,7 +59,7 @@ func (a *app) manageUsers() {
 						return []pageData{out}, err
 					}, func() { reload.Set(reload.Peek() + 1) }, func(items []pageData) {
 						data := items[0]
-						ui.Text(fmt.Sprintf("共 %d 位用户", data.Total)).Style(mutedStyle)
+						ui.Textf("共 %d 位用户", data.Total).Style(mutedStyle)
 						for _, v := range data.Users {
 							ui.Column().Style(sectionStyle).Children(func() {
 								ui.Row().Style(rowStyle).Children(func() {
@@ -197,7 +197,7 @@ func (a *app) downloadList() {
 						for _, v := range items {
 							ui.Column().Style(sectionStyle).Children(func() {
 								ui.Text(v.Title)
-								ui.Text(fmt.Sprintf("%s · %.1f%%", v.Status, v.Progress)).Style(mutedStyle)
+								ui.Textf("%s · %.1f%%", v.Status, v.Progress).Style(mutedStyle)
 								if v.ID == "" {
 									return
 								}

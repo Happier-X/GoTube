@@ -27,10 +27,10 @@ func phoneVariants(base *url.URL, text string) (variants []streamQuality, first 
 	}
 	var attrs string
 	seen := map[string]bool{}
-	for _, row := range strings.Split(text, "\n") {
+	for row := range strings.SplitSeq(text, "\n") {
 		line := strings.TrimSpace(row)
-		if strings.HasPrefix(line, "#EXT-X-STREAM-INF:") {
-			attrs = strings.TrimPrefix(line, "#EXT-X-STREAM-INF:")
+		if after, ok := strings.CutPrefix(line, "#EXT-X-STREAM-INF:"); ok {
+			attrs = after
 			continue
 		}
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -109,7 +109,8 @@ func (a *app) hlsPicker(master string, selected *ui.Signal[string]) {
 	choices := ui.NewSignalFunc([]streamQuality(nil), nil)
 	t := a.task()
 	ui.Dynamic(func() {
-		if len(choices.Get()) == 0 {
+		items := choices.Get()
+		if len(items) == 0 {
 			ui.Button("读取 HLS 画质").Style(touchStyle).Disabled(t.busy).OnClick(func() {
 				if t.busy.Peek() {
 					return
@@ -131,7 +132,7 @@ func (a *app) hlsPicker(master string, selected *ui.Signal[string]) {
 			})
 		} else {
 			ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
-				for _, q := range choices.Get() {
+				for _, q := range items {
 					if mediaURLProblem(q.URL, a.api.base) == "" {
 						ui.Button(q.Name).Style(touchStyle).Disabled(func() bool { return selected.Get() == q.URL }).OnClick(func() { selected.Set(q.URL) })
 					}

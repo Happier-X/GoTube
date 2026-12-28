@@ -125,11 +125,13 @@ func (a *app) mobileTV(key, initial string) {
 					})
 					a.checkedTV(source, ch)
 					ui.Show(func() bool { return !a.fullscreen.Get() }, func() {
-						ui.Row().Style(rowStyle, s.Justify(s.SpaceBetween)).Children(func() {
+						ui.Dynamic(func() {
 							prev, next := adjacentChannels(channels, i, group.Get(), query.Get())
-							ui.Button("上一台").Style(touchStyle).Disabled(prev < 0).OnClick(func() { selected.Set(prev) })
-							ui.Button("频道列表").Style(touchStyle).OnClick(stop)
-							ui.Button("下一台").Style(touchStyle).Disabled(next < 0).OnClick(func() { selected.Set(next) })
+							ui.Row().Style(rowStyle, s.Justify(s.SpaceBetween)).Children(func() {
+								ui.Button("上一台").Style(touchStyle).Disabled(prev < 0).OnClick(func() { selected.Set(prev) })
+								ui.Button("频道列表").Style(touchStyle).OnClick(stop)
+								ui.Button("下一台").Style(touchStyle).Disabled(next < 0).OnClick(func() { selected.Set(next) })
+							})
 						})
 						a.epg(source.Key, ch.TVGID)
 					})

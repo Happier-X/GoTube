@@ -23,6 +23,14 @@ type cmsSite struct {
 	Key, Name, API string
 	Weight         float64
 	Plugin         *phoneSpider
+	Parses         []boxParse
+}
+type boxParse struct {
+	Name    string            `json:"name,omitempty"`
+	Type    int               `json:"type"`
+	URL     string            `json:"url"`
+	Flags   []string          `json:"flags,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 var cmsEndpoint = regexp.MustCompile(`(?i)^https://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/api(?:\.php)?/provide/vod/?$`)
@@ -104,7 +112,7 @@ func (v cmsVideo) result(site cmsSite) searchResult {
 	}
 	for _, line := range append(v.Lines, strings.Split(v.Play, "$$$")...) {
 		var urls, titles []string
-		for _, part := range strings.Split(line, "#") {
+		for part := range strings.SplitSeq(line, "#") {
 			title, link, ok := strings.Cut(part, "$")
 			if !ok {
 				link = part

@@ -15,7 +15,7 @@ import (
 
 func largePlan(n int) cmsPlan {
 	plan := cmsPlan{Version: 2, Total: n, Revision: "snapshot", Pages: 1}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		plan.Sources = append(plan.Sources, cmsSite{Key: fmt.Sprintf("s%d", i), API: fmt.Sprintf("https://s%d.example/api.php/provide/vod", i)})
 	}
 	return plan

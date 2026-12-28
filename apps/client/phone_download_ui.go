@@ -204,7 +204,7 @@ func (a *app) phoneDownloads(play string) {
 						for _, m := range items {
 							ui.Column().Style(sectionStyle).Children(func() {
 								ui.Text(m.Title)
-								ui.Text(fmt.Sprintf("第 %d 集 · %.1f MB", m.Episode+1, float64(m.Size)/(1<<20))).Style(mutedStyle)
+								ui.Textf("第 %d 集 · %.1f MB", m.Episode+1, float64(m.Size)/(1<<20)).Style(mutedStyle)
 								ui.Row().Style(rowStyle).Children(func() {
 									playLabel := "本机播放"
 									if m.Resume > 0 {

@@ -284,8 +284,10 @@ func (a *app) matchCatalogSource(id string, info *ui.Signal[*doubanInfo], active
 		}
 		ui.ScrollView().Style(scrollBodyStyle).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(12)).Children(func() {
-				data := info.Get()
-				catalogHeader(title, data.posterURL(), data.Year, data.Subtitle, data.EpisodeInfo, data)
+				ui.Dynamic(func() {
+					data := info.Get()
+					catalogHeader(title, data.posterURL(), data.Year, data.Subtitle, data.EpisodeInfo, data)
+				})
 				ui.Dynamic(func() {
 					if searching.Get() {
 						ui.Text("正在匹配片源…").Style(mutedStyle)
@@ -300,8 +302,11 @@ func (a *app) matchCatalogSource(id string, info *ui.Signal[*doubanInfo], active
 						ui.PrimaryButton("搜索片源").Style(touchStyle).OnClick(func() { a.searchFromHome(title) })
 					}
 				})
-				catalogSynopsis(plainDescription(data.Intro), expanded)
-				catalogCredits(data)
+				ui.Dynamic(func() {
+					data := info.Get()
+					catalogSynopsis(plainDescription(data.Intro), expanded)
+					catalogCredits(data)
+				})
 			})
 		})
 	})

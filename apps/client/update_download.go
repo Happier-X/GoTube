@@ -152,8 +152,7 @@ func downloadRelease(ctx context.Context, m releaseManifest, reset bool, status 
 		if err == nil {
 			return finish()
 		}
-		var diskErr *os.PathError
-		if errors.As(err, &diskErr) {
+		if _, ok := errors.AsType[*os.PathError](err); ok {
 			return "", err
 		}
 		lastErr = err

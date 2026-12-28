@@ -4,6 +4,7 @@
     "android": {
       "sources": [
         "MoonAndroidPlugin.kt",
+        "MoonMediaRelay.kt",
         "MoonSpiderService.java",
         "MoonScriptEngine.java",
         "Spider.kt",

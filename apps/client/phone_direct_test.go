@@ -40,7 +40,7 @@ func TestMobileBootstrapSkipsLayoutAndPlan(t *testing.T) {
 	}
 }
 
-func TestMobileBootstrapLegacyAndDisabled(t *testing.T) {
+func TestMobileBootstrapLegacyIgnoresLegacyDirectSetting(t *testing.T) {
 	c := newAPIClient("https://site.example", "test")
 	c.direct, c.scope = newDirectCatalog(), &sourceScope{}
 	store := &deviceStore{dir: t.TempDir()}
@@ -52,13 +52,17 @@ func TestMobileBootstrapLegacyAndDisabled(t *testing.T) {
 		if r.URL.Path == "/" {
 			return updateResponse(200, `<head><script>window.RUNTIME_CONFIG = {"SPECIAL_SOURCE_APIS":["hidden"]};</script></head>`), nil
 		}
-		if r.URL.Path != "/api/server-config" || r.URL.Query().Has("direct") {
-			t.Error(r.URL)
+		if r.URL.Path == "/api/server-config" {
+			if !r.URL.Query().Has("direct") || r.URL.Query().Get("spider") != "1" {
+				t.Error(r.URL)
+			}
+			return updateResponse(200, `{"SiteName":"Legacy","Mobile":{"Special":["hidden"]}}`), nil
 		}
-		return updateResponse(200, `{"SiteName":"Legacy"}`), nil
+		t.Error(r.URL)
+		return updateResponse(404, `{}`), nil
 	})
-	if err := c.scope.load(t.Context(), c); err != nil || !c.scope.special("hidden") || c.scope.home.Load().SiteName != "Legacy" || c.directPlan(t.Context()) != nil {
-		t.Fatal("legacy fallback", err)
+	if err := c.scope.load(t.Context(), c); err != nil || !c.scope.special("hidden") || c.scope.home.Load().SiteName != "Legacy" || !c.directEnabled() {
+		t.Fatal("legacy bootstrap", err)
 	}
 }
 
@@ -204,7 +208,7 @@ func TestDirectSearchSelectiveRetry(t *testing.T) {
 		t.Fatal(failed.Load(), regular.Load(), retries.Load())
 	}
 }
-func TestDirectConsentAndLegacyServer(t *testing.T) {
+func TestDirectAutoEnabledWithLegacyServer(t *testing.T) {
 	c := newAPIClient("https://site.example", "token")
 	c.direct = newDirectCatalog()
 	store := &deviceStore{dir: t.TempDir()}
@@ -220,11 +224,8 @@ func TestDirectConsentAndLegacyServer(t *testing.T) {
 		}
 		return updateResponse(200, `{"results":[]}`), nil
 	})
-	for i, off := range []bool{true, false, false} {
-		if err := store.saveSettings(settings{DisableDirectCMS: off}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := c.search(t.Context(), "query"); err != nil || plans.Load() != int32(min(i, 1)) {
+	for i := range 3 {
+		if _, err := c.search(t.Context(), "query"); err != nil || plans.Load() != int32(min(i+1, 1)) {
 			t.Fatal(err, plans.Load())
 		}
 	}

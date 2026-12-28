@@ -31,7 +31,7 @@ func TestLocalResumeWhileUploadBlocked(t *testing.T) {
 		if got.Index != 3 || got.resumeSeconds() != 21 || !ep.Pending {
 			t.Fatal(got, ep)
 		}
-		stale := libraryEntry{playRecord: playRecord{Index: 8, PlayTime: 73, TotalTime: 90, SaveTime: got.SaveTime - 1}}
+		stale := libraryEntry{Index: 8, PlayTime: 73, TotalTime: 90, SaveTime: got.SaveTime - 1}
 		if r := history.reconcile(&item, stale); r.Index != 3 || r.resumeSeconds() != 21 {
 			t.Fatal("older remote replaced local", r)
 		}
@@ -68,7 +68,7 @@ func TestLocalResumeCompletionAndRemoteChanges(t *testing.T) {
 	if r := h.reconcile(&other, libraryEntry{}); r.Index != 3 {
 		t.Fatal("missing progress for alternative source cleared watched source")
 	}
-	remote := libraryEntry{playRecord: playRecord{Index: 2, PlayTime: 11, TotalTime: 90, SaveTime: now}}
+	remote := libraryEntry{Index: 2, PlayTime: 11, TotalTime: 90, SaveTime: now}
 	if got := h.reconcile(&item, remote); got.Index != 2 || got.resumeSeconds() != 11 {
 		t.Fatal(got)
 	}
@@ -92,7 +92,7 @@ func TestPhoneMovieResumeBeforeNetwork(t *testing.T) {
 	h.confirm(progressIdentity(&item), 0, h.revision)
 	<-h.diskTail
 	a := &app{api: c, router: ui.NewRouter("/detail/movie/7"), historyRevision: ui.NewSignal(0), episodeHistory: newEpisodeHistory(store, c.base, "viewer")}
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		resume := a.detailProgress(&item, func() bool { return true })
 		a.phonePlayAction(&item, newEpisodeView(&item, -1), resume)
 	}, 360, 640)
@@ -114,7 +114,7 @@ func TestShortResumeNetworkBudget(t *testing.T) {
 			return nil, r.Context().Err()
 		})
 		start := time.Now()
-		local := libraryEntry{playRecord: playRecord{Index: 6, PlayTime: 12, SaveTime: start.UnixMilli()}}
+		local := libraryEntry{Index: 6, PlayTime: 12, SaveTime: start.UnixMilli()}
 		if v := c.shortResume(t.Context(), local, false, "cms", "1"); v.Index != 6 || time.Since(start) != 0 {
 			t.Fatal(v)
 		}

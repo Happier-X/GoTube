@@ -45,7 +45,7 @@ func TestPhoneRaster(t *testing.T) {
 	cfg := androidHomeConfig{SiteName: "GoTube", StorageType: "redis", ManageUsersRole: "admin", CanWatchLive: true, CanWatchWebLive: true, AdvancedRecommendationEnabled: true}
 	cfg.WatchRoom.Enabled = true
 	a := &app{mobileConfig: ui.NewSignal(cfg), api: newAPIClient("https://site.example", ""), username: ui.NewSignal("管理员"), router: ui.NewRouter("/"), notice: ui.NewSignal(""), fullscreen: ui.NewSignal(false)}
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		theme := ui.LightTheme().WithAccent(s.Hex("#c91322"))
 		theme.Background = s.Hex("#f9fafb")
 		theme.Text = s.Hex("#111827")
@@ -58,7 +58,7 @@ func TestPhoneRaster(t *testing.T) {
 					homeAction("源站寻片", "M3 5h18 M3 12h9 M3 19h9 M16 10l6 5-6 5z", func() {})
 				})
 				a.continueHeading(ui.NewSignal(false), ui.NewSignal(false))
-				a.androidHomeContinueCards([]libraryEntry{{NewEpisodes: 2, playRecord: playRecord{Title: "一段很长的影片标题，用于检查截断", Index: 3, TotalEpisodes: 10, PlayTime: 88.5, TotalTime: 151}}, {playRecord: playRecord{Title: "第二部", Index: 1, TotalEpisodes: 5, PlayTime: 3, TotalTime: 50}}})
+				a.androidHomeContinueCards([]libraryEntry{{NewEpisodes: 2, Title: "一段很长的影片标题，用于检查截断", Index: 3, TotalEpisodes: 10, PlayTime: 88.5, TotalTime: 151}, {Title: "第二部", Index: 1, TotalEpisodes: 5, PlayTime: 3, TotalTime: 50}})
 				for _, name := range []string{"热门电影", "热门剧集"} {
 					a.homeHeading(name, "/browse/movie")
 					homeShelf(name, 96, []string{"片名", "较长的片名检查换行", "第三部", "第四部"}, func(title string) { homeCard(title, "2025 · 评分 8.5", "", 2.0/3, func() {}) })
@@ -75,7 +75,7 @@ func TestPhoneRaster(t *testing.T) {
 	if !tt.HasText("通知中心") || !tt.HasText("管理面板") {
 		t.Fatal("missing account entries")
 	}
-	search := ui.NewTester(func() {
+	search := newTestUI(t, func() {
 		theme := ui.DarkTheme().WithAccent(s.Hex("#ff5a65"))
 		theme.Background = s.Hex("#030712")
 		theme.Surface = s.Hex("#111827")
@@ -93,7 +93,7 @@ func TestPhoneRaster(t *testing.T) {
 		t.Fatal(err)
 	}
 	capture(search, "sources")
-	watch := ui.NewTester(func() {
+	watch := newTestUI(t, func() {
 		ui.Current().SetTheme(ui.DarkTheme().WithAccent(s.Hex("#ff5a65")))
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Gap(8)).Children(func() {
 			a.androidVideoFrame().Label("视频画面")

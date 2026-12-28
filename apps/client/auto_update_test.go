@@ -136,7 +136,7 @@ func TestReleaseResume(t *testing.T) {
 }
 
 func TestAndroidUpdatePreferenceAndStartup(t *testing.T) {
-	a := &app{store: &deviceStore{dir: t.TempDir()}, update: newReleaseUpdateUI()}
+	a := &app{store: &deviceStore{dir: t.TempDir()}, update: newReleaseUpdateUI(defaultSettings())}
 	st := &a.update
 	m := releaseManifest{Version: "1.9.60", VersionCode: 72, Size: 78168273, SHA256: updateTestHash}
 	if !st.acceptRelease(m, "", true) || st.prompt.Peek() {
@@ -174,11 +174,11 @@ func TestAndroidUpdatePreferenceAndStartup(t *testing.T) {
 }
 
 func TestReleasePanelStates(t *testing.T) {
-	a := &app{update: newReleaseUpdateUI(), store: &deviceStore{dir: t.TempDir()}}
+	a := &app{update: newReleaseUpdateUI(defaultSettings()), store: &deviceStore{dir: t.TempDir()}}
 	st := &a.update
 	st.current.Set("1.9.59")
 	st.acceptRelease(releaseManifest{Version: "1.9.60", VersionCode: 72, Size: 78168273, SHA256: updateTestHash, notes: "优化播放页面"}, "", false)
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Current().SetTheme(ui.DarkTheme().WithAccent(videoAccent))
 		ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(10)).Children(a.releaseUpdateControls)
 	}, 320, 680)
@@ -214,10 +214,10 @@ func TestReleaseStartupDialog(t *testing.T) {
 	if err := store.saveSettings(prefs); err != nil {
 		t.Fatal(err)
 	}
-	a := &app{store: store, update: newReleaseUpdateUI()}
+	a := &app{store: store, update: newReleaseUpdateUI(store.loadSettings())}
 	st := &a.update
 	st.current.Set("1.9.59")
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Current().SetTheme(ui.DarkTheme().WithAccent(videoAccent))
 		a.startReleaseUpdates()
 	}, 320, 640)

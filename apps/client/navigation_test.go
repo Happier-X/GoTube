@@ -15,7 +15,7 @@ func TestReplaceDetailWithSameIDRemountsSource(t *testing.T) {
 	router := ui.NewRouter("/search")
 	var mounts []string
 	var direct context.Context
-	tester := ui.NewTester(func() {
+	tester := newTestUI(t, func() {
 		router.View(func(route *ui.Route) {
 			if !route.Match("/detail/{source}/{id}") {
 				return
@@ -51,7 +51,7 @@ func TestReplaceDetailWithSameIDRemountsSource(t *testing.T) {
 
 func TestMobileTabsDoNotAddBackHistory(t *testing.T) {
 	a := &app{mobileConfig: ui.NewSignal(androidHomeConfig{CanWatchLive: true}), router: ui.NewRouter("/"), notice: ui.NewSignal("")}
-	tester := ui.NewTester(func() {
+	tester := newTestUI(t, func() {
 		a.mobileBrowseShell("GoTube", func() {})
 	}, 420, 780)
 	defer tester.Close()
@@ -73,7 +73,7 @@ func TestPlaybackBackClosesDialogAndFullscreenBeforeRoute(t *testing.T) {
 	a.exitFullscreen = func() { a.fullscreen.Set(false) }
 	open := ui.NewSignal(false)
 	var playback context.Context
-	tester := ui.NewTester(func() {
+	tester := newTestUI(t, func() {
 		a.fullscreenBackShortcut("android")
 		a.router.View(func(r *ui.Route) {
 			if r.Match("/play/{source}") {
@@ -129,7 +129,7 @@ func TestPlaybackBackClosesDialogAndFullscreenBeforeRoute(t *testing.T) {
 
 func TestAndroidBackShortcutFallsBackToHomeWithoutHistory(t *testing.T) {
 	a := &app{router: ui.NewRouter("/browse/movie"), fullscreen: ui.NewSignal(false)}
-	tester := ui.NewTester(func() {
+	tester := newTestUI(t, func() {
 		a.androidBackShortcut()
 		a.router.View(func(*ui.Route) {})
 	}, 420, 780)
@@ -144,7 +144,7 @@ func TestAndroidBackShortcutFallsBackToHomeWithoutHistory(t *testing.T) {
 
 func TestAndroidBackShortcutUsesHistoryFirst(t *testing.T) {
 	a := &app{router: ui.NewRouter("/browse/movie"), fullscreen: ui.NewSignal(false)}
-	tester := ui.NewTester(func() {
+	tester := newTestUI(t, func() {
 		a.androidBackShortcut()
 		a.router.View(func(*ui.Route) {})
 	}, 420, 780)
@@ -162,7 +162,7 @@ func TestAndroidBackShortcutUsesHistoryFirst(t *testing.T) {
 func TestAndroidBackShortcutLeavesHomeAlone(t *testing.T) {
 	a := &app{router: ui.NewRouter("/"), fullscreen: ui.NewSignal(false)}
 	handled := false
-	tester := ui.NewTester(func() {
+	tester := newTestUI(t, func() {
 		ui.Shortcut(0, ui.KeyBack, func() { handled = true })
 		a.androidBackShortcut()
 		a.router.View(func(*ui.Route) {})
@@ -177,7 +177,7 @@ func TestAndroidBackShortcutLeavesHomeAlone(t *testing.T) {
 
 func TestAndroidSubpageBackButtonUpdatesRoute(t *testing.T) {
 	a := &app{router: ui.NewRouter("/detail/demo/1"), fullscreen: ui.NewSignal(false)}
-	tester := ui.NewTester(func() {
+	tester := newTestUI(t, func() {
 		a.androidSubpage("详情", func() { ui.Text("内容") })
 	}, 420, 780)
 	defer tester.Close()

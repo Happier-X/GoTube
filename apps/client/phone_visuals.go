@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"math"
 	"strconv"
 	"time"
@@ -51,7 +50,7 @@ func updateBadge(added int) {
 				s.Dynamic(func() s.Attr { return s.Scale(1 + phase.Get()*[]float32{.6, .25}[i]) }),
 				s.Dynamic(func() s.Attr { return s.Opacity(.55 * (1 - phase.Get())) }))
 		}
-		ui.Text(fmt.Sprintf("+%d", added)).PassThrough(true).Style(s.MinWidth(28), s.Height(28), s.TextAlign(s.Center), s.Padding(6, 4), s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(videoInk), ui.GradientFill(ui.LinearGradient{From: s.Hex("#0ea5e9"), To: s.Hex("#0284c7"), Angle: 135}), s.Radius(14))
+		ui.Textf("+%d", added).PassThrough(true).Style(s.MinWidth(28), s.Height(28), s.TextAlign(s.Center), s.Padding(6, 4), s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(videoInk), ui.GradientFill(ui.LinearGradient{From: s.Hex("#0ea5e9"), To: s.Hex("#0284c7"), Angle: 135}), s.Radius(14))
 	})
 }
 

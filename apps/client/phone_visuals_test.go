@@ -15,7 +15,7 @@ func TestPhoneUpcomingAndRatings(t *testing.T) {
 			func() {
 				a := &app{router: ui.NewRouter("/"), mobileConfig: ui.NewSignal(androidHomeConfig{RateBadgeStyle: "medal"})}
 				item := upcomingTitle{Title: longFixture, Rating: 8.7, Date: "2024-02-02", MediaType: "tv", ID: 39}
-				tt := ui.NewTester(func() {
+				tt := newTestUI(t, func() {
 					if dark {
 						ui.Current().SetTheme(ui.DarkTheme())
 					} else {
@@ -75,7 +75,7 @@ func TestPhoneTrailerSelection(t *testing.T) {
 		t.Fatal(items)
 	}
 	closed := false
-	tt := ui.NewTester(func() {
+	tt := newTestUI(t, func() {
 		ui.Column().Style(pageStyle).Children(func() { trailerChoices(items, func() { closed = true }) })
 	}, 320, 700)
 	defer tt.Close()
@@ -100,7 +100,7 @@ func TestPhoneCommentPage(t *testing.T) {
 	}
 	for _, kind := range []string{"grid", "classic", "talisman"} {
 		a := &app{mobileConfig: ui.NewSignal(androidHomeConfig{LoadingStyle: kind})}
-		tt := ui.NewTester(func() {
+		tt := newTestUI(t, func() {
 			ui.Column().Style(pageStyle).Children(func() {
 				a.phoneLoader()
 				for _, c := range p.Comments {

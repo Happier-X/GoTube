@@ -68,7 +68,7 @@ data: [DONE]
 	for _, width := range []float32{320, 390} {
 		func() {
 			calls := ui.NewSignalFunc(line.Tools, nil)
-			tt := ui.NewTester(func() {
+			tt := newTestUI(t, func() {
 				if width == 390 {
 					ui.Current().SetTheme(ui.DarkTheme())
 				}

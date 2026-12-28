@@ -36,7 +36,7 @@ func TestPictureGestures(t *testing.T) {
 			if full {
 				w, h = 844, 390
 			}
-			tt := ui.NewTester(func() {
+			tt := newTestUI(t, func() {
 				a.androidVideoControls(nil, c, scenario == "live" || c.readOnly, state, ui.NewSignal(""), progress, ui.NewSignal(true), ui.NewSignal(false), ui.NewSignal(0), nil, nil, func() { taps++ }, func(int) {}, func() { seeks++ }, 10, func(int64) {})
 			}, float32(w), float32(h))
 			defer tt.Close()
@@ -132,7 +132,7 @@ func TestCinemaGestureZones(t *testing.T) {
 		var jumps []int64
 		taps, seeks := 0, 0
 		c := androidPlayback{title: "播放手势", cinema: &cinemaActions{more: more, sources: func() {}}, boost: func(on bool) { boosted = on }}
-		tt := ui.NewTester(func() {
+		tt := newTestUI(t, func() {
 			a.androidVideoControls(nil, c, false, state, ui.NewSignal(""), progress, ui.NewSignal(true), ui.NewSignal(false), ui.NewSignal(0), nil, nil, func() { taps++ }, func(int) {}, func() { seeks++ }, 15, func(step int64) { jumps = append(jumps, step) })
 		}, w, h)
 		tt.Advance(5 * time.Second)
