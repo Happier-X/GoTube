@@ -332,8 +332,11 @@ func (a *app) continueCards(items []libraryEntry) {
 	})
 }
 
-func (a *app) openHistoryEntry(entry libraryEntry) {
+func (a *app) openHistoryEntry(entry libraryEntry, history ...libraryEntry) {
 	item := searchResult{short: entry.IsShort, Source: entry.Source, ID: entry.ID, Title: entry.Title, Year: entry.Year}
+	if runtime.GOOS == "android" && a.api != nil {
+		a.api.rememberHistoryLine(entry, history)
+	}
 	if entry.Index <= 0 && entry.Source != "directplay" {
 		a.openWatch(item, false)
 		return
@@ -551,7 +554,7 @@ func (a *app) scopedLibrary(favorite, special bool) {
 								} else if favorite {
 									a.openWatch(searchResult{Source: entry.Source, ID: entry.ID, Title: entry.Title, Year: entry.Year, short: entry.IsShort}, false)
 								} else {
-									a.openHistoryEntry(entry)
+									a.openHistoryEntry(entry, entries...)
 								}
 							}
 							if favorite && controls != nil {

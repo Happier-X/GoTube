@@ -23,6 +23,16 @@ export function groupPlugins(rows: BoxRow[]) {
   return groups;
 }
 
+export function needsNativeLoader(row: BoxRow, inspection?: PhoneInspection) {
+  return !!(
+    inspection &&
+    'sha256' in inspection &&
+    inspection.nativeGuard &&
+    row.kind === 'jar' &&
+    row.phone?.spider.endsWith('Guard')
+  );
+}
+
 export function suggestedHosts(rows: BoxRow[], inspection?: PhoneInspection) {
   const hosts = new Set<string>(
     inspection && 'sha256' in inspection ? inspection.suggestedHosts : []
@@ -99,6 +109,7 @@ export function initialPin(
   saved?: BoxSubscription
 ): PluginSelection | undefined {
   if (saved) return savedApproval(group, inspection, saved);
+  if (group.every((row) => needsNativeLoader(row, inspection))) return;
   if (
     !inspection ||
     !('sha256' in inspection) ||

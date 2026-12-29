@@ -67,6 +67,7 @@ public class Probe extends Instrumentation {
                 plugin.put("spider","Example");
                 check(plugin,"search","film","issue:download");
             } finally { local.delete(); }
+            hostCheck(dir);
             scriptChecks(dir,"js");
             scriptChecks(dir,"drpy");
             data.putString("result","SPIDER_SMOKE_OK");
@@ -75,6 +76,27 @@ public class Probe extends Instrumentation {
             data.putString("error",android.util.Log.getStackTraceString(t));
             finish(0,data);
         }
+    }
+    private void hostCheck(File dir) throws Exception {
+        byte[] jar;
+        try (InputStream in = getContext().getAssets().open("host.jar");
+             ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) != -1;) bytes.write(buf, 0, n);
+            jar = bytes.toByteArray();
+        }
+        StringBuilder pin = new StringBuilder();
+        for (byte b : MessageDigest.getInstance("SHA-256").digest(jar))
+            pin.append(String.format("%02x", b & 255));
+        File file = new File(dir, pin.toString());
+        if (!file.createNewFile()) throw new IOException("fixture already exists");
+        try {
+            try (OutputStream out = new FileOutputStream(file)) { out.write(jar); }
+            JSONObject plugin = new JSONObject().put("jar","https://test.invalid/host.jar")
+                .put("sha256",pin.toString()).put("hosts",new JSONArray())
+                .put("ext","").put("spider","HostExample");
+            check(plugin,"search","film","host-ok");
+        } finally { file.delete(); }
     }
     // Block every background worker without external traffic or timing guesses.
     private void checkWhileSearching(JSONObject plugin) throws Exception {

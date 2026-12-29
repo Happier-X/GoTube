@@ -1,5 +1,5 @@
 # Build the debug APK with build-android.ps1 first. Use a disposable emulator.
-param([Parameter(Mandatory)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial)
+param([Parameter(Mandatory)][ValidatePattern('^(emulator-[0-9]+|127\.0\.0\.1:[0-9]{1,5})$')][string]$Serial)
 $ErrorActionPreference = 'Stop'
 $client = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $plat = Join-Path $env:ANDROID_HOME 'platforms/android-35/android.jar'
@@ -16,6 +16,14 @@ function Invoke-SpiderTool {
 }
 Invoke-SpiderTool "$env:JAVA_HOME/bin/javac.exe" -encoding UTF-8 --release 8 -cp "$plat;$kotlinClasses;$javaClasses" -d "$out/classes" "$PSScriptRoot/Probe.java" "$PSScriptRoot/Example.java" "$PSScriptRoot/Init.java"
 Invoke-SpiderTool "$tools/d8.bat" --lib $plat --min-api 29 --classpath $kotlinClasses --output "$out/assets/fixture.jar" "$out/classes/com/github/catvod/spider/Example.class" "$out/classes/com/github/catvod/spider/Init.class"
+New-Item -Force -ItemType Directory -Path "$out/data/assets" | Out-Null
+[IO.File]::WriteAllText("$out/data/assets/fixture.txt", "1")
+foreach ($suffix in 'guard','so') {
+    [IO.File]::WriteAllText("$out/data/assets/fixture.$suffix", "1")
+}
+Invoke-SpiderTool "$env:JAVA_HOME/bin/jar.exe" uf "$out/assets/fixture.jar" -C "$out/data" assets/fixture.txt -C "$out/data" assets/fixture.guard -C "$out/data" assets/fixture.so
+Invoke-SpiderTool "$env:JAVA_HOME/bin/javac.exe" -encoding UTF-8 --release 8 -cp "$plat;$kotlinClasses" -d "$out/classes" "$PSScriptRoot/HostExample.java"
+Invoke-SpiderTool "$tools/d8.bat" --lib $plat --min-api 29 --classpath $kotlinClasses --output "$out/assets/host.jar" "$out/classes/com/github/catvod/spider/HostExample.class"
 Invoke-SpiderTool "$tools/d8.bat" --lib $plat --min-api 29 --classpath $javaClasses --output $out "$out/classes/dev/mygo/Probe.class"
 Push-Location $out
 try {

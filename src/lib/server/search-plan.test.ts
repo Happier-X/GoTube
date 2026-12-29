@@ -154,3 +154,54 @@ it('partitions without granting new access', () => {
     remoteSearch(sites, new URLSearchParams('special=1&local=plain'))
   ).toEqual({ sites });
 });
+
+it('only announces account-visible server plugin keys and drops the local route when bound', () => {
+  const key = 'tb_jar_0123456789abcdefabcd';
+  const other = 'tb_jar_aaaaaaaaaaaaaaaaaaaa';
+  const config = {
+    SourceConfig: [],
+    SiteConfig: { DisableYellowFilter: true },
+    TVBoxSubscriptions: [
+      {
+        keys: [key],
+        android: {
+          [key]: { sha256: 'a'.repeat(64), hosts: [], spider: 'Demo' },
+        },
+      },
+    ],
+  } as unknown as AdminConfig;
+  const allowed = [
+    { key, name: '手机', api: 'https://mobile.tvbox.invalid/' + key },
+  ];
+  const params = new URLSearchParams('plan=2&spider=1');
+  const prior = process.env.TVBOX_RUNTIMES;
+  try {
+    delete process.env.TVBOX_RUNTIMES;
+    const first = mobilePlan(allowed, config, params);
+    expect(first.sources).toHaveLength(1);
+    if (!('revision' in first)) throw new Error('expected plan 2');
+    params.set('known', first.revision);
+    process.env.TVBOX_RUNTIMES = JSON.stringify({
+      [key]: 'https://private.example/worker?token=hidden',
+      [other]: 'https://other.example',
+    });
+    const next = mobilePlan(allowed, config, params);
+    expect(next).toMatchObject({
+      server: true,
+      serverPlugins: [key],
+      unchanged: false,
+      sources: [],
+    });
+    expect(JSON.stringify(next)).not.toContain('private.example');
+    expect(
+      remoteSearch(allowed, new URLSearchParams('directPlan=2'), config).sites
+    ).toEqual(allowed);
+    process.env.TVBOX_RUNTIMES = JSON.stringify({ [key]: 'file:///invalid' });
+    expect(
+      mobilePlan(allowed, config, new URLSearchParams('plan=2')).sources
+    ).toHaveLength(1);
+  } finally {
+    if (prior === undefined) delete process.env.TVBOX_RUNTIMES;
+    else process.env.TVBOX_RUNTIMES = prior;
+  }
+});

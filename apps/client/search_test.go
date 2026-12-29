@@ -1,9 +1,43 @@
 package main
 
 import (
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 )
+
+func TestSearchStreamTruncatedEvent(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		c := newAPIClient("https://site.example", "test")
+		calls := 0
+		c.http = &http.Client{Transport: updateRoundTrip(func(req *http.Request) (*http.Response, error) {
+			calls++
+			if req.URL.Query().Get("directPlan") != "2" {
+				t.Error("lost search scope")
+			}
+			if req.URL.Path == "/api/search/ws" {
+				body := "data:   \n\n"
+				if partial {
+					body += "data: " + `{"type":"source_result","results":[{"id":"1","source":"a","title":"剧"}]}` + "\n\n"
+				}
+				resp := updateResponse(200, body+"data: {")
+				resp.Header = http.Header{"Content-Type": {"text/event-stream"}}
+				return resp, nil
+			}
+			if req.URL.Path != "/api/search" {
+				t.Error(req.URL.Path)
+			}
+			return updateResponse(200, `{"results":[{"id":"1","source":"b","title":"剧"}]}`), nil
+		})}
+		var rows []searchResult
+		err := c.remoteStream(t.Context(), "剧", false, false, false, "&directPlan=2", func(batch []searchResult) { rows = append(rows, batch...) })
+		if len(rows) != 1 || partial && (calls != 1 || rows[0].Source != "a" || !errors.Is(err, errSearchEvent)) ||
+			!partial && (calls != 2 || rows[0].Source != "b" || err != nil) {
+			t.Fatal(partial, calls, rows, err)
+		}
+	}
+}
 
 func TestReadSearchStream(t *testing.T) {
 	input := "data: {\"type\":\"start\"}\n\n" +

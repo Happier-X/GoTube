@@ -111,8 +111,27 @@ func (c *apiClient) remoteStream(ctx context.Context, query string, special, fre
 	if response.StatusCode != http.StatusOK {
 		return &apiError{Status: response.StatusCode, Message: http.StatusText(response.StatusCode)}
 	}
-	return readSearchStream(response.Body, func(items []searchResult) { onSource(c.scope.filter(items, special)) })
+	delivered := false
+	err = readSearchStream(response.Body, func(items []searchResult) {
+		results := c.scope.filter(items, special)
+		if len(results) > 0 {
+			delivered = true
+			onSource(results)
+		}
+	})
+	// A proxy can truncate a JSON event. Preserve partial results and only
+	// retry the same scoped query when nothing has reached the UI.
+	if !delivered && errors.Is(err, errSearchEvent) && ctx.Err() == nil {
+		results, retryErr := c.remoteSearch(ctx, query, special, fresh, refresh, suffix)
+		if retryErr == nil {
+			onSource(results)
+		}
+		return retryErr
+	}
+	return err
 }
+
+var errSearchEvent = errors.New("搜索数据不完整，请刷新重试")
 
 func readSearchStream(body io.Reader, onSource func([]searchResult)) error {
 	scanner := bufio.NewScanner(io.LimitReader(body, maxAPIRead))
@@ -120,7 +139,7 @@ func readSearchStream(body io.Reader, onSource func([]searchResult)) error {
 	succeeded, failed := false, false
 	for scanner.Scan() {
 		payload, ok := strings.CutPrefix(scanner.Text(), "data:")
-		if !ok {
+		if !ok || strings.TrimSpace(payload) == "" {
 			continue
 		}
 		var event struct {
@@ -128,7 +147,7 @@ func readSearchStream(body io.Reader, onSource func([]searchResult)) error {
 			Results []searchResult
 		}
 		if err := json.Unmarshal([]byte(payload), &event); err != nil {
-			return err
+			return errSearchEvent
 		}
 		switch event.Type {
 		case "source_result":

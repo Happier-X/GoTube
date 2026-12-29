@@ -479,8 +479,7 @@ export default function TVBoxPanel({
               </p>
             )}
             <p>
-              此订阅包含手机插件。开启本地爬虫的 Android
-              手机会运行这些插件，请仅添加信任的订阅。
+              此订阅包含手机插件。Android 手机会按需自动运行这些插件，请仅添加信任的订阅。
             </p>
             {Object.values(confirmation.pins).some((pin) => pin.devicePin) && (
               <p className='text-amber-300'>
@@ -582,7 +581,7 @@ export default function TVBoxPanel({
             {phonePins.length > 0 && (
               <div className='space-y-1 text-xs leading-5 text-amber-300'>
                 <p>
-                  确认导入后，已开启本地爬虫的 Android 设备可运行所选的{' '}
+                  确认导入后，Android 设备会按需运行所选的{' '}
                   {phonePins.length} 个插件。
                 </p>
                 <p className='break-all'>
@@ -649,8 +648,7 @@ export default function TVBoxPanel({
                   </span>
                 </summary>
                 <p className='text-xs leading-5 text-zinc-400'>
-                  请核实插件来源，自动识别无法判断代码是否安全。手机需开启「片源直连」和「TVBox
-                  本地爬虫」。
+                  请核实插件来源和联网范围。自动识别无法判断代码是否安全，手机端无需设置。
                 </p>
                 {Array.from(plugins)
                   .slice(0, compactPlugins ? pluginLimit : plugins.size)

@@ -59,6 +59,8 @@ type androidRecoverySession struct {
 	page                                             context.Context
 	client                                           *apiClient
 	original, identity                               searchResult
+	previousSource                                   *searchResult
+	lastPlaying                                      *searchResult
 	special, loadSkip, disableAuto, suppressPrepared bool
 	seed, rows                                       []searchResult
 	failures                                         []string
@@ -182,14 +184,14 @@ func (r *androidRecoverySession) discover() {
 	if r.searchCancel != nil || r.searched || r.disabled || !r.allowed() {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.page, androidSourceTimeout)
+	ctx, cancel := context.WithDeadline(r.page, r.deadline)
 	r.searchCancel = cancel
 	r.searchID++
-	id, anchor := r.searchID, r.identity
+	id, anchor, index := r.searchID, r.identity, r.index
 	current := func() bool { return r.searchID == id && r.valid(r.generation) && r.active() }
 	go func() {
 		defer cancel()
-		err := r.client.discoverAndroid(ctx, anchor, r.special, func(meta searchResult, batch []searchResult) {
+		err := r.client.discoverAndroid(ctx, anchor, index, r.special, func(meta searchResult, batch []searchResult) {
 			r.post(func() {
 				if !current() || !r.allowed() {
 					return
@@ -394,6 +396,11 @@ func (r *androidRecoverySession) failed(item searchResult, reason string) {
 	r.stopWork()
 	r.generation++
 	r.failures = append(r.failures, searchSource(item)+" · "+reason)
+	if previous := r.previousSource; previous != nil && !r.disableAuto && r.client.inPlaybackScope(previous.Source, false) {
+		r.previousSource = nil
+		r.disabled = false
+		r.rows = []searchResult{*previous}
+	}
 	if r.disabled {
 		r.finishFailure("当前分集无法播放，自动换源已关闭。")
 		return
@@ -538,6 +545,8 @@ func (r *androidRecoverySession) acceptPrimary(item searchResult, generation uin
 }
 
 func (r *androidRecoverySession) start(suppressAuto bool) {
+	r.previousSource = nil
+	r.takePreviousSource(suppressAuto)
 	r.playerSince = time.Time{}
 	r.startupSince, r.alternateSince = time.Now(), time.Time{}
 	r.quiet()
@@ -547,6 +556,12 @@ func (r *androidRecoverySession) start(suppressAuto bool) {
 	r.alternates = 0
 	r.searched, r.rows, r.failures = false, nil, nil
 	if !r.special {
+		// Reuse only the identity. The normal recovery path must fetch
+		// fresh detail and verify the episode before mounting it.
+		if v := r.lastPlaying; v != nil && !r.disabled && !r.original.short && r.watch == nil &&
+			r.client.inPlaybackScope(v.Source, false) && sameAndroidTitle(r.identity, *v) {
+			r.rows = append(r.rows, *v)
+		}
 		for _, v := range r.seed {
 			if r.client.inPlaybackScope(v.Source, r.special) {
 				r.rows = append(r.rows, v)
@@ -623,13 +638,16 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 			manualSearching.Set(false)
 		}
 	})
+	manualAttempted := false
 	findManual := func() {
 		if manualSearching.Peek() {
 			return
 		}
 		manualStatus.Set("正在查找可换片源…")
 		manualSearching.Set(true)
-		cancelManual = r.lookupManual(r.identity, r.index, len(manual.Peek()) > 0, func(result manualResult) {
+		refresh := manualAttempted
+		manualAttempted = true
+		cancelManual = r.lookupManual(r.identity, r.index, refresh, func(result manualResult) {
 			if picking.Peek() {
 				manual.Set(result.rows)
 				manualStatus.Set(result.status())
@@ -682,6 +700,7 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 			hooks := &androidRecoveryHooks{prepared: current.prepared, rate: rate, skip: r.skip, picking: picking,
 				started: func() {
 					if r.valid(generation) && r.allowed() && !r.special {
+						r.previousSource = nil
 						r.recordPlayback()
 						client.direct.rememberLine(current.detail, r.index, true)
 						client.recordStart(*current.detail, current.startedAt, false)

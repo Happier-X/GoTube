@@ -924,6 +924,10 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 	chooseSource := func(item searchResult) {
 		picking.Set(false)
 		item.short = detail.short
+		// advanced clears started only after the playback clock moved.
+		if recovery != nil && recovery.started == nil && !prefs.DisableAutoSource {
+			client.rememberSwitch(*detail, item, index)
+		}
 		a.router.Replace(manualSourcePath(item, index, lastPosition))
 	}
 	if runtime.GOOS == "android" {

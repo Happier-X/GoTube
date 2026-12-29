@@ -10,6 +10,16 @@ import java.util.List;
 // Offline provider built only by the instrumentation test.
 public class Example extends Spider {
     public Example() {
+        ClassLoader loader = Thread.currentThread().getContextClassLoader();
+        if (loader != getClass().getClassLoader()) throw new AssertionError("wrong context loader");
+        for (String asset : new String[]{"assets/fixture.guard", "assets/fixture.so"}) {
+            try (java.io.InputStream in = loader.getResourceAsStream(asset)) {
+                if (in == null || in.read() != '1') throw new AssertionError("missing " + asset);
+            } catch (IOException e) { throw new AssertionError(e); }
+        }
+        try (java.io.InputStream in = getClass().getResourceAsStream("/assets/fixture.txt")) {
+            if (in == null || in.read() != '1') throw new AssertionError("missing resource");
+        } catch (IOException e) { throw new AssertionError(e); }
         if (Init.app == null) throw new AssertionError("missing global init");
     }
     @Override public void init(Context context, String ext) {

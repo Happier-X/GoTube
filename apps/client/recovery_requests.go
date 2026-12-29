@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -28,7 +29,49 @@ func historyIdentity(item searchResult, rows []searchResult) searchResult {
 	return item
 }
 
-func (c *apiClient) discoverAndroid(ctx context.Context, item searchResult, special bool, emit func(searchResult, []searchResult)) error {
+type seasonLookupKey struct{}
+
+var seasonSuffix = regexp.MustCompile(`第[一二三四五六七八九十百零〇两0-9]{1,4}季$`)
+
+// Some providers index only the series title. Keep the complete title for
+// matching, caching and remote requests. Retry if the requested season is absent.
+func seasonLookup(ctx context.Context, title string) context.Context {
+	full := strings.TrimSpace(title)
+	base := strings.TrimSpace(seasonSuffix.ReplaceAllString(full, ""))
+	if base != full && len([]rune(base)) >= 2 {
+		return context.WithValue(ctx, seasonLookupKey{}, base)
+	}
+	return ctx
+}
+
+// A cold search can time out before the first usable batch. Retry once as
+// a refresh, while keeping the playback deadline and the picker's cancellation.
+func (c *apiClient) streamAlternates(ctx context.Context, item searchResult, index int, special, refresh, retry bool, limit time.Duration, emit func([]searchResult)) error {
+	if !special {
+		ctx = seasonLookup(ctx, item.Title)
+	}
+	first, stop := context.WithTimeout(ctx, limit)
+	found := false
+	err := c.streamScopedOptions(first, item.Title, special, false, refresh, func(batch []searchResult) {
+		if !found && len(androidSourceCandidates(item, index, batch)) > 0 {
+			found = true
+		}
+		emit(batch)
+	})
+	stop()
+	if err == nil || found || !retry || special || refresh || ctx.Err() != nil || isSessionFailure(err) || !c.inPlaybackScope(item.Source, false) {
+		return err
+	}
+	var network net.Error
+	if !errors.Is(err, context.DeadlineExceeded) && !(errors.As(err, &network) && network.Timeout()) {
+		return err
+	}
+	second, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	return c.streamScopedOptions(second, item.Title, false, false, true, emit)
+}
+
+func (c *apiClient) discoverAndroid(ctx context.Context, item searchResult, index int, special bool, emit func(searchResult, []searchResult)) error {
 	if !c.inPlaybackScope(item.Source, special) {
 		return errSpecialDisabled
 	}
@@ -64,7 +107,7 @@ func (c *apiClient) discoverAndroid(ctx context.Context, item searchResult, spec
 	if strings.TrimSpace(item.Title) == "" {
 		return nil
 	}
-	return c.streamScoped(ctx, item.Title, special, func(batch []searchResult) {
+	return c.streamAlternates(ctx, item, index, special, false, true, 12*time.Second, func(batch []searchResult) {
 		if ctx.Err() == nil && c.inPlaybackScope(item.Source, special) {
 			if !identifiable(item) {
 				item = historyIdentity(item, batch)
@@ -97,7 +140,7 @@ func sourceUnavailable(err error) bool {
 	}
 	if issue, ok := errors.AsType[spiderIssue](err); ok {
 		switch issue {
-		case "download", "reply", "init", "class", "library", "archive", "digest", "script", "process", "timeout":
+		case "download", "reply", "init", "class", "library", "native", "archive", "digest", "script", "process", "timeout":
 			return true
 		}
 	}

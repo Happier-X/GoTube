@@ -13,6 +13,8 @@ import {
 } from '@/lib/tvbox';
 
 import { publicHttp, readBox } from './box-http';
+import { runtimeEndpoint } from './box-runtime';
+export { runtimeEndpoint } from './box-runtime';
 
 type Dict = Record<string, unknown>;
 function object(v: unknown): v is Dict {
@@ -77,18 +79,6 @@ export function cleanBoxParses(input: unknown): BoxParseRule[] {
     });
   }
   return out;
-}
-export function runtimeEndpoint(key: string) {
-  try {
-    const map = JSON.parse(process.env.TVBOX_RUNTIMES || '{}');
-    if (!Object.prototype.hasOwnProperty.call(map, key)) return '';
-    const u = new URL(map[key]);
-    return /^https?:$/.test(u.protocol) && !u.username && !u.password
-      ? u.href
-      : '';
-  } catch {
-    return '';
-  }
 }
 export function kindOf(site: string | { key: string; tvboxKey?: string }) {
   const key = typeof site === 'string' ? site : site.tvboxKey || site.key;

@@ -321,7 +321,7 @@ abstract class SpiderServiceBase extends Service {
                     if (raw != null && !raw.isEmpty() && raw.length() <= RESPONSE_LIMIT) result.complete(raw);
                     else {
                         String stage = in.readString();
-                        if (!Arrays.asList("archive","class","init","library","script","timeout","call","reply").contains(stage)) stage = "reply";
+                        if (!Arrays.asList("archive","class","init","library","native","script","timeout","call","reply").contains(stage)) stage = "reply";
                         result.completeExceptionally(new Failure(deniedRequest.get() ? "denied" : stage));
                     }
                     return true;
@@ -398,6 +398,49 @@ abstract class SpiderServiceBase extends Service {
         return plugin.optString("engine", "").isEmpty() ? JAR_LIMIT : MoonScriptEngine.LIMIT;
     }
 
+    // No disk extraction. InMemoryDexClassLoader has no JAR resource path,
+    // so provide only the verified archive's data via its parent.
+    private static final class JarResources extends ClassLoader {
+        static final String INIT = "com.github.catvod.spider.Init";
+        final Map<String, byte[]> entries = new HashMap<>();
+        boolean hostInit;
+
+        JarResources(ClassLoader parent) { super(parent); }
+
+        @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            // An optional host Init must never shadow a provider's real initializer.
+            if (!hostInit && (name.equals(INIT) || name.startsWith(INIT + "$")))
+                throw new ClassNotFoundException(name);
+            return super.loadClass(name, resolve);
+        }
+
+        @Override protected URL findResource(String path) {
+            byte[] data = entries.get(path);
+            if (data == null) return null;
+            try {
+                return new URL(null, "tvbox:/" + path, new URLStreamHandler() {
+                    @Override protected URLConnection openConnection(URL url) {
+                        return new URLConnection(url) {
+                            @Override public void connect() { connected = true; }
+                            @Override public int getContentLength() { return data.length; }
+                            @Override public InputStream getInputStream() {
+                                connect();
+                                return new ByteArrayInputStream(data);
+                            }
+                        };
+                    }
+                });
+            } catch (MalformedURLException badName) { return null; }
+        }
+    }
+
+    private static Throwable unwrap(Throwable error) {
+        // Do not interrogate arbitrary provider exceptions or log their messages.
+        if (error instanceof java.lang.reflect.InvocationTargetException)
+            return ((java.lang.reflect.InvocationTargetException) error).getTargetException();
+        return error;
+    }
+
     private String execute(byte[] jar, JSONObject args, IBinder callback) throws Exception {
         if (!Process.isIsolated()) throw new SecurityException();
         JSONObject plugin = args.getJSONObject("plugin");
@@ -418,6 +461,8 @@ abstract class SpiderServiceBase extends Service {
             catch (Exception error) { throw new Failure("script"); }
         }
         List<ByteBuffer> dex = new ArrayList<>();
+        JarResources resources = new JarResources(getClassLoader());
+        boolean hasGuard = false, hasNative = false;
         int left = 24 << 20, count = 0;
         Set<String> names = new HashSet<>();
         try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(jar))) {
@@ -427,7 +472,14 @@ abstract class SpiderServiceBase extends Service {
                 left -= content.length;
                 String path = entry.getName();
                 if (!names.add(path) || path.startsWith("/") || path.contains("../")) throw new IOException();
-                if (!path.matches("classes[0-9]*[.]dex")) continue;
+                if (!path.matches("classes[0-9]*[.]dex")) {
+                    if (path.endsWith(".so")) hasNative = true;
+                    if (path.startsWith("assets/") && path.endsWith(".guard")) hasGuard = true;
+                    // Markers are also resources. Expose the original bytes like a
+                    // file-backed JAR, without extracting or executing native files.
+                    if (!entry.isDirectory()) resources.entries.put(path, content);
+                    continue;
+                }
                 if (content.length < 112 || content[0] != 'd' || content[1] != 'e' ||
                     content[2] != 'x' || content[3] != '\n') throw new IOException();
                 if (path.equals("classes.dex")) dex.add(0, ByteBuffer.wrap(content));
@@ -440,35 +492,63 @@ abstract class SpiderServiceBase extends Service {
                 return new BrokerConnection(url, callback);
             }
         } : null);
-        ClassLoader loader = new InMemoryDexClassLoader(dex.toArray(new ByteBuffer[0]), getClassLoader());
+        ClassLoader loader = new InMemoryDexClassLoader(dex.toArray(new ByteBuffer[0]), resources);
         Context context = getApplicationContext();
+        com.github.catvod.spider.Init.init(context);
+        Thread thread = Thread.currentThread();
+        ClassLoader previous = thread.getContextClassLoader();
         try {
-            Class<?> boot = loader.loadClass("com.github.catvod.spider.Init");
-            for (Class<?> type : new Class<?>[]{Context.class, android.app.Application.class}) {
-                try {
-                    java.lang.reflect.Method m = boot.getMethod("init", type);
-                    if (!java.lang.reflect.Modifier.isStatic(m.getModifiers())) continue;
-                    try { m.invoke(null, context); } catch (ReflectiveOperationException ignored) { }
-                    break;
-                } catch (NoSuchMethodException ignored) { }
+            thread.setContextClassLoader(loader);
+            return invokeProvider(loader, resources, context, hasGuard, hasNative, name, plugin, args);
+        } finally {
+            thread.setContextClassLoader(previous);
+        }
+    }
+
+    private String invokeProvider(ClassLoader loader, JarResources resources, Context context,
+                                  boolean hasGuard, boolean hasNative, String name,
+                                  JSONObject plugin, JSONObject args) throws Exception {
+        Class<?> boot;
+        try {
+            boot = loader.loadClass(JarResources.INIT);
+        } catch (ClassNotFoundException missing) {
+            resources.hostInit = true;
+            boot = com.github.catvod.spider.Init.class;
+        }
+        boolean nativeBootFailed = false;
+        if (!resources.hostInit) for (Class<?> type : new Class<?>[]{Context.class, android.app.Application.class}) {
+            try {
+                java.lang.reflect.Method m = boot.getMethod("init", type);
+                if (!java.lang.reflect.Modifier.isStatic(m.getModifiers())) continue;
+                m.invoke(null, context);
+                break;
+            } catch (NoSuchMethodException ignored) {
+            } catch (ReflectiveOperationException | LinkageError error) {
+                // Optional global initialization may fail for a self-contained provider.
+                nativeBootFailed = unwrap(error) instanceof UnsatisfiedLinkError;
+                report("boot", unwrap(error));
+                break;
             }
-        } catch (ClassNotFoundException ignored) {
-            // Host Init already supplies context() and get().
         }
         Spider spider;
         try {
             spider = loader.loadClass("com.github.catvod.spider." + name)
                     .asSubclass(Spider.class).getDeclaredConstructor().newInstance();
         } catch (LinkageError | ReflectiveOperationException failure) {
-            report("init-construct", failure);
-            throw new Failure("init");
+            Throwable cause = unwrap(failure);
+            report("init-construct", cause);
+            if (failure instanceof ClassNotFoundException || failure instanceof NoSuchMethodException)
+                throw new Failure("class");
+            if (nativeBootFailed && hasGuard && hasNative && name.endsWith("Guard") &&
+                    cause instanceof UnsatisfiedLinkError) throw new Failure("native");
+            throw new Failure(cause instanceof LinkageError ? "library" : "init");
         }
         try {
             spider.siteKey = plugin.optString("siteKey");
             try { spider.init(context, plugin.getString("ext")); }
             catch (Throwable failure) {
                 report("init-ext", failure);
-                throw new Failure("init");
+                throw new Failure(failure instanceof LinkageError ? "library" : "init");
             }
             String value = args.getString("value");
             switch (args.getString("op")) {

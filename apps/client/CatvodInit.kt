@@ -21,27 +21,3 @@ class Init {
         fun get(): Application? = app
     }
 }
-
-@androidx.annotation.Keep
-open class Proxy {
-    companion object {
-        @JvmStatic
-        fun init() { }
-
-        @JvmStatic
-        fun getPort(): Int = com.github.catvod.Proxy.getPort()
-
-        @JvmStatic
-        fun getUrl(): String = getUrl(true)
-
-        @JvmStatic
-        fun getUrl(local: Boolean): String = com.github.catvod.Proxy.getUrl(local)
-
-        @JvmStatic
-        fun getProxyUrl(): String = getUrl(true)
-
-        @JvmStatic
-        @Throws(Exception::class)
-        fun proxy(params: Map<String, String>): Array<Any>? = null
-    }
-}

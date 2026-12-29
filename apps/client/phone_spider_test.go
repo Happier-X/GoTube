@@ -9,6 +9,26 @@ import (
 	"time"
 )
 
+func TestBiliGuardExcludesRelatedVideos(t *testing.T) {
+	d := newDirectCatalog()
+	site := scanSite("a", "a")
+	site.Plugin.Spider = "BiliGuard"
+	p := &cmsPlan{Version: 2, Sources: []cmsSite{site}}
+	d.plan = p
+	for _, label := range []string{"相关视频", "相关推荐", "其他视频"} {
+		d.runSpider = func(context.Context, phoneSpider, string, string, string) (string, error) {
+			return `{"list":[{"vod_id":"1","vod_name":"几何","vod_play_from":"正片$$$` + label + `","vod_play_url":"1$a#2$b$$$1$x#2$y#3$z"}]}`, nil
+		}
+		rows, err := d.spiderList(t.Context(), site, p, "ids", "1")
+		if err != nil || len(rows) != 1 || len(rows[0].spiderEpisodes) != 2 || rows[0].spiderEpisodes[0].id != "a" {
+			t.Fatal(label, rows, err)
+		}
+		if _, ok := rows[0].spiderRoute(0, 1); ok {
+			t.Fatal("recommendation used as backup")
+		}
+	}
+}
+
 func TestPluginSearchTracksWorkerLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newAPIClient("https://site.example", "test")
@@ -559,5 +579,35 @@ func TestPlaybackOptionsHideSpiderControls(t *testing.T) {
 	}
 	if err := tt.Click("TVBox 本地爬虫 · 开"); err == nil {
 		t.Fatal("spider toggle button still present")
+	}
+}
+
+func TestRemotePluginOnlyUsesAuthorizedPlanKey(t *testing.T) {
+	c := newAPIClient("https://site.example", "test")
+	c.direct = newDirectCatalog()
+	allowed := scanSite("a", "a")
+	blocked := scanSite("b", "a")
+	calls := 0
+	c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Path != "/api/source-detail" || r.URL.Query().Get("source") != allowed.Key || r.URL.Query().Get("id") != "123" {
+			t.Error("unexpected remote detail", r.URL.Path)
+		}
+		return updateResponse(200, "{\"id\":\"123\",\"title\":\"电影\",\"episodes\":[\"https://cdn.example/a.mp4\"]}"), nil
+	})
+	p := cmsPlan{Version: 2, Server: true, ServerPlugins: []string{allowed.Key}}
+	if c.installPlanLocked(p) == nil {
+		t.Fatal("rejected remote-only plan")
+	}
+	if _, err := c.fastDetail(t.Context(), blocked.Key, "private", true, 0); err != errSpider || calls != 0 {
+		t.Fatal(err, calls)
+	}
+	if d, err := c.fastDetail(t.Context(), allowed.Key, "123", true, 0); err != nil || calls != 1 || d.ID != "123" {
+		t.Fatal(d, err, calls)
+	}
+	p.Sources = []cmsSite{allowed}
+	p.Total = 1
+	if c.installPlanLocked(p) != nil {
+		t.Fatal("accepted conflicting routes")
 	}
 }

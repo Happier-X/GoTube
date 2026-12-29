@@ -16,7 +16,7 @@ export type PhoneRule = {
   ext: string;
 };
 export type PhoneInspection =
-  | { sha256: string; suggestedHosts?: string[] }
+  | { sha256: string; suggestedHosts?: string[]; nativeGuard?: true }
   | { error: string; retryOnDevice?: boolean };
 export type PhoneApproval = {
   sha256: string;

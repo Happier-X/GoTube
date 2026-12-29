@@ -1,5 +1,9 @@
 import { useState } from 'react';
-import { PluginSelection, suggestedHosts } from './tvbox-preview';
+import {
+  needsNativeLoader,
+  PluginSelection,
+  suggestedHosts,
+} from './tvbox-preview';
 
 import type { BoxRow, PhoneApproval, PhoneInspection } from '@/lib/tvbox';
 import {
@@ -37,6 +41,7 @@ export default function TVBoxPluginApproval({
   const detected =
     inspection && 'sha256' in inspection ? inspection.sha256 : '';
   const [manual, setManual] = useState<string>();
+  const [manualNative, setManualNative] = useState(false);
   const [hostText, setHostText] = useState(approved?.hosts.join(',') || '');
   const [error, setError] = useState('');
   const sha256 = manual ?? detected;
@@ -68,6 +73,7 @@ export default function TVBoxPluginApproval({
   }
   function updateManual(value?: string) {
     if (approved) onTrust();
+    setManualNative(false);
     setManual(value);
     setError('');
   }
@@ -79,7 +85,7 @@ export default function TVBoxPluginApproval({
         throw new Error(scripts ? '脚本超过 1 MiB' : '插件超过 8 MiB');
       const bytes = await file.arrayBuffer();
       if (scripts) checkPhoneScript(bytes);
-      else checkPhoneJar(bytes);
+      else setManualNative(checkPhoneJar(bytes).nativeGuard);
       const digest = await crypto.subtle.digest('SHA-256', bytes);
       setManual(
         Array.from(new Uint8Array(digest), (x) =>
@@ -140,6 +146,13 @@ export default function TVBoxPluginApproval({
         </span>
       </div>
       <p className='truncate text-xs text-zinc-400'>{names}</p>
+      {(manual === undefined
+        ? rows.some((row) => needsNativeLoader(row, inspection))
+        : manualNative) && (
+        <p className='text-xs text-amber-300'>
+          此包中部分线路依赖原生组件，手机可能无法启动。建议优先选择普通点播源。
+        </p>
+      )}
       {scripts && (
         <p className='text-xs text-zinc-400'>
           需要支持 JS 的新版 Android 客户端。脚本仅在手机隔离进程中运行。

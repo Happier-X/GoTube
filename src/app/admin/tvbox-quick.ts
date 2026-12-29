@@ -3,6 +3,7 @@ import type { BoxSubscription, PhoneApproval } from '@/lib/tvbox';
 import {
   groupPlugins,
   initialPin,
+  needsNativeLoader,
   readPreview,
   suggestedHosts,
 } from './tvbox-preview';
@@ -50,12 +51,19 @@ export async function prepareSubscription(
     if (signal.aborted) throw new Error('已取消');
     // Re-entering a saved URL can restore previously missed phone plugins.
     // Existing approvals, update preferences and regular source choices stay intact.
+    const available = snapshot.rows.filter(
+      (row) => !row.phone || !needsNativeLoader(row, inspections[row.phone.jar])
+    );
+    const incompatible = snapshot.rows.length - available.length;
+    if (incompatible)
+      problem =
+        '此订阅的插件依赖手机不支持的原生组件，请选用包含普通点播源的订阅。';
     const candidates = existing
-      ? snapshot.rows.filter(
+      ? available.filter(
           (row) =>
             row.phone && !existing.keys.includes(row.reuse?.key ?? row.key)
         )
-      : snapshot.rows;
+      : available;
     const pins = new Map<string, PhoneApproval>();
     groupPlugins(candidates).forEach((group, jar) => {
       const pin = initialPin(group, inspections[jar]);
@@ -78,7 +86,7 @@ export async function prepareSubscription(
         auto: existing?.auto ?? true,
         version: snapshot.version,
         pins: Object.fromEntries(pins),
-        skipped: candidates.length - keys.length,
+        skipped: incompatible + candidates.length - keys.length,
       };
     }
     if (existing) throw new Error('该订阅已添加，没有可补充的手机片源。');

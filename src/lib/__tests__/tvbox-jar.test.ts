@@ -282,3 +282,32 @@ it('cancels active plugin downloads without starting queued ones', async () => {
     global.fetch = original;
   }
 });
+
+it('requires both the guarded asset and a native library for the compatibility warning', () => {
+  function bundle(...names: string[]) {
+    const locals: Buffer[] = [],
+      directory: Buffer[] = [];
+    let offset = 0;
+    for (const name of ['classes.dex', ...names]) {
+      const { data, start } = archive(name);
+      const record = data.subarray(start, data.length - 22);
+      record.writeUInt32LE(offset, 42);
+      locals.push(data.subarray(0, start));
+      directory.push(record);
+      offset += start;
+    }
+    const tail = Buffer.alloc(22);
+    tail.writeUInt32LE(0x06054b50, 0);
+    tail.writeUInt16LE(directory.length, 8);
+    tail.writeUInt16LE(directory.length, 10);
+    tail.writeUInt32LE(Buffer.concat(directory).length, 12);
+    tail.writeUInt32LE(offset, 16);
+    return Uint8Array.from(Buffer.concat([...locals, ...directory, tail]))
+      .buffer;
+  }
+  expect(
+    checkPhoneJar(bundle('assets/a.guard', 'assets/arm64.so')).nativeGuard
+  ).toBe(true);
+  expect(checkPhoneJar(bundle('assets/optional.so')).nativeGuard).toBe(false);
+  expect(checkPhoneJar(bundle('assets/a.guard')).nativeGuard).toBe(false);
+});

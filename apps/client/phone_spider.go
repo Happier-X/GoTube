@@ -129,8 +129,10 @@ func (issue spiderIssue) Error() string {
 		return "找不到对应的爬虫类，请检查站点配置"
 	case "library":
 		return "插件依赖与当前手机环境不兼容"
+	case "native":
+		return "此片源需要手机不支持的原生组件，请换用其他片源"
 	case "init":
-		return "插件初始化失败，请检查初始化参数"
+		return "此片源的插件未能启动，请换用其他片源"
 	case "process":
 		return "插件隔离进程未启动或意外退出"
 	case "denied":
@@ -405,23 +407,35 @@ func (d *directCatalog) invokeSpider(ctx context.Context, p *cmsPlan, s cmsSite,
 	d.mu.Lock()
 	current := p != nil && d.plan == p
 	failure := scan[key]
+	guard := key.engine == "" && strings.HasSuffix(s.Plugin.Spider, "Guard")
+	if current && guard && d.nativeFailures[key] {
+		d.mu.Unlock()
+		return "", spiderIssue("native")
+	}
 	d.mu.Unlock()
 	if !current {
 		return "", errSpider
-	}
-	if scan == nil {
-		return d.runSpider(ctx, *s.Plugin, op, value, flag)
 	}
 	if failure != "" {
 		return "", failure
 	}
 	data, err := d.runSpider(ctx, *s.Plugin, op, value, flag)
 	d.mu.Lock()
-	switch err {
-	case spiderIssue("download"):
-		scan[key] = spiderIssue("download")
-	case nil:
-		delete(scan, key)
+	// Only a confirmed missing shared native loader applies across Guard
+	// entries. Site-specific init, network and class errors stay independent.
+	if err == spiderIssue("native") && guard && d.plan == p {
+		if d.nativeFailures == nil {
+			d.nativeFailures = make(map[pluginArtifact]bool)
+		}
+		d.nativeFailures[key] = true
+	}
+	if scan != nil {
+		switch err {
+		case spiderIssue("download"):
+			scan[key] = spiderIssue("download")
+		case nil:
+			delete(scan, key)
+		}
 	}
 	d.mu.Unlock()
 	return data, err
@@ -474,6 +488,12 @@ func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, f
 				flag := ""
 				if line < len(flags) {
 					flag = flags[line]
+				}
+				// BiliGuard appends unrelated recommendations as a playlist.
+				// They must never win by length or become episode backups.
+				if s.Plugin.Spider == "BiliGuard" && (strings.Contains(flag, "相关") ||
+					strings.Contains(flag, "推荐") || strings.Contains(flag, "其他")) {
+					continue
 				}
 				var eps []spiderEpisode
 				var titles []string

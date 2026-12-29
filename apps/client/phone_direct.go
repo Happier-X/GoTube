@@ -14,18 +14,19 @@ import (
 )
 
 type cmsPlan struct {
-	byKey      map[string]*cmsSite
-	fromDisk   bool
-	Version    int
-	Total      int
-	Revision   string
-	Blocks     []string
-	TailBlocks []string
-	Unchanged  bool
-	Server     bool
-	Sources    []cmsSite
-	Blocked    []string
-	Pages      int
+	byKey         map[string]*cmsSite
+	fromDisk      bool
+	Version       int
+	Total         int
+	Revision      string
+	Blocks        []string
+	TailBlocks    []string
+	Unchanged     bool
+	Server        bool
+	ServerPlugins []string
+	Sources       []cmsSite
+	Blocked       []string
+	Pages         int
 }
 
 func (p *cmsPlan) site(key string) *cmsSite {
@@ -42,6 +43,7 @@ func (p *cmsPlan) site(key string) *cmsSite {
 }
 
 type directCatalog struct {
+	nativeFailures            map[pluginArtifact]bool
 	runSpider                 spiderRunner
 	spiderSlots               chan struct{}
 	spiderWorkers             int
@@ -256,7 +258,12 @@ func (c *apiClient) installPlanLocked(plan cmsPlan) *cmsPlan {
 	d.cancelDetailsLocked()
 	d.plan = nil
 	d.expires = time.Now().Add(2 * time.Minute)
-	if len(plan.Sources) == 0 || !(plan.Version == 1 && len(plan.Sources) <= 24 || plan.Version == 2 && len(plan.Sources) == plan.Total) {
+	if len(plan.Sources) == 0 && len(plan.ServerPlugins) == 0 {
+		return nil
+	}
+	legacy := plan.Version == 1 && len(plan.Sources) <= 24
+	complete := plan.Version == 2 && len(plan.Sources) == plan.Total
+	if !legacy && !complete {
 		return nil
 	}
 	seen := make(map[string]*cmsSite, len(plan.Sources))
@@ -281,6 +288,12 @@ func (c *apiClient) installPlanLocked(plan cmsPlan) *cmsPlan {
 		seen[s.Key] = s
 	}
 	plan.byKey = seen
+	for _, key := range plan.ServerPlugins {
+		if plan.Version != 2 || !plan.Server || !spiderKey.MatchString(key) || seen[key] != nil || c.scope.special(key) {
+			return nil
+		}
+	}
+	clear(d.nativeFailures)
 	d.plan = &plan
 	for key, report := range d.spiderStatus {
 		if site := seen[key]; site == nil || site.Plugin == nil || site.cacheIdentity() != report.identity {
@@ -351,6 +364,30 @@ func (d *directCatalog) lookup(ctx context.Context, p *cmsPlan, s cmsSite, field
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.finishLookupLocked(ctx, p, s, field, key, refresh, items, err)
+}
+
+func (d *directCatalog) searchSite(ctx context.Context, p *cmsPlan, site cmsSite, query string, refresh bool) ([]searchResult, error) {
+	items, err := d.lookup(ctx, p, site, "wd", query, refresh)
+	base, broaden := ctx.Value(seasonLookupKey{}).(string)
+	if site.Plugin == nil || err != nil || !broaden || ctx.Err() != nil {
+		return items, err
+	}
+	wanted := watchTitleKey(query)
+	matches := func(row searchResult) bool { return watchTitleKey(row.Title) == wanted }
+	if slices.ContainsFunc(items, matches) {
+		return items, nil
+	}
+	series, err := d.lookup(ctx, p, site, "wd", base, refresh)
+	if err != nil {
+		return nil, err
+	}
+	var hits []searchResult
+	for _, row := range series {
+		if matches(row) {
+			hits = append(hits, row)
+		}
+	}
+	return hits, nil
 }
 
 func (d *directCatalog) requestSource(ctx context.Context, p *cmsPlan, s cmsSite, field, value string) ([]searchResult, error) {
@@ -463,6 +500,11 @@ func (d *directCatalog) finishLookupLocked(ctx context.Context, p *cmsPlan, s cm
 		delete(d.cache, victim)
 	}
 	snapshot := cmsSnapshot{source: s.Key, items: cloneCMS(items), until: now.Add(45 * time.Second)}
+	// Some plugins return an empty list for transient network failures.
+	// Coalesce immediate repeats without hiding recovered results for 45s.
+	if field == "wd" && s.Plugin != nil && len(items) == 0 {
+		snapshot.until = now.Add(5 * time.Second)
+	}
 	if field == "ids" && !refresh {
 		snapshot.firstPlay = time.Now().Add(15 * time.Second)
 	} else if field == "wd" && s.Plugin == nil {
@@ -551,6 +593,11 @@ func (c *apiClient) fastDetail(ctx context.Context, source, id string, fresh boo
 			return searchResult{}, errSpider
 		}
 		site := p.site(source)
+		// A remote runtime can use the same key format as a phone plugin.
+		// Never send a local plugin's opaque ID to an unconfirmed service.
+		if site == nil && p.Server && slices.Contains(p.ServerPlugins, source) {
+			return c.remoteDetail(ctx, source, id, fresh, index)
+		}
 		if site == nil || site.Plugin == nil {
 			return searchResult{}, errSpider
 		}
@@ -754,7 +801,7 @@ func (c *apiClient) hybridSearch(ctx context.Context, p *cmsPlan, query string, 
 						clear(cursor.visited)
 					}
 					d.mu.Unlock()
-					items, err := d.lookup(request, p, site, "wd", query, refresh)
+					items, err := d.searchSite(request, p, site, query, refresh)
 					if plugin {
 						d.mu.Lock()
 						queue.finish(site)
@@ -784,6 +831,8 @@ func (c *apiClient) hybridSearch(ctx context.Context, p *cmsPlan, query string, 
 	}
 	var failed []string
 	var lastErr error
+	var nativeErr error
+	completedSource := false
 	found := false
 	for pending > 0 {
 		select {
@@ -793,8 +842,12 @@ func (c *apiClient) hybridSearch(ctx context.Context, p *cmsPlan, query string, 
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if event.err != nil && (lastErr == nil || isSessionFailure(event.err)) {
+			if event.err == spiderIssue("native") {
+				nativeErr = event.err
+			} else if event.err != nil && (lastErr == nil || isSessionFailure(event.err)) {
 				lastErr = event.err
+			} else if event.err == nil && event.failed == "" && (!event.local || !event.done) {
+				completedSource = true
 			}
 			if event.failed != "" {
 				failed = append(failed, event.failed)
@@ -831,6 +884,9 @@ func (c *apiClient) hybridSearch(ctx context.Context, p *cmsPlan, query string, 
 	}
 	if found {
 		return nil
+	}
+	if lastErr == nil && !completedSource {
+		return nativeErr
 	}
 	return lastErr
 }

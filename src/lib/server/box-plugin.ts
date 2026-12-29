@@ -92,8 +92,8 @@ async function inspectPlugin(
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     if (script)
       return { sha256, suggestedHosts: checkPhoneScript(bytes.buffer) };
-    checkPhoneJar(bytes.buffer);
-    return { sha256 };
+    const { nativeGuard } = checkPhoneJar(bytes.buffer);
+    return nativeGuard ? { sha256, nativeGuard: true } : { sha256 };
   } catch (error) {
     if (error instanceof BoxAccessError) return { error: error.message };
     if (downloading && budget && Date.now() >= budget.deadline) return paused;

@@ -181,7 +181,7 @@ func (a *app) androidHomeContinueCards(items []libraryEntry) {
 }
 func (a *app) continueShelf(items []libraryEntry, counts *ui.Signal[map[string]int]) {
 	homeShelf("继续观看", 192, items, func(entry libraryEntry) {
-		open := func() { a.openHistoryEntry(entry) }
+		open := func() { a.openHistoryEntry(entry, items...) }
 		item := searchResult{Source: entry.Source, SourceName: entry.SourceName, ID: entry.ID, Title: entry.Title, Year: entry.Year, Poster: entry.Cover, short: entry.IsShort}
 		count := ui.NewMemo(func() int { return counts.Get()[entry.Source+"+"+entry.ID] })
 		ui.Dynamic(func() {

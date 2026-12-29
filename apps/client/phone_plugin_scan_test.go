@@ -14,6 +14,78 @@ func scanSite(key, jar string) cmsSite {
 	}}
 }
 
+func TestSeasonLookupOnlyBroadensMissingSeasonRecovery(t *testing.T) {
+	for _, mode := range []string{"recovery", "normal", "hit", "subtitle", "wrong season"} {
+		t.Run(mode, func(t *testing.T) {
+			c := newAPIClient("https://site.example", "test")
+			c.direct = newDirectCatalog()
+			p := &cmsPlan{Version: 2, Sources: []cmsSite{scanSite("a", "a")}}
+			c.direct.plan = p
+			query := "人生一串 第四季"
+			if mode == "subtitle" {
+				query += " 特辑"
+			}
+			var calls []string
+			c.direct.runSpider = func(_ context.Context, _ phoneSpider, op, value, flag string) (string, error) {
+				calls = append(calls, value)
+				if mode == "hit" {
+					return `{"list":[{"vod_name":"人生一串第四季","vod_id":"4"}]}`, nil
+				}
+				if value == "人生一串" {
+					return `{"list":[{"vod_name":"人生一串第三季","vod_id":"3"},{"vod_name":"人生一串第四季","vod_id":"4"}]}`, nil
+				}
+				if mode == "wrong season" {
+					return `{"list":[{"vod_name":"人生一串第三季","vod_id":"3"}]}`, nil
+				}
+				return `{"list":[]}`, nil
+			}
+			ctx := t.Context()
+			if mode != "normal" {
+				ctx = seasonLookup(ctx, query)
+			}
+			var got []searchResult
+			err := c.hybridSearch(ctx, p, query, false, false, true, func(rows []searchResult) { got = append(got, rows...) })
+			wantCalls, wantHits := 1, 0
+			if mode == "recovery" {
+				wantCalls = 2
+			}
+			if mode == "recovery" || mode == "hit" {
+				wantHits = 1
+			}
+			if mode == "wrong season" {
+				wantCalls, wantHits = 2, 1
+			}
+			if err != nil || len(calls) != wantCalls || len(got) != wantHits || len(got) > 0 && got[len(got)-1].Title != "人生一串第四季" {
+				t.Fatal(err, calls, got)
+			}
+		})
+	}
+}
+
+func TestEmptyPluginSearchExpiresBeforeHits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newDirectCatalog()
+		site := scanSite("a", "a")
+		p := &cmsPlan{Version: 2, Sources: []cmsSite{site}}
+		d.plan = p
+		calls := 0
+		d.runSpider = func(context.Context, phoneSpider, string, string, string) (string, error) {
+			calls++
+			if calls == 1 {
+				return `{"list":[]}`, nil
+			}
+			return `{"list":[{"vod_name":"剧","vod_id":"4"}]}`, nil
+		}
+		for i, wait := range []time.Duration{0, time.Second, 5 * time.Second, 6 * time.Second} {
+			time.Sleep(wait)
+			rows, err := d.lookup(t.Context(), p, site, "wd", "剧", false)
+			if err != nil || calls != 1+i/2 || len(rows) != i/2 {
+				t.Fatal(i, calls, rows, err)
+			}
+		}
+	})
+}
+
 func TestPluginStartDiversity(t *testing.T) {
 	a, b, c, d, e := scanSite("a", "a"), scanSite("b", "a"), scanSite("c", "a"), scanSite("d", "b"), scanSite("e", "c")
 	now := time.Now()
@@ -162,5 +234,53 @@ func TestFailedDownloadIsScopedToSearch(t *testing.T) {
 	search()
 	if calls != "abc" {
 		t.Fatal("retry or independent site skipped", calls)
+	}
+}
+
+func TestNativeGuardFailureDoesNotBlockOtherProviders(t *testing.T) {
+	c := newAPIClient("https://site.example", "test")
+	d := newDirectCatalog()
+	c.direct = d
+	d.spiderWorkers = 1
+	a, b, plain := scanSite("a", "a"), scanSite("b", "a"), scanSite("c", "a")
+	a.Plugin.Spider = "FirstGuard"
+	b.Plugin.Spider = "NextGuard"
+	p := c.installPlanLocked(cmsPlan{Version: 2, Total: 3, Sources: []cmsSite{a, b, plain}})
+	if p == nil {
+		t.Fatal("invalid plan")
+	}
+	calls := ""
+	d.runSpider = func(ctx context.Context, r phoneSpider, op, v, f string) (string, error) {
+		calls += r.SiteKey
+		if r.Spider == "FirstGuard" {
+			return "", spiderIssue("native")
+		}
+		return "{\"list\":[]}", nil
+	}
+	if err := c.hybridSearch(t.Context(), p, "电影", false, false, false, func([]searchResult) {}); err != nil || calls != "ac" {
+		t.Fatal("expected one native probe and one independent provider", calls, err)
+	}
+	if _, err := d.invokeSpider(t.Context(), p, b, "detail", "123", ""); err != spiderIssue("native") || calls != "ac" {
+		t.Fatal(calls, err)
+	}
+	b.Plugin.SHA256 = strings.Repeat("f", 64)
+	p = c.installPlanLocked(cmsPlan{Version: 2, Total: 1, Sources: []cmsSite{b}})
+	if _, err := d.invokeSpider(t.Context(), p, b, "detail", "123", ""); err != nil || calls != "acb" {
+		t.Fatal(calls, err)
+	}
+}
+
+func TestNativeOnlyScanKeepsReason(t *testing.T) {
+	c := newAPIClient("https://site.example", "test")
+	d := newDirectCatalog()
+	c.direct = d
+	a := scanSite("a", "a")
+	a.Plugin.Spider = "FirstGuard"
+	p := c.installPlanLocked(cmsPlan{Version: 2, Total: 1, Sources: []cmsSite{a}})
+	d.runSpider = func(context.Context, phoneSpider, string, string, string) (string, error) {
+		return "", spiderIssue("native")
+	}
+	if err := c.hybridSearch(t.Context(), p, "电影", false, false, false, func([]searchResult) {}); err != spiderIssue("native") || !sourceUnavailable(err) {
+		t.Fatal(err)
 	}
 }

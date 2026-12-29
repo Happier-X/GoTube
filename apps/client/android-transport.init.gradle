@@ -29,12 +29,18 @@ if (appId in ['com.moontvplus.phone', 'com.moontvplus.mygo.preview']) {
 -dontwarn java.beans.IntrospectionException
 -dontwarn java.beans.Introspector
 -dontwarn java.beans.PropertyDescriptor
+# Rhino initializes built-ins through lazy constructors. Keeping only the
+# RegExp classes breaks DRPY's first regex in optimized Android builds.
+-keep,allowshrinking class org.mozilla.javascript.* { *; }
 -keep class org.mozilla.javascript.jdk18.VMBridge_jdk18 { *; }
 -keep class org.mozilla.javascript.typedarrays.Native* { *; }
 -keep class org.mozilla.javascript.Native* { *; }
 -keep class org.mozilla.javascript.regexp.** { *; }
 -keep class org.mozilla.javascript.Interpreter { *; }
 '''
+            if (appId == 'com.moontvplus.mygo.preview') {
+                rules << '-keep class dev.mygo.SpiderServiceBase { *; }\n'
+            }
             project.android.buildTypes.getByName('release').proguardFile(rules)
         }
     }

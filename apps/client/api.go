@@ -145,7 +145,9 @@ type apiClient struct {
 	watchCache       watchCache             // most recent show's recommendations for episode changes
 	lastFavorite     favoriteSnapshot       // UI thread, last movie or series only
 	lastManual       manualSnapshot         // UI thread, one recent series
-	episodeNames     episodeNameCache       // UI thread, last series only
+	pendingSwitch    *manualSwitch          // UI thread, consumed by the next playback route
+	historyLine      *manualSwitch
+	episodeNames     episodeNameCache // UI thread, last series only
 	skipLookups      map[string]*skipLookup
 	direct           *directCatalog
 	channelPages     map[string]channelCacheEntry // protected by mu

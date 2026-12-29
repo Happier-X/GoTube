@@ -11,6 +11,95 @@ import (
 
 const manualBatch = `data: {"type":"source_result","results":[{"source":"b","id":"1","title":"剧","year":"2026","episodes":["one","two"]},{"source":"x","id":"1","title":"剧","year":"2025","episodes":["one","two"]}]}`
 
+func TestHistoryLineOnlySuggestsMatchingPlayedEpisode(t *testing.T) {
+	h := newRecoveryHarness(t, nil)
+	row := func(source, year string, episode int) libraryEntry {
+		return libraryEntry{Source: source, ID: "1", playRecord: playRecord{Title: "剧", Year: year, Index: episode, PlayTime: 42}}
+	}
+	a := row("a", "2026", 2)
+	h.client.rememberHistoryLine(a, []libraryEntry{a, row("b", "2025", 2), row("c", "2026", 1), row("d", "2026", 2)})
+	h.takePreviousSource(false)
+	if h.lastPlaying == nil || h.lastPlaying.Source != "d" || h.previousSource != nil || h.client.historyLine != nil {
+		t.Fatal("incorrect manual history suggestion")
+	}
+}
+
+func TestHistoryRecoveryChecksDetailBeforeDiscovery(t *testing.T) {
+	for _, mode := range []string{"same", "changed year", "missing episode", "disabled", "manual"} {
+		t.Run(mode, func(t *testing.T) {
+			var details, searches atomic.Int32
+			h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/api/search/ws" {
+					searches.Add(1)
+					return updateResponse(200, ""), nil
+				}
+				if req.URL.Query().Get("source") == "b" {
+					details.Add(1)
+					switch mode {
+					case "changed year":
+						return updateResponse(200, `{"title":"剧","year":"2025","episodes":["one","two"]}`), nil
+					case "missing episode":
+						return updateResponse(200, `{"title":"剧","year":"2026","episodes":["one"]}`), nil
+					}
+					return playable("fresh"), nil
+				}
+				return updateResponse(404, ""), nil
+			})
+			record := playRecord{Title: "剧", Year: "2026", Index: 2, PlayTime: 76}
+			h.client.rememberHistoryLine(libraryEntry{Source: "a", ID: "1", playRecord: record},
+				[]libraryEntry{{Source: "b", ID: "1", playRecord: record}})
+			h.disableAuto = mode == "disabled"
+			h.start(mode == "manual")
+			h.until(t, time.Second, func() bool { return h.view.detail != nil || h.view.failed })
+			switch mode {
+			case "same":
+				if h.view.media != "https://cdn.example/fresh" || h.position != 76 || details.Load() != 1 || searches.Load() != 0 {
+					t.Fatal(h.view, details.Load(), searches.Load())
+				}
+			case "disabled", "manual":
+				if !h.view.failed || details.Load() != 0 || searches.Load() != 0 {
+					t.Fatal("unexpected automatic recovery")
+				}
+			default:
+				if !h.view.failed || details.Load() != 1 || searches.Load() == 0 {
+					t.Fatal("stale history must fall through to discovery", h.view, details.Load(), searches.Load())
+				}
+			}
+		})
+	}
+}
+
+func TestManualRechecksPreviousSourceWhenSearchFails(t *testing.T) {
+	for _, mode := range []string{"same", "changed year", "missing episode"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/api/search/ws" {
+					return updateResponse(503, ""), nil
+				}
+				if req.URL.Path != "/api/detail" || req.URL.Query().Get("source") != "b" {
+					t.Errorf("unexpected request %s", req.URL.Path)
+				}
+				switch mode {
+				case "changed year":
+					return updateResponse(200, `{"title":"剧","year":"2025","episodes":["one","two"]}`), nil
+				case "missing episode":
+					return updateResponse(200, `{"title":"剧","year":"2026","episodes":["one"]}`), nil
+				}
+				return playable("b"), nil
+			})
+			h.client.rememberSwitch(recoveryItem("b"), h.original, 1)
+			h.takePreviousSource(true)
+			h.previousSource = nil
+			var result manualResult
+			defer h.lookupManual(h.original, 1, false, func(m manualResult) { result = m })()
+			h.until(t, time.Second, func() bool { return result.done })
+			if result.err == nil || (len(result.rows) == 1) != (mode == "same") {
+				t.Fatal(result)
+			}
+		})
+	}
+}
+
 func TestManualChecksSparseTVBoxResults(t *testing.T) {
 	var checks atomic.Int32
 	h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {

@@ -334,7 +334,7 @@ func TestRecoverySpecialScopeFallback(t *testing.T) {
 		return updateResponse(200, `{"results":[{"source":"b"},{"source":"ordinary"}]}`), nil
 	})
 	var got []searchResult
-	err := c.discoverAndroid(t.Context(), recoveryItem("a"), true, func(_ searchResult, batch []searchResult) { got = append(got, batch...) })
+	err := c.discoverAndroid(t.Context(), recoveryItem("a"), 0, true, func(_ searchResult, batch []searchResult) { got = append(got, batch...) })
 	if err != nil || len(got) != 1 || got[0].Source != "b" {
 		t.Fatal(got, err)
 	}
@@ -444,5 +444,130 @@ func TestSkipPrefetchSharedAndUpdated(t *testing.T) {
 	c.rememberSkip("a", "1", &skipConfig{Enable: true, Intro: 25})
 	if got := c.videoSkip(t.Context(), "a", "1"); got == nil || got.Intro != 25 || calls.Load() != 1 {
 		t.Fatal(got, calls.Load())
+	}
+}
+
+func TestNativePluginRecoveryKeepsEpisodeAndPosition(t *testing.T) {
+	bad := scanSite("a", "a")
+	bad.Plugin.Spider = "FailGuard"
+	h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/api/search/ws":
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("data: {\"type\":\"source_result\",\"results\":[{\"source\":\"good\",\"id\":\"1\",\"title\":\"剧\",\"year\":\"2026\"}]}\n\ndata: {\"type\":\"complete\"}\n\n"))}, nil
+		case "/api/source-detail":
+			if req.URL.Query().Get("source") == "good" {
+				return playable("second"), nil
+			}
+		}
+		t.Errorf("unexpected remote request %s", req.URL.Path)
+		return updateResponse(404, ""), nil
+	})
+	h.original = recoveryItem(bad.Key)
+	h.identity = h.original
+	h.client.direct = newDirectCatalog()
+	h.client.direct.runSpider = func(context.Context, phoneSpider, string, string, string) (string, error) {
+		return "", spiderIssue("native")
+	}
+	if h.client.installPlanLocked(cmsPlan{Version: 2, Total: 1, Server: true, Sources: []cmsSite{bad}}) == nil {
+		t.Fatal("missing plan")
+	}
+	h.start(false)
+	h.until(t, 3*time.Second, func() bool { return h.view.failed || h.view.detail != nil })
+	if h.view.media != "https://cdn.example/second" || h.position != 76 || h.index != 1 {
+		t.Fatal(h.view, h.index, h.position, h.failures)
+	}
+}
+
+func TestAlternateSearchTimeoutRefresh(t *testing.T) {
+	for _, mode := range []string{"empty", "already shown", "manual refresh", "forbidden", "cancelled", "still slow", "partial"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 2 {
+					if req.URL.Query().Get("refresh") != "1" {
+						t.Fatal("retry did not bypass empty cache")
+					}
+					if mode == "empty" {
+						resp := updateResponse(200, manualBatch+"\n"+`data: {"type":"complete"}`)
+						resp.Header.Set("Content-Type", "text/event-stream")
+						return resp, nil
+					}
+				}
+				switch mode {
+				case "forbidden":
+					return updateResponse(403, ""), nil
+				case "cancelled":
+					cancel()
+				case "partial":
+					resp := updateResponse(200, "")
+					resp.Header.Set("Content-Type", "text/event-stream")
+					reader, writer := io.Pipe()
+					resp.Body = reader
+					go func() {
+						fmt.Fprintln(writer, manualBatch)
+						writer.CloseWithError(context.DeadlineExceeded)
+					}()
+					return resp, nil
+				}
+				return nil, context.DeadlineExceeded
+			})
+			count := 0
+			err := h.client.streamAlternates(ctx, h.original, 1, false, mode == "manual refresh", mode != "already shown", time.Second, func(rows []searchResult) { count += len(rows) })
+			want := 1
+			if mode == "empty" || mode == "still slow" {
+				want = 2
+			}
+			if calls != want || mode == "empty" && (err != nil || count == 0) || mode == "partial" && count == 0 {
+				t.Fatal(calls, count, err)
+			}
+		})
+	}
+}
+
+func TestManualSwitchFallsBackOnlyBeforeFirstFrame(t *testing.T) {
+	for _, mode := range []string{"failed", "disabled", "changed episode", "started", "wrong target"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path != "/api/source-detail" {
+					t.Errorf("unexpected request %s", req.URL.Path)
+					return updateResponse(404, ""), nil
+				}
+				return playable(req.URL.Query().Get("source")), nil
+			})
+			previous := recoveryItem("working")
+			chosen := h.original
+			index := h.index
+			switch mode {
+			case "disabled":
+				h.disableAuto = true
+			case "changed episode":
+				index++
+			case "wrong target":
+				chosen.ID = "another"
+			}
+			h.client.rememberSwitch(previous, chosen, index)
+			h.start(true)
+			h.until(t, time.Second, func() bool { return h.view.detail != nil })
+			if h.view.detail.Source != "a" || !h.disabled || h.client.pendingSwitch != nil {
+				t.Fatal("manual source did not get first attempt")
+			}
+			if mode == "started" {
+				h.previousSource = nil
+			}
+			h.failed(*h.view.detail, "未能起播")
+			if mode != "failed" {
+				if !h.view.failed || h.waiting {
+					t.Fatal("manual choice overridden")
+				}
+				return
+			}
+			h.until(t, time.Second, func() bool { return h.view.failed || h.view.detail != nil })
+			if h.view.media != "https://cdn.example/working" || h.index != 1 || h.position != 76 || h.previousSource != nil {
+				t.Fatal(h.view, h.index, h.position, h.failures)
+			}
+		})
 	}
 }

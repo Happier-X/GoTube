@@ -180,3 +180,31 @@ it('blocks legacy channels before any provider request', async () => {
   await setCachedConfig(strict);
   expect(await getCachedLiveChannels('old-live')).toBeNull();
 });
+
+it('keeps a bound phone plugin behind the existing account and subscription filters', async () => {
+  const env = process.env;
+  const key = 'tb_jar_0123456789abcdefabcd';
+  const source = { ...config.SourceConfig[0], key, api: phoneApi + key };
+  const scoped = {
+    ...config,
+    SourceConfig: [source],
+    TVBoxSubscriptions: [{ ...config.TVBoxSubscriptions![0], keys: [key] }],
+  };
+  process.env = {
+    ...env,
+    NEXT_PUBLIC_STORAGE_TYPE: 'localstorage',
+    TVBOX_RUNTIMES: JSON.stringify({ [key]: 'https://service.example/demo' }),
+  };
+  try {
+    await setCachedConfig(scoped);
+    expect(await getAvailableApiSites()).toEqual([]);
+    expect((await getAvailableApiSites('member')).map(keyOf)).toEqual([key]);
+    process.env.NEXT_PUBLIC_STORAGE_TYPE = 'd1';
+    expect(await getAvailableApiSites('member')).toEqual([]);
+    process.env.NEXT_PUBLIC_STORAGE_TYPE = 'localstorage';
+    await setCachedConfig({ ...scoped, TVBoxSubscriptions: [] });
+    expect(await getAvailableApiSites('member')).toEqual([]);
+  } finally {
+    process.env = env;
+  }
+});

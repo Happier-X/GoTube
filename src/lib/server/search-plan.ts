@@ -4,6 +4,7 @@ import type { AdminConfig } from '@/lib/admin.types';
 import type { ApiSite } from '@/lib/config';
 import { BoxParseRule, phoneApi, PhoneSpider } from '@/lib/tvbox';
 import { yellowWords } from '@/lib/yellow';
+import { serverPluginKeys } from './box-runtime';
 
 // Only share public CMS paths and owner-approved phone plugins. The caller
 // filters site keys by account and device capability before building the plan.
@@ -15,6 +16,7 @@ export function mobileSources(
   full = false,
   dottedKeys = false
 ) {
+  const runtimes = serverPluginKeys();
   const ads = new Set(config.ClientAdSourceApis || []);
   const weights = new Map(
     config.SourceConfig.map((s) => [s.key, s.weight ?? 0])
@@ -55,6 +57,7 @@ export function mobileSources(
       ) {
         const plugin = approved.get(site.key);
         if (
+          runtimes.has(site.key) ||
           !plugin ||
           (plugin.devicePin && !devicePins) ||
           config.SpecialSourceApis?.includes(site.key) ||
@@ -135,12 +138,20 @@ export function mobilePlan(
   const total = plan.sources.length;
   const server = !total || total !== sites.length;
   if (!full) return { version: 1, ...plan, server };
+  const runtimes = serverPluginKeys();
+  // Account filtering has already happened. Publish only the exact keys this
+  // user can resolve; an arbitrary tb_ prefix must not enable a remote retry.
+  const serverPlugins = sites
+    .filter(
+      (s) => runtimes.has(s.key) && !config.SpecialSourceApis?.includes(s.key)
+    )
+    .map((s) => s.key);
   const pageSize = 256;
   const offset = Number(params.get('offset') || 0);
   const start = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
   // A permission or configuration change between pages invalidates the snapshot.
   const revision = createHash('sha256')
-    .update(JSON.stringify({ plan, server }))
+    .update(JSON.stringify({ plan, server, serverPlugins }))
     .digest('hex');
   const unchanged = start === 0 && params.get('known') === revision;
   const page = unchanged ? [] : plan.sources.slice(start, start + pageSize);
@@ -174,6 +185,7 @@ export function mobilePlan(
   return {
     version: 2,
     ...plan,
+    ...(serverPlugins.length ? { serverPlugins } : {}),
     server,
     total,
     revision,

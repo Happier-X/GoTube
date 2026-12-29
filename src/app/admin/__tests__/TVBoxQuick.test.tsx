@@ -141,3 +141,36 @@ it('does not import a feed with no usable sources', async () => {
   );
   expect(call).toHaveBeenCalledTimes(1);
 });
+
+it('skips native Guard rows but retains independent rows sharing their archive', async () => {
+  const jar = 'https://cdn.example/plugin.jar';
+  const guarded = {
+    key: 'blocked',
+    kind: 'jar',
+    phone: { jar, ext: '', spider: 'ExampleGuard' },
+  };
+  const regular = {
+    key: 'portable',
+    kind: 'jar',
+    phone: { jar, ext: '', spider: 'Example' },
+  };
+  const preview = {
+    version: 'v',
+    folders: [],
+    inspections: { [jar]: { sha256: 'd'.repeat(64), nativeGuard: true } },
+  };
+  global.fetch = jest
+    .fn()
+    .mockResolvedValueOnce(
+      ok({ ...preview, rows: [guarded, regular, { key: 'cms' }] })
+    )
+    .mockResolvedValueOnce(ok({ ...preview, rows: [guarded] }));
+  const signal = new AbortController().signal;
+  expect(await prepareSubscription(url, [], signal)).toMatchObject({
+    keys: ['portable', 'cms'],
+    skipped: 1,
+  });
+  await expect(prepareSubscription(url, [], signal)).rejects.toThrow(
+    '原生组件'
+  );
+});

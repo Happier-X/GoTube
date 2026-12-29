@@ -5,6 +5,7 @@ import { normalizeApiBaseUrl } from '@/lib/url';
 
 import { AdminConfig } from './admin.types';
 import { setServerTmdbImageBaseUrl } from './tmdb-image-base';
+import { serverPluginKeys } from './server/box-runtime';
 import { phoneApi } from './tvbox';
 import { activeVideoSources } from './tvbox-policy';
 
@@ -624,10 +625,14 @@ export async function getAvailableApiSites(
   // 双向隔离：普通入口只给普通源，/under 入口只给特殊源
   const filterSpecialSources = <T extends { key: string }>(sites: T[]): T[] =>
     sites.filter((site) => specialSourceSet.has(site.key) === specialOnly);
+  const runtimes = serverPluginKeys();
   const allApiSites = filterSpecialSources(
     activeVideoSources(config).filter(
       (s) =>
-        !s.api?.startsWith(phoneApi) || (!!user && includePhone && !specialOnly)
+        !s.api?.startsWith(phoneApi) ||
+        (!!user &&
+          !specialOnly &&
+          (includePhone || (s.api === phoneApi + s.key && runtimes.has(s.key))))
     )
   );
 

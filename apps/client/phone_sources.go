@@ -13,6 +13,69 @@ type manualSnapshot struct {
 	rows       []searchResult
 }
 
+// One transition from a playing episode. Keep only identity, never a media
+// URL or plugin token. Recovery must revalidate details against the new plan.
+type manualSwitch struct {
+	target, id string
+	index      int
+	at         time.Time
+	previous   searchResult
+}
+
+func (c *apiClient) rememberSwitch(from, to searchResult, index int) {
+	c.pendingSwitch = nil
+	if from.short || from.live || from.Source == to.Source || !sameAndroidTitle(from, to) ||
+		!sameEpisode(from, to, index) || !c.inPlaybackScope(from.Source, false) || !c.inPlaybackScope(to.Source, false) {
+		return
+	}
+	c.pendingSwitch = &manualSwitch{
+		target: to.Source, id: to.ID, index: index, at: time.Now(),
+		previous: searchResult{Source: from.Source, ID: from.ID, SourceName: from.SourceName, Title: from.Title, Year: from.Year, DoubanID: from.DoubanID},
+	}
+}
+
+// Keep one same-episode identity from the already loaded account history.
+// It still needs a fresh detail check before the picker can offer it.
+func (c *apiClient) rememberHistoryLine(entry libraryEntry, history []libraryEntry) {
+	c.historyLine = nil
+	if entry.Index < 1 || entry.IsShort || !c.inPlaybackScope(entry.Source, false) {
+		return
+	}
+	target := searchResult{Title: entry.Title, Year: entry.Year}
+	for _, v := range history {
+		if v.Source == entry.Source || v.Index != entry.Index || v.PlayTime <= 0 || v.ID == "" ||
+			v.Origin == "live" || v.IsShort || !c.inPlaybackScope(v.Source, false) {
+			continue
+		}
+		row := searchResult{Source: v.Source, ID: v.ID, SourceName: v.SourceName, Title: v.Title, Year: v.Year}
+		if sameAndroidTitle(target, row) {
+			c.historyLine = &manualSwitch{target: entry.Source, id: entry.ID, index: entry.Index - 1, at: time.Now(), previous: row}
+			return
+		}
+	}
+}
+
+func (r *androidRecoverySession) takePreviousSource(manual bool) {
+	h := r.client.historyLine
+	r.client.historyLine = nil
+	if !manual && !r.special && h != nil && h.target == r.original.Source && h.id == r.original.ID &&
+		h.index == r.index && recent(time.Now(), h.at, 10*time.Second) && sameAndroidTitle(h.previous, r.original) &&
+		r.client.inPlaybackScope(h.previous.Source, false) {
+		r.lastPlaying = &h.previous
+	}
+	s := r.client.pendingSwitch
+	r.client.pendingSwitch = nil
+	if !manual || s == nil || r.disableAuto || r.special || r.original.short || r.watch != nil ||
+		!recent(time.Now(), s.at, 10*time.Second) || s.target != r.original.Source || s.id != r.original.ID ||
+		s.index != r.index || !sameAndroidTitle(s.previous, r.original) || !r.client.inPlaybackScope(s.previous.Source, false) {
+		return
+	}
+	r.previousSource = &s.previous
+	// Once playback starts we stop automatic rollback. The picker can
+	// still recheck this identity when the new source's search is sparse.
+	r.lastPlaying = &s.previous
+}
+
 type manualResult struct {
 	rows []searchResult
 	done bool
@@ -55,11 +118,16 @@ func (r *androidRecoverySession) lookupManual(item searchResult, index int, refr
 		return rows
 	}
 	shown := matches(r.rows)
+	var prior *searchResult
+	if v := r.lastPlaying; !special && v != nil && v.Source != item.Source && v.ID != "" &&
+		index == r.index && sameAndroidTitle(*v, item) && client.inPlaybackScope(v.Source, false) {
+		prior = v
+	}
 	last := client.lastManual
 	if !special && item.ID != "" && item.Source == last.source && item.ID == last.id && recent(time.Now(), last.at, time.Minute) {
 		cached := matches(last.rows)
 		shown = mergeSearchResults(shown, cached)
-		if !refresh && len(cached) > 0 && len(cached) == len(last.rows) {
+		if prior == nil && !refresh && len(cached) > 0 && len(cached) == len(last.rows) {
 			r.rows = mergeSearchResults(r.rows, cached)
 			publish(manualResult{rows: shown, done: true})
 			cancel()
@@ -67,9 +135,11 @@ func (r *androidRecoverySession) lookupManual(item searchResult, index int, refr
 		}
 	}
 	publish(manualResult{rows: shown})
+	retryEmpty := len(shown) == 0
 	var fresh []searchResult
 	go func() {
-		work, stop := context.WithTimeout(ctx, 15*time.Second)
+		const attempt = 15 * time.Second
+		work, stop := context.WithTimeout(ctx, 2*attempt)
 		defer stop()
 		accept := func(batch []searchResult) {
 			r.post(func() {
@@ -115,7 +185,11 @@ func (r *androidRecoverySession) lookupManual(item searchResult, index int, refr
 			})
 		}
 		seen := make(map[string]bool)
-		err := client.streamScopedOptions(work, item.Title, special, false, refresh, func(batch []searchResult) {
+		if prior != nil {
+			seen[detailPath(prior.Source, prior.ID)] = true
+			queue <- *prior
+		}
+		err := client.streamAlternates(work, item, index, special, refresh, retryEmpty, attempt, func(batch []searchResult) {
 			accept(batch)
 			for _, v := range androidSourceCandidates(item, index, batch) {
 				if len(seen) >= maxChecks || work.Err() != nil {

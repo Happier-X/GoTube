@@ -9,6 +9,7 @@
         "MoonScriptEngine.java",
         "Spider.kt",
         "SpiderDebug.kt",
+        "CatvodInit.kt",
         "CatvodRootProxy.kt",
         "MoonUpdate.kt",
         "MoonMediaTracks.java",

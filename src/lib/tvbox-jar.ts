@@ -1,7 +1,7 @@
 // Check the ZIP directory without extracting or executing untrusted code.
 // The isolated Android runtime verifies the actual DEX bytes on each use.
 export const MAX_PHONE_JAR_BYTES = 8 * 1024 * 1024;
-export function checkPhoneJar(bytes: ArrayBuffer): void {
+export function checkPhoneJar(bytes: ArrayBuffer) {
   const data = new DataView(bytes);
   const u16 = (pos: number) => data.getUint16(pos, true);
   const u32 = (pos: number) => data.getUint32(pos, true);
@@ -64,6 +64,15 @@ export function checkPhoneJar(bytes: ArrayBuffer): void {
   if (offset !== end) throw invalid;
   if (!names.has('classes.dex'))
     throw new Error('缺少 classes.dex，请选择 Android 版插件');
+  // A native library alone may be optional. Only flag packages that also
+  // bundle a guarded payload, and let callers distinguish the affected rows.
+  const files = Array.from(names);
+  return {
+    nativeGuard:
+      files.some(
+        (name) => name.startsWith('assets/') && name.endsWith('.guard')
+      ) && files.some((name) => name.endsWith('.so')),
+  };
 }
 
 // Inspection never evaluates code. Extract only domain suggestions for the
