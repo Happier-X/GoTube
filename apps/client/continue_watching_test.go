@@ -2,6 +2,8 @@ package main
 
 import (
 	"net/http"
+	"net/url"
+	"runtime"
 	"testing"
 	"time"
 
@@ -61,7 +63,11 @@ func TestContinueWatchingStatesAndResume(t *testing.T) {
 	}
 	result.Set(&pageResult[libraryEntry]{items: items})
 	assertVisible("近期剧集", "第 3 集 / 8 集 · 01:23")
-	if err := tester.Click("近期剧集"); err != nil || a.router.Location() != "/play/cms/show%2Fid/2?position=83" {
+	want := "/play/cms/show%2Fid/2?position=83"
+	if runtime.GOOS == "android" {
+		want += "&title=" + url.QueryEscape("近期剧集") + "&year="
+	}
+	if err := tester.Click("近期剧集"); err != nil || a.router.Location() != want {
 		t.Fatalf("resume link: %s, %v", a.router.Location(), err)
 	}
 }

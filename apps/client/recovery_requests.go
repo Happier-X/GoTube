@@ -31,7 +31,7 @@ func historyIdentity(item searchResult, rows []searchResult) searchResult {
 
 type seasonLookupKey struct{}
 
-var seasonSuffix = regexp.MustCompile(`第[一二三四五六七八九十百零〇两0-9]{1,4}季$`)
+var seasonSuffix = regexp.MustCompile(`第[\s　]*[一二三四五六七八九十百零〇两0-9０-９]{1,4}[\s　]*季$`)
 
 // Some providers index only the series title. Keep the complete title for
 // matching, caching and remote requests. Retry if the requested season is absent.
@@ -119,11 +119,15 @@ func (c *apiClient) discoverAndroid(ctx context.Context, item searchResult, inde
 
 func androidMediaKey(media string) string {
 	// Fragments never reach the media server. Keep signed query strings intact.
-	key, _, _ := strings.Cut(media, "#")
+	key, _, _ := strings.Cut(relayMaster(media), "#")
 	return key
 }
 
 type androidResolved struct {
+	watchStart *episodeStart
+	// One-based provider slot, zero until a detail response has been validated.
+	providerEpisode        int
+	share                  driveShare
 	detail                 searchResult
 	media, direct, problem string
 	sourceFailed           bool
@@ -232,12 +236,22 @@ func (c *apiClient) resolvePlayback(ctx context.Context, item, original searchRe
 	item.short = original.short
 	var d searchResult
 	var err error
+	requestedIndex := index
+	label := item.routeLabel(index)
+	lookup := -1
 	if initial != nil {
 		d, err = initial.detail, initial.err
 	} else if alternate {
-		d, err = c.playbackEpisodeList(ctx, item, index)
+		lookup = sourceLookupIndex(original, item, index)
+		d, err = c.playbackEpisodeList(ctx, item, lookup)
 	} else {
-		d, err = c.primaryEpisodeList(ctx, item, index)
+		lookup = index
+		// A history slot can move when a provider prepends a new release.
+		// Ask for all playable paths once, before selecting the current slot.
+		if item.historyRoute {
+			lookup = -1
+		}
+		d, err = c.primaryEpisodeList(ctx, item, lookup)
 	}
 	if ctx.Err() != nil || err != nil {
 		result.sourceFailed = ctx.Err() == nil && sourceUnavailable(err)
@@ -252,15 +266,42 @@ func (c *apiClient) resolvePlayback(ctx context.Context, item, original searchRe
 		return result
 	}
 	d = fillIdentity(d, item)
-	if (item.Title != "" && !compatibleTitle(item, d)) || (alternate && !sameAndroidTitle(original, d)) || ((alternate || item.routeEpisode != "") && !sameEpisode(original, d, index)) {
+	if alternate && initial != nil && initial.choice != nil {
+		start := initial.choice.start(original, d, index)
+		index = start.index
+		result.watchStart = &start
+	} else if alternate {
+		index = sourceEpisodeIndex(original, d, index)
+	} else if numberedEpisode(label) != "" && completeEpisodeLabels(&d) {
+		var slots historyEpisodeSlots
+		index = slots.match(&d, label)
+	} else if label != "" && !sameEpisode(original, d, index) {
+		index = -1
+	}
+	if index < 0 || (item.Title != "" && !compatibleTitle(item, d)) || (alternate && !sameAndroidTitle(original, d)) {
 		result.problem = "详情与当前影片或分集不匹配"
 		return result
 	}
+	// A newly prepended episode may have moved the selected slot while
+	// the picker was open. Never use a proxy ticket issued for the old slot.
+	// The full response re-enters with lookup unset, so this runs at most once.
+	if lookup >= 0 && index != lookup && len(d.PlaybackURLs) > 0 && (index >= len(d.PlaybackURLs) || d.PlaybackURLs[index] == "") {
+		full, fetchErr := c.playableDetail(ctx, item.Source, item.ID, true, -1)
+		return c.resolvePlayback(ctx, item, original, requestedIndex, alternate, special, &watchDetail{detail: full, err: fetchErr})
+	}
+	if !alternate && label != "" {
+		d.routeEpisodeSlot = index + 1
+	}
+	result.providerEpisode = index + 1
 	result.detail = d
 	if item.Source != "directplay" {
 		if err := c.resolveTVBoxEpisode(ctx, &d, index); err != nil || ctx.Err() != nil {
 			result.sourceFailed = ctx.Err() == nil && sourceUnavailable(err)
 			result.problem = playbackFailure(err, "获取播放地址失败")
+			if share, ok := err.(driveShare); ok && ctx.Err() == nil && !special {
+				result.share = share
+				result.problem = share.Error()
+			}
 			return result
 		}
 	}
@@ -269,7 +310,7 @@ func (c *apiClient) resolvePlayback(ctx context.Context, item, original searchRe
 		result.problem = "该源缺少当前分集"
 		return result
 	}
-	result.media = c.vodURL(&d, index)
+	result.media = c.playableVOD(ctx, &d, index)
 	result.problem = mediaURLProblem(result.media, c.base)
 	if result.problem != "" && !result.detail.ProxyMode {
 		if wrapped, werr := c.preparePlayableMedia(ctx, result.media, nil); werr == nil && wrapped != "" {
@@ -314,9 +355,19 @@ func (r *androidSourceRecovery) next(items []searchResult) (searchResult, bool) 
 	return searchResult{}, false
 }
 
-func (r *androidSourceRecovery) observe(generation uint64, current videoState) {
-	if generation == r.generation && current.Ready && current.DurationMS > 0 && !current.Live &&
-		(current.PositionMS > 0 || current.Checkpoint) {
-		r.position = max(0, current.PositionMS/1000)
+// Reject late player events before they can also update history or advance episodes.
+func (r *androidSourceRecovery) observe(generation uint64, current videoState) bool {
+	if generation != r.generation || !current.Ready || current.Live {
+		return false
 	}
+	// A decoder can report EOF without a duration. Allow auto-next without
+	// treating the missing timestamp as a request to restart this episode.
+	if current.DurationMS <= 0 {
+		return current.Ended
+	}
+	if current.PositionMS <= 0 && !current.Checkpoint {
+		return false
+	}
+	r.position = max(0, current.PositionMS/1000)
+	return true
 }

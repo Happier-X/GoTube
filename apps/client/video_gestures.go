@@ -105,7 +105,7 @@ func pictureTapZone(x, width float32) int64 {
 // and the slider are higher siblings with their own pointer handlers.
 func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback, live bool,
 	state *ui.Signal[platformVideoState], problem *ui.Signal[string], progress *ui.Signal[float64],
-	playing func() bool, changing func() bool, single, double, seek func(), seekStep int64, jump func(int64)) {
+	scrubbing *ui.Signal[bool], playing, controlsBusy func() bool, single, double, seek func(), seekStep int64, jump func(int64)) {
 	view := ui.Current()
 	feedback := ui.NewSignal("")
 	preview := ui.NewSignal(-1.0)
@@ -133,6 +133,9 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 		if mode == motionFast {
 			chrome.boost(false)
 		}
+		if mode == motionSeek {
+			scrubbing.Set(false)
+		}
 		mode = motionBlocked
 		endLevel()
 		preview.Set(-1)
@@ -147,6 +150,11 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 		}
 	}
 	active := view.WindowActive()
+	changing := func() bool {
+		// A slider drag blocks picture gestures. A picture drag shares
+		// the playback guard but must not cancel itself.
+		return controlsBusy() || (scrubbing.Get() && mode != motionSeek)
+	}
 	blocked := func() bool {
 		return !active.Get() || problem.Get() != "" || changing() || (chrome.picking != nil && chrome.picking.Get())
 	}
@@ -242,6 +250,7 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 			switch {
 			case x > 1.25*y && canSeek():
 				mode = motionSeek
+				scrubbing.Set(true)
 			case y > 1.25*x && chrome.swipe != nil:
 				mode = motionSkip
 			case y > 1.25*x:
@@ -324,6 +333,7 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 				progress.Set(target)
 				seek()
 			}
+			scrubbing.Set(false)
 		case motionSkip:
 			chrome.swipe(t)
 		case motionFast:

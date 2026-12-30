@@ -3,7 +3,34 @@ package main
 import (
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
+
+func TestAndroidPickerPreservesExtras(t *testing.T) {
+	d := &searchResult{Episodes: []string{"preview", "two", "one"}, EpisodeTitles: []string{"第2集预告", "第2集", "第1集"}}
+	v := newEpisodeView(d, 2)
+	selected := -1
+	tt := newTestUI(t, func() {
+		ui.Column().Style(pageStyle).Children(func() {
+			for i := range d.Episodes {
+				v.episodeCell(d, i, 2, map[int]string{0: "误配标题", 1: "重逢"}, true, func(n int) { selected = n })
+			}
+		})
+	}, 390, 844)
+	defer tt.Close()
+	for _, label := range []string{"第2集预告", "重逢", "第1集"} {
+		if !tt.HasText(label) {
+			t.Errorf("missing %q", label)
+		}
+	}
+	if tt.HasText("误配标题") {
+		t.Error("metadata hid preview")
+	}
+	if err := tt.Click("第2集预告"); err != nil || selected != 0 {
+		t.Errorf("manual preview: %d %v", selected, err)
+	}
+}
 
 func TestAndroidWatchEpisodePresentation(t *testing.T) {
 	for _, detail := range []searchResult{

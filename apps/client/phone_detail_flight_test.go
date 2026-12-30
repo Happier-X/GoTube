@@ -9,6 +9,70 @@ import (
 	"testing/synctest"
 )
 
+func TestConcurrentCMSLookupAndRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newDirectCatalog()
+		p := largePlan(1)
+		p.Blocked = []string{"隐藏类别"}
+		d.plan = &p
+		site := p.Sources[0]
+		release := make(chan struct{})
+		var calls atomic.Int32
+		d.http.Transport = updateRoundTrip(func(req *http.Request) (*http.Response, error) {
+			if calls.Add(1) == 1 {
+				select {
+				case <-release:
+					return updateResponse(200, cmsFixture), nil
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				}
+			}
+			return updateResponse(200, strings.Replace(cmsFixture, "剧", "新剧", 1)), nil
+		})
+		lookup := func(ctx context.Context, refresh bool) ([]searchResult, error) {
+			return d.lookup(ctx, &p, site, "wd", "剧", refresh)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := lookup(ctx, false); done <- err }()
+		synctest.Wait()
+		rows := make(chan []searchResult, 2)
+		for range 2 {
+			go func() {
+				items, err := lookup(t.Context(), false)
+				if err != nil {
+					t.Error(err)
+				}
+				rows <- items
+			}()
+		}
+		synctest.Wait()
+		cancel()
+		if <-done != context.Canceled || calls.Load() != 1 {
+			t.Fatal("shared lookup cancelled or duplicated", calls.Load())
+		}
+		fresh, err := lookup(t.Context(), true)
+		a, b := <-rows, <-rows
+		close(release)
+		synctest.Wait()
+		if err != nil || len(fresh) != 1 || fresh[0].Title != "新剧" || len(a) != 1 || len(b) != 1 || calls.Load() != 2 {
+			t.Fatal(err, calls.Load(), a, b, fresh)
+		}
+		if a[0].Title != "新剧" || b[0].Title != "新剧" {
+			t.Fatal("waiting searches missed refreshed results")
+		}
+		a[0].Episodes[0] = "changed"
+		if b[0].Episodes[0] == "changed" || fresh[0].Episodes[0] == "changed" {
+			t.Fatal("shared mutable episodes")
+		}
+		hit, err := lookup(t.Context(), false)
+		if err != nil || len(hit) != 1 || hit[0].Title != "新剧" || calls.Load() != 2 {
+			t.Fatal("late reply overwrote refresh", hit, err)
+		}
+	})
+}
+
 func TestConcurrentDetailAndFirstPlay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newAPIClient("https://site.example", "test")
@@ -135,7 +199,7 @@ func TestPluginDetailWaiterCancellation(t *testing.T) {
 			t.Fatal("retry did not cancel")
 		}
 		synctest.Wait()
-		if len(d.pendingDetails) != 0 || len(d.spiderPlayback) != 0 {
+		if len(d.pendingLookups) != 0 || len(d.spiderPlayback) != 0 {
 			t.Fatal("left running after last waiter")
 		}
 		again := load(t.Context(), true)

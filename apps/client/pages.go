@@ -77,8 +77,10 @@ func playbackIdentityQuery(item searchResult, index int) string {
 		if item.DoubanID > 0 {
 			path += fmt.Sprintf("&douban=%d", item.DoubanID)
 		}
-		if index >= 0 && index < len(item.EpisodeTitles) {
+		if index >= 0 && index < len(item.EpisodeTitles) && strings.TrimSpace(item.EpisodeTitles[index]) != "" {
 			path += "&episodeLabel=" + url.QueryEscape(item.EpisodeTitles[index])
+		} else if label := numberedEpisode(item.routeLabel(index)); label != "" {
+			path += "&episodeLabel=" + url.QueryEscape(label)
 		}
 	}
 	return path
@@ -307,9 +309,9 @@ func (a *app) continueSection(result *ui.Signal[*pageResult[libraryEntry]], retr
 				ui.Text("暂无观看记录").Style(mutedStyle)
 			default:
 				if runtime.GOOS == "android" {
-					a.androidHomeContinueCards(data.items)
+					a.androidHomeContinueCards(groupedHistory(data.items))
 				} else {
-					a.continueCards(data.items)
+					a.continueCards(groupedHistory(data.items))
 				}
 			}
 		})
@@ -333,7 +335,7 @@ func (a *app) continueCards(items []libraryEntry) {
 }
 
 func (a *app) openHistoryEntry(entry libraryEntry, history ...libraryEntry) {
-	item := searchResult{short: entry.IsShort, Source: entry.Source, ID: entry.ID, Title: entry.Title, Year: entry.Year}
+	item := searchResult{routeEpisode: numberedEpisode(entry.EpisodeLabel), routeEpisodeSlot: entry.Index, short: entry.IsShort, Source: entry.Source, ID: entry.ID, Title: entry.Title, Year: entry.Year}
 	if runtime.GOOS == "android" && a.api != nil {
 		a.api.rememberHistoryLine(entry, history)
 	}
@@ -341,7 +343,11 @@ func (a *app) openHistoryEntry(entry libraryEntry, history ...libraryEntry) {
 		a.openWatch(item, false)
 		return
 	}
-	a.router.Push(playResultPath(item, max(0, entry.Index-1), entry.restartOrResume()))
+	path := playResultPath(item, max(0, entry.Index-1), entry.restartOrResume())
+	if runtime.GOOS == "android" && !item.short && item.routeEpisode != "" {
+		path += "&history=1"
+	}
+	a.router.Push(path)
 }
 
 func (a *app) homeNav() {
@@ -516,7 +522,7 @@ func (a *app) scopedLibrary(favorite, special bool) {
 		a.backButton()
 		a.contentTitle(title)
 		filter := ui.NewSignal("")
-		var positions *ui.Signal[map[string]int]
+		var positions *ui.Signal[*historyProgress]
 		if runtime.GOOS == "android" {
 			if favorite {
 				positions = a.favoriteProgress(special)
@@ -529,21 +535,31 @@ func (a *app) scopedLibrary(favorite, special bool) {
 				ui.Dynamic(func() {
 					reload.Get()
 					includeLive := runtime.GOOS == "android" && a.mobileConfig.Get().CanWatchLive
+					var pending historyOverlay
 					if !favorite {
 						a.historyRevision.Get()
+						if !special {
+							pending = a.episodeHistory.historyOverlay()
+						}
 					}
 					listPage(a, func(ctx context.Context, client *apiClient) ([]libraryEntry, error) {
-						return readScopedLibrary(ctx, client, path, includeLive && !special, special)
+						rows, err := readScopedLibrary(ctx, client, path, includeLive && !special, special)
+						if !favorite {
+							return pending.display(client, rows, err)
+						}
+						return rows, err
 					}, func() { reload.Set(reload.Get() + 1) }, func(entries []libraryEntry) {
 						ui.Dynamic(func() {
 							q := strings.ToLower(strings.TrimSpace(filter.Get()))
-							entries := slices.DeleteFunc(slices.Clone(entries), func(e libraryEntry) bool { return !strings.Contains(strings.ToLower(e.Title+" "+e.SourceName), q) })
+							entries := slices.DeleteFunc(slices.Clone(entries), func(e libraryEntry) bool { return !e.matchesLibraryQuery(q) })
 							if len(entries) == 0 {
 								ui.Text("没有匹配的内容").Style(mutedStyle)
 								return
 							}
 							var controls func(libraryEntry)
-							if a.mobileConfig != nil {
+							if entries[0].localOnly {
+								ui.Text("云端暂时不可用，仅显示本机待同步的记录").Style(mutedStyle)
+							} else if a.mobileConfig != nil {
 								controls = a.libraryManagement(entries, path, title, reload, mutating, q == "")
 							} else {
 								a.removeLibraryEntries("清空", "确定清空当前列表中的"+title+"？此操作不可恢复。", visibleSelection(entries, nil), path, reload, mutating)
@@ -584,8 +600,8 @@ func (a *app) scopedLibrary(favorite, special bool) {
 									}
 									if controls != nil {
 										controls(entry)
-									} else {
-										a.removeLibraryEntries("移除", "确定移除「"+entry.Title+"」？", []string{entry.Source + "+" + entry.ID}, path, reload, mutating)
+									} else if !entry.localOnly {
+										a.removeLibraryEntries("移除", "确定移除「"+entry.Title+"」？", entry.removalKeys(), path, reload, mutating)
 									}
 								})
 							}
@@ -606,6 +622,9 @@ func (a *app) removeLibraryEntries(label, message string, keys []string, path st
 	problem := ui.NewSignal("")
 	confirm := ui.NewSignal(false)
 	ui.Button(label).Style(touchStyle, s.AlignSelf(s.End)).Disabled(busy).OnClick(func() { confirm.Set(true) })
+	if path == playRecordsPath && len(keys) > 1 {
+		message += "\n将同时移除所选影片在各片源的观看记录。"
+	}
 	ui.AlertDialog(confirm, label, message,
 		ui.AlertButton{Label: "取消"},
 		ui.AlertButton{Label: label, Destructive: true, OnClick: func() {

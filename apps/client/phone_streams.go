@@ -16,19 +16,135 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var hlsResolution = regexp.MustCompile(`(?:^|,)RESOLUTION=\d+x(\d+)`)
-var hlsRate = regexp.MustCompile(`(?:^|,)BANDWIDTH=(\d+)`)
+var hlsResolution = regexp.MustCompile(`^[0-9]+[xX]([0-9]+)$`)
+
+// CODECS and display names may contain commas and text resembling track
+// references. Only complete attributes outside quotes describe the variant.
+func hlsAttributes(raw string) map[string]string {
+	attrs := make(map[string]string)
+	start, quoted := 0, false
+	for i := 0; i <= len(raw); i++ {
+		if i < len(raw) {
+			if raw[i] == '"' {
+				quoted = !quoted
+			}
+			if quoted || raw[i] != ',' {
+				continue
+			}
+		}
+		key, value, ok := strings.Cut(raw[start:i], "=")
+		key = strings.ToUpper(strings.TrimSpace(key))
+		value = strings.TrimSpace(value)
+		if _, duplicate := attrs[key]; !ok || quoted || duplicate || key == "" || value == "" {
+			return nil
+		}
+		if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+			value = value[1 : len(value)-1]
+		}
+		attrs[key] = value
+		start = i + 1
+	}
+	return attrs
+}
+
+// A group is self-contained only when every declared audio track is
+// multiplexed into the video. Missing groups stay on the master playlist.
+type hlsAudioGroups map[string]bool
+
+func (groups hlsAudioGroups) add(raw string) {
+	attrs := hlsAttributes(raw)
+	id := attrs["GROUP-ID"]
+	if id == "" || !strings.EqualFold(attrs["TYPE"], "AUDIO") {
+		return
+	}
+	_, external := attrs["URI"]
+	embedded, seen := groups[id]
+	groups[id] = !external && (!seen || embedded)
+}
+
+func hlsVariant(raw string) (label, audio string, valid bool) {
+	if raw == "" {
+		return "", "", false
+	}
+	attrs := hlsAttributes(raw)
+	_, video := attrs["VIDEO"]
+	_, subtitles := attrs["SUBTITLES"]
+	audio, hasAudio := attrs["AUDIO"]
+	if attrs == nil || video || subtitles || hasAudio && audio == "" {
+		return "", "", false
+	}
+	if m := hlsResolution.FindStringSubmatch(attrs["RESOLUTION"]); m != nil {
+		label = m[1] + "p"
+	}
+	if rate, err := strconv.ParseUint(attrs["BANDWIDTH"], 10, 64); err == nil && rate > 0 {
+		label = strings.TrimSpace(fmt.Sprintf("%s %d kbps", label, rate/1000))
+	}
+	return label, audio, true
+}
+
+const hlsBOM = "\ufeff"
+
+// Some providers pad the tag separator. Only trim around the first colon
+// in a declaration, never inside attributes or signed media URLs.
+func normalizeHLSTag(line string) string {
+	if !strings.HasPrefix(line, "#EXT") {
+		return line
+	}
+	tag, value, ok := strings.Cut(line, ":")
+	if !ok {
+		return line
+	}
+	name, body := strings.TrimRight(tag, " \t"), strings.TrimLeft(value, " \t")
+	if len(name) == len(tag) && len(body) == len(value) {
+		return line
+	}
+	return name + ":" + body
+}
+
+func hasPlaylistHeader(head []byte) bool {
+	head = bytes.TrimPrefix(bytes.TrimSpace(head), []byte(hlsBOM))
+	line, _, _ := bytes.Cut(head, []byte("\n"))
+	return bytes.Equal(bytes.TrimSpace(line), []byte("#EXTM3U"))
+}
 
 // Resolve relative paths at the final playlist URL, never at the site origin.
-// Variants with a separate audio group must stay on the master playlist.
+// Variants with separate audio, video or subtitles must stay on the master playlist.
 func phoneVariants(base *url.URL, text string) (variants []streamQuality, first string) {
-	if !strings.HasPrefix(strings.TrimSpace(text), "#EXTM3U") {
+	return parsePhoneVariants(base, text, false)
+}
+
+// A variant emitted by the local relay uses the exact same endpoint as
+// its master. A sync flag means this track must stay on the master.
+func relayVariant(master, line string, u *url.URL) bool {
+	root, _, _ := strings.Cut(line, "?")
+	if root != master || line != u.String() || u.Fragment != "" {
+		return false
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	return err == nil && len(q) == 3 &&
+		len(q["u"]) == 1 && q.Get("u") != "" &&
+		len(q["tag"]) == 1 && q.Get("tag") != "" &&
+		len(q["playlist"]) == 1 && q.Get("playlist") == "1"
+}
+
+func parsePhoneVariants(base *url.URL, text string, relay bool) (variants []streamQuality, first string) {
+	text = strings.TrimPrefix(strings.TrimSpace(text), hlsBOM)
+	header, text, _ := strings.Cut(text, "\n")
+	if strings.TrimSpace(header) != "#EXTM3U" {
 		return
+	}
+	groups := hlsAudioGroups{}
+	if strings.Contains(text, "#EXT-X-MEDIA") {
+		for row := range strings.SplitSeq(text, "\n") {
+			if raw, ok := strings.CutPrefix(normalizeHLSTag(strings.TrimSpace(row)), "#EXT-X-MEDIA:"); ok {
+				groups.add(raw)
+			}
+		}
 	}
 	var attrs string
 	seen := map[string]bool{}
 	for row := range strings.SplitSeq(text, "\n") {
-		line := strings.TrimSpace(row)
+		line := normalizeHLSTag(strings.TrimSpace(row))
 		if after, ok := strings.CutPrefix(line, "#EXT-X-STREAM-INF:"); ok {
 			attrs = after
 			continue
@@ -39,26 +155,21 @@ func phoneVariants(base *url.URL, text string) (variants []streamQuality, first 
 		raw := attrs
 		attrs = ""
 		u, err := base.Parse(line)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || seen[u.String()] {
+		if err != nil || u.Hostname() == "" || u.User != nil || seen[u.String()] {
+			continue
+		}
+		if relay {
+			if !relayVariant(base.String(), line, u) {
+				continue
+			}
+		} else if u.Scheme != "https" {
 			continue
 		}
 		if first == "" {
 			first = u.String()
 		}
-		if raw == "" || strings.Contains(raw, "AUDIO=") || strings.Contains(raw, "VIDEO=") {
-			continue
-		}
-		label := ""
-		if m := hlsResolution.FindStringSubmatch(raw); len(m) > 1 {
-			label = m[1] + "p"
-		}
-		if m := hlsRate.FindStringSubmatch(raw); len(m) > 1 {
-			bps, _ := strconv.Atoi(m[1])
-			if bps > 0 {
-				label = strings.TrimSpace(fmt.Sprintf("%s %d kbps", label, bps/1000))
-			}
-		}
-		if label == "" {
+		label, audio, valid := hlsVariant(raw)
+		if !valid || label == "" || audio != "" && !groups[audio] {
 			continue
 		}
 		seen[u.String()] = true
@@ -91,7 +202,14 @@ func readVariants(ctx context.Context, fetch movieFetch, raw string) ([]streamQu
 	if resp.Request != nil && resp.Request.URL != nil {
 		base = resp.Request.URL
 	}
-	variants, first := phoneVariants(base, string(b))
+	if base == nil {
+		return nil, "", errors.New("播放清单地址无效")
+	}
+	relay := raw == base.String() && base.RawQuery == "" && registeredRelay(raw)
+	variants, first := parsePhoneVariants(base, string(b), relay)
+	if relay {
+		rememberRelayVariants(raw, variants)
+	}
 	if first == "" {
 		return nil, "", errors.New("播放清单为空")
 	}
@@ -118,7 +236,15 @@ func (a *app) hlsPicker(master string, selected *ui.Signal[string]) {
 				t.busy.Set(true)
 				ctx, cancel := context.WithTimeout(t.ctx, 10*time.Second)
 				a.runRequest(ctx, cancel, func(ctx context.Context, c *apiClient) func() {
-					items, _, err := readVariants(ctx, (phoneMovie{}).fetcher(c), master)
+					original := relayMaster(master)
+					items, _, err := readVariants(ctx, (phoneMovie{}).fetcher(c), original)
+					if original != master {
+						for i := range items {
+							if media, e := c.prepareMedia(ctx, items[i].URL, nil, true); e == nil {
+								items[i].URL = media
+							}
+						}
+					}
 					return func() {
 						t.busy.Set(false)
 						if err != nil || len(items) == 0 {
@@ -161,7 +287,7 @@ func liveSpeed(ctx context.Context, fetch movieFetch, raw string) string {
 		if err != nil || len(body) == 0 {
 			return "不可用"
 		}
-		if bytes.HasPrefix(bytes.TrimSpace(body), []byte("#EXTM3U")) {
+		if hasPlaylistHeader(body) {
 			base, err := url.Parse(raw)
 			if err != nil {
 				return "不可用"

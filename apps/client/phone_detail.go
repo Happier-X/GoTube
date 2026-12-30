@@ -235,16 +235,38 @@ func (a *app) doubanInfo(id string, info *ui.Signal[*doubanInfo]) {
 	})
 }
 
-var phoneSeasonPattern = regexp.MustCompile(`(?i)(?:第\s*([0-9]+)\s*[季部]|season\s*([0-9]+)|\bS([0-9]+)\b)`)
+// Keep title matching separate from episode labels. "季度" and "部分"
+// describe a quarter or a section, not a season.
+var phoneSeasonPattern = regexp.MustCompile(`(?i)第[\s　]*(\d+|` + chineseOrdinal + `)[\s　]*(?:季(?:$|[^度节節])|部(?:$|[^分]))|\b(?:season[\s　]*|s)(\d+)\b`)
 
 func phoneSeason(title string) int {
-	match := phoneSeasonPattern.FindStringSubmatch(title)
+	match := phoneSeasonPattern.FindStringSubmatch(episodeNotation(title))
 	for i := 1; i < len(match); i++ {
-		if n, err := strconv.Atoi(match[i]); err == nil && n > 0 {
+		if n, err := strconv.Atoi(episodeOrdinal(match[i])); err == nil && n > 0 {
 			return n
 		}
 	}
 	return 1
+}
+
+func providerSeason(d *searchResult) int {
+	season := phoneSeason(d.Title)
+	first := 0
+	for i := range d.Episodes {
+		if m := seasonEpisode.FindStringSubmatch(numberedEpisode(rawEpisode(d, i))); m != nil {
+			n := atoi(m[1])
+			if n == season {
+				return season
+			}
+			if first == 0 && n > 0 && n <= 9999 {
+				first = n
+			}
+		}
+	}
+	if first > 0 {
+		return first
+	}
+	return season
 }
 
 type phoneTMDB struct {
@@ -256,6 +278,112 @@ type phoneTMDB struct {
 type phoneEpisode struct {
 	Number int `json:"episode_number"`
 	Name   string
+	slot   int
+}
+
+type episodeRef struct{ season, number int }
+
+func ambiguousEpisodeLabel(title string) bool {
+	label := strings.ToUpper(episodeLabelNotation(title))
+	return splitEpisodeDigits.MatchString(label) || episodePart.MatchString(titleKey(label))
+}
+
+// A metadata episode number is not a provider array index. Use the same
+// mapping for names and taps. Duplicate labels cannot identify a slot.
+func providerEpisodeSlots(d *searchResult) map[episodeRef]int {
+	slots := make(map[episodeRef]int)
+	explicit, seasonal := false, false
+	for i := range d.Episodes {
+		label := numberedEpisode(rawEpisode(d, i))
+		if label == "" {
+			continue
+		}
+		explicit = true
+		var ref episodeRef
+		if m := seasonEpisode.FindStringSubmatch(label); m != nil {
+			if !seasonal {
+				clear(slots)
+				seasonal = true
+			}
+			ref.season = atoi(m[1])
+			if ref.season < 1 {
+				continue
+			}
+			ref.number = atoi(m[2])
+		} else if m := episodeNumber.FindStringSubmatch(label); !seasonal && m != nil {
+			ref.number = atoi(m[1])
+		}
+		if ref.number < 1 || ref.number > 99999 {
+			continue
+		}
+		if _, duplicate := slots[ref]; duplicate {
+			slots[ref] = -1
+		} else {
+			slots[ref] = i
+		}
+	}
+	if !explicit {
+		number := 0
+		for i := range d.Episodes {
+			title := rawEpisode(d, i)
+			if bonusEpisode(title) {
+				continue
+			}
+			// A split or combined file can cover a fraction of an episode
+			// or several episodes. Later positions are no longer reliable.
+			if ambiguousEpisodeLabel(title) {
+				break
+			}
+			number++
+			slots[episodeRef{number: number}] = i
+		}
+	}
+	return slots
+}
+
+func seasonSlots(d *searchResult, season, start int) map[int]int {
+	slots := make(map[int]int)
+	for ref, slot := range providerEpisodeSlots(d) {
+		if ref.season == 0 || ref.season == season {
+			slots[ref.number] = slot
+		}
+	}
+	if start > 0 && len(slots) > 0 {
+		// Anchor a manual correction at the first episode in story order,
+		// preserving gaps, provider ordering and season boundaries.
+		first := 100000
+		for n := range slots {
+			first = min(first, n)
+		}
+		adjusted := make(map[int]int, len(slots))
+		for n, slot := range slots {
+			adjusted[start+(n-first)] = slot
+		}
+		return adjusted
+	}
+	return slots
+}
+
+func (c *apiClient) providerSeasonEpisodes(ctx context.Context, id, season, start int, d *searchResult) ([]phoneEpisode, error) {
+	slots := seasonSlots(d, season, start)
+	limit := 0
+	for n, slot := range slots {
+		if slot >= 0 {
+			limit = max(limit, n)
+		}
+	}
+	if limit == 0 {
+		return nil, nil
+	}
+	eps, err := c.phoneSeasonEpisodes(ctx, id, season, limit)
+	items := eps[:0]
+	for _, ep := range eps {
+		if slot, ok := slots[ep.Number]; ok && slot >= 0 {
+			ep.slot = slot
+			items = append(items, ep)
+		}
+	}
+	return items, err
 }
 
 func (c *apiClient) phoneSeasonEpisodes(ctx context.Context, id, season, count int) ([]phoneEpisode, error) {
@@ -324,7 +452,7 @@ func (a *app) tmdbSheet(d *searchResult, selectEpisode func(int)) {
 						if !tv || err != nil || id <= 0 || info.MediaType != "tv" || len(d.Episodes) == 0 || selectEpisode == nil {
 							return
 						}
-						season := ui.NewSignal(phoneSeason(d.Title))
+						season := ui.NewSignal(providerSeason(d))
 						input := ui.NewSignal(strconv.Itoa(season.Peek()))
 						retry := ui.NewSignal(0)
 						ui.Row().Style(rowStyle).Children(func() {
@@ -337,10 +465,10 @@ func (a *app) tmdbSheet(d *searchResult, selectEpisode func(int)) {
 							retry.Get()
 							ui.Textf("第 %d 季 · 按当前片源集号播放，请核对季度", n).Style(mutedStyle)
 							listPage(a, func(ctx context.Context, c *apiClient) ([]phoneEpisode, error) {
-								return c.phoneSeasonEpisodes(ctx, id, n, len(d.Episodes))
+								return c.providerSeasonEpisodes(ctx, id, n, 0, d)
 							}, func() { retry.Set(retry.Peek() + 1) }, func(eps []phoneEpisode) {
 								for _, ep := range eps {
-									ui.Button(fmt.Sprintf("第 %d 集 · %s", ep.Number, ep.Name)).Style(touchStyle, s.Width(s.Fill)).OnClick(func() { open.Set(false); selectEpisode(ep.Number - 1) })
+									ui.Button(fmt.Sprintf("第 %d 集 · %s", ep.Number, ep.Name)).Style(touchStyle, s.Width(s.Fill)).OnClick(func() { open.Set(false); selectEpisode(ep.slot) })
 								}
 							})
 						})

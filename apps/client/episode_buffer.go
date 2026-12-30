@@ -14,6 +14,18 @@ import (
 func (c *apiClient) episodeDetails(ctx context.Context, item searchResult, index int) (searchResult, error) {
 	d, err := c.playbackEpisodeList(ctx, item, index)
 	if err == nil && item.Source != "directplay" {
+		// A staged player is tied to its original slot. Don't resolve a
+		// different episode after the provider refreshes its list.
+		if ctx.Value(spiderPreloadKey{}) != nil {
+			if (d.Source != "" && d.Source != item.Source) ||
+				(d.ID != "" && d.ID != item.ID) || !sameAndroidTitle(item, d) ||
+				!hasPlaybackEpisode(d, index) || sourceEpisodeIndex(item, d, index) != index {
+				return searchResult{}, errNoPlayableEpisodes
+			}
+			// Detail responses may omit identifiers already in the request.
+			// Resolve against the verified slot before checking the TVBox URL.
+			d.Source, d.ID = item.Source, item.ID
+		}
 		err = c.resolveTVBoxEpisode(ctx, &d, index)
 		d.short = item.short
 	}
@@ -59,7 +71,7 @@ func (p *preparedEpisode) release() {
 }
 func (p *preparedEpisode) matches(client *apiClient, item searchResult, index int) bool {
 	return p != nil && p.client == client && p.index == index && p.detail.Source == item.Source && p.detail.ID == item.ID &&
-		p.detail.short == item.short && !client.scope.special(item.Source) && p.player != nil && p.state.Ready && !p.state.Ended && !p.state.Playing && p.state.Error == "" && p.state.Duration > 0 && time.Now().Before(p.expires)
+		p.detail.short == item.short && sameEpisode(item, p.detail, index) && !client.scope.special(item.Source) && p.player != nil && p.state.Ready && !p.state.Ended && !p.state.Playing && p.state.Error == "" && p.state.Duration > 0 && time.Now().Before(p.expires)
 }
 func (a *app) takePrepared(item searchResult, index int) *preparedEpisode {
 	p := a.prepared
@@ -111,7 +123,7 @@ func (b *episodeBuffer) retarget(current int, episodes *phoneEpisodeView) {
 }
 
 func (b *episodeBuffer) preloadTarget(current int, episodes *phoneEpisodeView) int {
-	target := nextVisible(current, len(b.current.Episodes), episodes.hidden.Get())
+	target := episodes.next(current, len(b.current.Episodes), episodes.hidden.Get())
 	if !hasPlaybackEpisode(b.current, target) || episodes.resume(target) > 0 {
 		target = -1
 	}
@@ -292,7 +304,11 @@ func (b *episodeBuffer) failed() {
 func (c *apiClient) preloadMedia(ctx context.Context, item searchResult, index int) (searchResult, string) {
 	if wifiForVideo(ctx) {
 		if d, ok := c.preloadDetail(ctx, item, index); ok {
-			media := c.vodURL(&d, index)
+			// Check the upstream before a local relay can mask an unsupported URL.
+			if !supportedPreload(c.vodURL(&d, index), c.base) {
+				return searchResult{}, ""
+			}
+			media := c.playableVOD(ctx, &d, index)
 			if supportedPreload(media, c.base) && wifiForVideo(ctx) {
 				return d, media
 			}
@@ -307,7 +323,7 @@ func (c *apiClient) preloadDetail(ctx context.Context, item searchResult, index 
 	var err error
 	if !item.short {
 		d, err = c.episodeDetails(ctx, item, index)
-		if err != nil || !sameAndroidTitle(item, d) {
+		if err != nil {
 			return searchResult{}, false
 		}
 	}

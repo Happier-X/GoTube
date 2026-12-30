@@ -29,7 +29,7 @@ var seasonEpisodeLabel = regexp.MustCompile(`(?i)s(\d+)e(\d{1,4}(?:\.\d+)?)`)
 var shortEpisodePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)OVA\s*(\d+(?:\.\d+)?)`),
 	seasonEpisodeLabel,
-	regexp.MustCompile(`第?(\d+(?:\.\d+)?)[集话]`),
+	regexp.MustCompile(`第?(\d+(?:\.\d+)?)[集话話]`),
 	regexp.MustCompile(`[\[(【](\d+(?:\.\d+)?)[\])】]`),
 	regexp.MustCompile(`(?:^|[^a-zA-Z])(?:EP|E|ep|e)[.\s_-]*(\d+(?:\.\d+)?)`),
 	regexp.MustCompile(`[_-](\d+(?:\.\d+)?)[_-]`),
@@ -47,12 +47,20 @@ func compactEpisode(d *searchResult, i int) string {
 	if title == "" {
 		return strconv.Itoa(i + 1)
 	}
+	notation := episodeLabelNotation(title)
+	category := ""
+	if m := bonusLabel.FindStringSubmatch(strings.ToUpper(notation)); m != nil {
+		category = m[1]
+		if strings.Contains(title, "://") {
+			return category
+		}
+	}
 	for j, re := range shortEpisodePatterns {
-		if m := re.FindStringSubmatch(title); m != nil {
+		if m := re.FindStringSubmatch(notation); m != nil {
 			if j == 0 {
-				return "OVA " + m[1]
+				return category + "OVA " + m[1]
 			}
-			return m[len(m)-1]
+			return category + m[len(m)-1]
 		}
 	}
 	return title
@@ -62,7 +70,7 @@ func groupEpisodes(d *searchResult) []episodeGroup {
 	seasons := map[int][]int{}
 	var keys, other []int
 	for i := range d.Episodes {
-		m := seasonEpisodeLabel.FindStringSubmatch(rawEpisode(d, i))
+		m := seasonEpisodeLabel.FindStringSubmatch(episodeLabelNotation(rawEpisode(d, i)))
 		if m == nil {
 			other = append(other, i)
 			continue
@@ -98,43 +106,48 @@ func groupEpisodes(d *searchResult) []episodeGroup {
 	return groups
 }
 
-var cleanEpisodePattern = regexp.MustCompile(`【[^】]*】|第\s*\d+\s*[集话話]`)
+var cleanEpisodePattern = regexp.MustCompile(`【[^】]*】|第\s*[0-9０-９]+\s*[集话話]`)
 var animeCategory = regexp.MustCompile(`(?i)动画|動漫|动漫|anime|アニメ`)
 var episodeNumberPattern = regexp.MustCompile(`\d+`)
 
 func cleanEpisode(t string) string {
 	return strings.Join(strings.Fields(cleanEpisodePattern.ReplaceAllString(t, "")), " ")
 }
-func danmakuNumber(t string, fallback int) int {
+func danmakuEpisode(t string, fallback int) episodeRef {
+	t = episodeLabelNotation(t)
 	if m := seasonEpisodeLabel.FindStringSubmatch(t); m != nil {
-		t = m[2]
+		return episodeRef{season: atoi(m[1]), number: atoi(m[2])}
 	}
 	if n, err := strconv.Atoi(episodeNumberPattern.FindString(t)); err == nil {
-		return n
+		return episodeRef{number: n}
 	}
-	return fallback
+	return episodeRef{number: fallback}
 }
 
 type phoneEpisodeView struct {
-	requestNames  *ui.Signal[bool]
-	watch         *watchPosition
-	history       *episodeHistory
-	identity      string
-	correctionKey string
-	hidden        *ui.Signal[map[int]bool]
-	focus         int
-	correction    *ui.Signal[phoneCorrection]
-	names         *ui.Signal[map[int]string]
-	backdrop      *ui.Signal[string]
-	reverse       *ui.Signal[bool]
-	mode          *ui.Signal[string]
-	group         *ui.Signal[int]
-	groups        []episodeGroup
+	positions         map[int]episodePosition
+	positionsRevision uint64
+	navigation        episodeNavigation
+	progressDetail    *searchResult
+	requestNames      *ui.Signal[bool]
+	watch             *watchPosition
+	history           *episodeHistory
+	identity          string
+	correctionKey     string
+	hidden            *ui.Signal[map[int]bool]
+	focus             int
+	correction        *ui.Signal[phoneCorrection]
+	names             *ui.Signal[map[int]string]
+	backdrop          *ui.Signal[string]
+	reverse           *ui.Signal[bool]
+	mode              *ui.Signal[string]
+	group             *ui.Signal[int]
+	groups            []episodeGroup
 }
 
 func newEpisodeView(d *searchResult, current int) *phoneEpisodeView {
 	groups := groupEpisodes(d)
-	v := &phoneEpisodeView{focus: current, hidden: ui.NewSignalFunc(map[int]bool{}, nil), names: ui.NewSignalFunc(map[int]string{}, nil), backdrop: ui.NewSignal(""), reverse: ui.NewSignal(false), mode: ui.NewSignal(""), group: ui.NewSignal(episodeGroupIndex(groups, current)), groups: groups}
+	v := &phoneEpisodeView{navigation: navigationFor(d), focus: current, hidden: ui.NewSignalFunc(map[int]bool{}, nil), names: ui.NewSignalFunc(map[int]string{}, nil), backdrop: ui.NewSignal(""), reverse: ui.NewSignal(false), mode: ui.NewSignal(""), group: ui.NewSignal(episodeGroupIndex(groups, current)), groups: groups}
 	if current >= 0 {
 		v.watch = newWatchPosition()
 	}
@@ -148,9 +161,38 @@ func episodeGroupIndex(groups []episodeGroup, current int) int {
 	}
 	return 0
 }
+func (v *phoneEpisodeView) next(index, count int, hidden map[int]bool) int {
+	if v == nil {
+		return nextVisible(index, count, hidden)
+	}
+	return nextInSeries(index, count, v.navigation.skips(count, hidden), v.navigation.descending)
+}
+func (v *phoneEpisodeView) previous(index, count int, hidden map[int]bool) int {
+	if v != nil {
+		hidden = v.navigation.skips(count, hidden)
+	}
+	if v != nil && v.navigation.descending {
+		if prev := nextVisible(index, count, hidden); prev < count {
+			return prev
+		}
+		return -1
+	}
+	return previousVisible(index, hidden)
+}
 func (v *phoneEpisodeView) resume(i int) int64 {
 	if v == nil {
 		return 0
+	}
+	if v.progressDetail != nil && i >= 0 {
+		if v.history == nil {
+			return 0
+		}
+		// Resolve reordered lines once for the whole picker, not per button.
+		if v.positions == nil || v.positionsRevision != v.history.revision {
+			v.positions = v.history.episodePositions(v.progressDetail)
+			v.positionsRevision = v.history.revision
+		}
+		return v.positions[i].seconds
 	}
 	return v.history.position(v.identity, i)
 }
@@ -187,22 +229,46 @@ func (c *apiClient) danmakuNames(ctx context.Context, d *searchResult) map[int]s
 	if err != nil {
 		return nil
 	}
-	episodes := out.Bangumi.Episodes
-	byNumber := map[int]string{}
-	for _, ep := range episodes {
-		n := danmakuNumber(ep.EpisodeTitle, -1)
-		if n >= 0 && byNumber[n] == "" {
-			byNumber[n] = ep.EpisodeTitle
+	slots := providerEpisodeSlots(d)
+	season := 0
+	for ref := range slots {
+		if season != 0 && season != ref.season {
+			season = -1 // no safe default for unscoped names
+			break
 		}
+		season = ref.season
 	}
 	names := map[int]string{}
-	for i := range d.Episodes {
-		label := byNumber[danmakuNumber(rawEpisode(d, i), i+1)]
-		if label == "" && i < len(episodes) {
-			label = episodes[i].EpisodeTitle
+	position := 0
+	for _, ep := range out.Bangumi.Episodes {
+		if bonusEpisode(ep.EpisodeTitle) {
+			continue
 		}
-		if name := cleanEpisode(label); name != "" {
-			names[i] = name
+		position++
+		ref := danmakuEpisode(ep.EpisodeTitle, position)
+		if ref.season == 0 {
+			ref.season = season
+		} else if season == 0 && ref.season == phoneSeason(d.Title) {
+			ref.season = 0
+		}
+		slot, ok := slots[ref]
+		if !ok || slot < 0 {
+			continue
+		}
+		// A fractional or split entry is not a title for the entire
+		// episode. Do not let it overwrite another entry with this key.
+		if numberedEpisode(ep.EpisodeTitle) == "" && ambiguousEpisodeLabel(ep.EpisodeTitle) {
+			delete(names, slot)
+			slots[ref] = -1
+			continue
+		}
+		if name := cleanEpisode(ep.EpisodeTitle); name != "" {
+			if prev := names[slot]; prev != "" && prev != name {
+				delete(names, slot)
+				slots[ref] = -1
+				continue
+			}
+			names[slot] = name
 		}
 	}
 	return names
@@ -241,14 +307,13 @@ func (c *apiClient) episodeMetadata(ctx context.Context, d *searchResult, p sett
 	if id > 0 {
 		season := cor.Season
 		if season < 1 {
-			season = phoneSeason(d.Title)
+			season = providerSeason(d)
 		}
-		offset := max(0, cor.Start-1)
-		eps, _ := c.phoneSeasonEpisodes(ctx, id, season, len(d.Episodes)+offset)
+		eps, _ := c.providerSeasonEpisodes(ctx, id, season, cor.Start, d)
 		names = map[int]string{}
 		for _, ep := range eps {
-			if name := cleanEpisode(ep.Name); name != "" && ep.Number > offset {
-				names[ep.Number-1-offset] = name
+			if name := cleanEpisode(ep.Name); name != "" {
+				names[ep.slot] = name
 			}
 		}
 	}
@@ -265,7 +330,7 @@ type episodeNameCache struct {
 }
 
 func episodeNameKey(d *searchResult, p settings, cor phoneCorrection, danmaku bool) string {
-	return phoneKey(d.Source, d.ID, d.Title, d.Year, d.TypeName, d.Class, len(d.Episodes), cor, danmaku, p.DisableBackdrop)
+	return phoneKey(d.Source, d.ID, d.Title, d.Year, d.TypeName, d.Class, len(d.Episodes), d.EpisodeTitles, cor, danmaku, p.DisableBackdrop)
 }
 
 func (a *app) phoneEpisodes(d *searchResult, current int, play bool) *phoneEpisodeView {
@@ -288,6 +353,7 @@ func (a *app) phoneEpisodes(d *searchResult, current int, play bool) *phoneEpiso
 		return v
 	}
 	v.history, v.identity = a.episodeHistory, progressIdentity(d)
+	v.progressDetail = d
 	v.correction = correction
 	// The inline strip uses TVBox labels. Only the extended picker and
 	// detail grid consume extra episode names. Neither needs a backdrop.

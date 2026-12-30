@@ -170,6 +170,15 @@ func readSearchStream(body io.Reader, onSource func([]searchResult)) error {
 	return errors.New("搜索连接提前断开")
 }
 
+func initialSearchQuery(saved settings, platform string) string {
+	// A cold start restores no search results. A prefilled mobile field
+	// would hide the history while leaving the result area empty.
+	if platform == "android" {
+		return ""
+	}
+	return saved.LastQuery
+}
+
 func (a *app) searchHints(onEdit *func()) {
 	pageCtx, stop := context.WithCancel(context.Background())
 	ui.OnCleanup(stop)

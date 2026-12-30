@@ -59,6 +59,7 @@ type androidWatchChoices struct {
 	status        *ui.Signal[string]
 	searching     *ui.Signal[bool]
 	findSources   func()
+	autoSwitch    *androidRecoverySession
 	selectEpisode func(int)
 	chooseSource  func(searchResult)
 }
@@ -157,6 +158,17 @@ func watchChoiceBody(detail *searchResult, index int, sourceTab *ui.Signal[bool]
 						}
 						return "重新查找"
 					}).Style(touchStyle).OnClick(choice.findSources)
+					if r := choice.autoSwitch; r != nil && !r.disabled {
+						stopped := ui.NewSignal(false)
+						ui.Show(func() bool { return !stopped.Get() }, func() {
+							ui.Button("停止本次自动换源").Style(touchStyle).OnClick(func() {
+								r.disabled = true
+								r.previousSource = nil
+								r.quiet()
+								stopped.Set(true)
+							})
+						})
+					}
 				})
 			})
 		})
@@ -307,9 +319,29 @@ func (v *phoneEpisodeView) episodeButtons(d *searchResult, indices []int, curren
 func (v *phoneEpisodeView) episodeCell(d *searchResult, i, current int, names map[int]string, list bool, selectEpisode func(int)) ui.Element {
 	label := episodeLabel(d, i)
 	display := compactEpisode(d, i)
+	badge := ""
 	if list {
-		display = firstNonempty(names[i], fmt.Sprintf("第 %d 集", i+1))
-		label = fmt.Sprintf("第 %d 集 %s", i+1, display)
+		// Provider order can include trailers or run backwards. Use the
+		// array index only for selection, never to override a known title.
+		raw := rawEpisode(d, i)
+		if strings.Contains(label, "://") {
+			label = fmt.Sprintf("第 %d 集", i+1)
+			if bonusEpisode(raw) {
+				label = display
+			}
+		}
+		display = label
+		if name := strings.TrimSpace(names[i]); name != "" && !bonusEpisode(raw) {
+			display = name
+			badge = numberedEpisodeKey(raw)
+			if strings.Contains(badge, "/") {
+				badge = numberedEpisode(raw)
+			}
+			if raw == "" {
+				badge = strconv.Itoa(i + 1)
+			}
+			label += " " + name
+		}
 	}
 	active := i == current
 	if active {
@@ -339,8 +371,8 @@ func (v *phoneEpisodeView) episodeCell(d *searchResult, i, current int, names ma
 	}
 	b.Children(func() {
 		ui.Row().Style(rowStyle, s.Gap(6), s.Justify(s.Center)).Children(func() {
-			if list {
-				ui.Text(strconv.Itoa(i+1)).Style(s.MinWidth(28), s.FontSize(12), s.Padding(5), s.Radius(6), s.TextAlign(s.Center), s.Background(s.RGBA(0, 0, 0, .12)), s.TextColor(color))
+			if badge != "" {
+				ui.Text(badge).Style(s.MinWidth(28), s.FontSize(12), s.Padding(5), s.Radius(6), s.TextAlign(s.Center), s.Background(s.RGBA(0, 0, 0, .12)), s.TextColor(color))
 			}
 			txt := ui.Text(display).Style(s.MaxWidth(s.Fill), s.MinWidth(0), s.FontSize(14), s.SingleLine(true), s.TextColor(color))
 			if list {
@@ -368,13 +400,13 @@ func (a *app) androidWatchPicker(detail *searchResult, index int, open, sourceTa
 				ui.Text(strings.Join(compactPlaybackMeta(androidWatchEpisode(detail, index), searchSource(*detail)), " · ")).
 					Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontWeight(s.Bold))
 			}
-			if index > 0 && !detail.short && choice.selectEpisode != nil {
+			if !detail.short && choice.selectEpisode != nil {
 				ui.Dynamic(func() {
 					var hidden map[int]bool
 					if choice.episodes != nil {
 						hidden = choice.episodes.hidden.Get()
 					}
-					if previous := previousVisible(index, hidden); previous >= 0 {
+					if previous := choice.episodes.previous(index, len(detail.Episodes), hidden); previous >= 0 {
 						ui.Button("上一集").Style(touchStyle).OnClick(func() { choice.selectEpisode(previous) })
 					}
 				})

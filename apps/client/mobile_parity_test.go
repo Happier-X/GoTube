@@ -193,7 +193,7 @@ func TestMobileTVBoxResolution(t *testing.T) {
 	if c.resolveTVBoxEpisode(t.Context(), &d, 2) == nil || calls != 0 {
 		t.Fatal("cross-source TVBox resolution")
 	}
-	if err := c.resolveTVBoxEpisode(context.Background(), &d, 0); err != nil || len(d.qualities) != 1 || d.Episodes[0] != "https://cdn.example/index.m3u8" {
+	if err := c.resolveTVBoxEpisode(context.Background(), &d, 0); err != nil || len(d.qualities[0]) != 1 || d.Episodes[0] != "https://cdn.example/index.m3u8" {
 		t.Fatalf("resolve = %v", err)
 	}
 	if c.resolveTVBoxEpisode(context.Background(), &d, 1) == nil || calls != 1 {

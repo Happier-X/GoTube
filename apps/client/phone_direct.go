@@ -52,7 +52,7 @@ type directCatalog struct {
 	http                      *http.Client
 	slots                     chan struct{}
 	details                   chan struct{}
-	pendingDetails            map[detailRequest]*detailFlight
+	pendingLookups            map[catalogRequest]*catalogFlight
 	mu                        sync.Mutex
 	planWrites                sync.WaitGroup
 	plan                      *cmsPlan
@@ -238,7 +238,7 @@ func (c *apiClient) refreshDirectPlan(ctx context.Context, first, disk *cmsPlan)
 		return
 	}
 	if !enabled || err != nil || plan.Unchanged {
-		d.cancelDetailsLocked()
+		d.cancelLookupsLocked()
 		d.plan = nil
 		clear(d.cache)
 		clear(d.cooldown)
@@ -255,7 +255,7 @@ func (c *apiClient) refreshDirectPlan(ctx context.Context, first, disk *cmsPlan)
 func (c *apiClient) installPlanLocked(plan cmsPlan) *cmsPlan {
 	d := c.direct
 	previous := d.plan
-	d.cancelDetailsLocked()
+	d.cancelLookupsLocked()
 	d.plan = nil
 	d.expires = time.Now().Add(2 * time.Minute)
 	if len(plan.Sources) == 0 && len(plan.ServerPlugins) == 0 {
@@ -357,13 +357,30 @@ func (d *directCatalog) lookup(ctx context.Context, p *cmsPlan, s cmsSite, field
 		return nil, errCMS
 	}
 	if field == "ids" && ctx.Value(spiderPreloadKey{}) == nil {
-		return d.joinDetailLocked(ctx, p, s, value, key, refresh)
+		return d.joinLookupLocked(ctx, p, s, field, value, key, refresh)
+	}
+	// Plugin searches carry a per-scan failure map and a native time budget.
+	// Only ordinary CMS searches can safely share work across scans.
+	if field == "wd" && s.Plugin == nil && !refresh {
+		return d.joinLookupLocked(ctx, p, s, field, value, key, false)
 	}
 	d.mu.Unlock()
 	items, err := d.requestSource(ctx, p, s, field, value)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.finishLookupLocked(ctx, p, s, field, key, refresh, items, err)
+	items, err = d.finishLookupLocked(ctx, p, s, field, key, refresh, items, err)
+	if field == "wd" && refresh && err == nil {
+		// A faster refresh can satisfy the original callers immediately.
+		// Detach the old request before cancelling so it cannot overwrite the cache.
+		r := catalogRequest{p, key}
+		if f := d.pendingLookups[r]; f != nil {
+			delete(d.pendingLookups, r)
+			f.items = cloneCMS(items)
+			f.cancel()
+			close(f.done)
+		}
+	}
+	return items, err
 }
 
 func (d *directCatalog) searchSite(ctx context.Context, p *cmsPlan, site cmsSite, query string, refresh bool) ([]searchResult, error) {

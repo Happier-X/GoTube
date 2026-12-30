@@ -56,7 +56,7 @@ func (c *apiClient) resetSpiderPlan() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.stopWarmLocked()
-		d.cancelDetailsLocked()
+		d.cancelLookupsLocked()
 		d.plan = nil
 		d.lastLine = spiderLinePreference{}
 		d.expires = time.Time{}
@@ -441,6 +441,32 @@ func (d *directCatalog) invokeSpider(ctx context.Context, p *cmsPlan, s cmsSite,
 	return data, err
 }
 
+func singleSpiderDetail(data []byte, id string) ([]cmsVideo, error) {
+	type detail struct {
+		cmsVideo
+		List json.RawMessage `json:"list"`
+	}
+	var root struct {
+		detail
+		Data json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(data, &root) != nil || len(root.List) != 0 {
+		return nil, errSpider
+	}
+	v := root.detail
+	if v.ID == "" {
+		var inner detail
+		if json.Unmarshal(root.Data, &inner) != nil || len(inner.List) != 0 {
+			return nil, errSpider
+		}
+		v = inner
+	}
+	if id == "" || string(v.ID) != id || v.Title == "" || v.Play == "" {
+		return nil, errSpider
+	}
+	return []cmsVideo{v.cmsVideo}, nil
+}
+
 func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, field, value string) ([]searchResult, error) {
 	op := "search"
 	if field == "ids" {
@@ -458,6 +484,9 @@ func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, f
 		return nil, err
 	}
 	list, _, err := decodeCMS([]byte(data))
+	if err != nil && op == "detail" {
+		list, err = singleSpiderDetail([]byte(data), value)
+	}
 	if err != nil {
 		return nil, spiderIssue("reply")
 	}
@@ -484,7 +513,9 @@ func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, f
 		if field == "ids" {
 			flags := strings.Split(v.From, "$$$")
 			var alternatives []spiderLine
-			for line, group := range strings.Split(play, "$$$") {
+			var best episodeCoverage
+			groups := strings.Split(play, "$$$")
+			for line, group := range groups {
 				flag := ""
 				if line < len(flags) {
 					flag = flags[line]
@@ -510,10 +541,16 @@ func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, f
 					eps = append(eps, spiderEpisode{flag, id, pin})
 					titles = append(titles, strings.TrimSpace(name))
 				}
-				if len(eps) > 0 && len(alternatives) < 16 {
+				if len(groups) == 1 {
+					item.spiderEpisodes, item.EpisodeTitles = eps, titles
+					break
+				}
+				score := lineCoverage(flag, titles)
+				if score.main > 0 && len(alternatives) < 16 {
 					alternatives = append(alternatives, spiderLine{titles, eps})
 				}
-				if len(eps) > len(item.spiderEpisodes) {
+				if score.betterThan(best) {
+					best = score
 					item.spiderEpisodes = eps
 					item.EpisodeTitles = titles
 				}
@@ -522,8 +559,8 @@ func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, f
 				continue
 			}
 			item.matchSpiderBackup(alternatives)
+			item.EpisodeTitles = providerTitles(item.EpisodeTitles, item.spiderEpisodes[0].flag)
 			for i := range item.spiderEpisodes {
-				item.EpisodeTitles[i] = firstNonempty(item.EpisodeTitles[i], strconv.Itoa(i+1))
 				item.Episodes = append(item.Episodes, "tvbox-local:"+strconv.Itoa(i))
 			}
 		}
@@ -543,7 +580,7 @@ type spiderLine struct {
 	episodes []spiderEpisode
 }
 
-// Match explicit, unique labels before synthesizing display numbers.
+// Match only explicit, unique labels.
 func uniqueSpiderLabels(titles []string) map[string]int {
 	keys := make(map[string]int, len(titles))
 	line := searchResult{EpisodeTitles: titles}
@@ -698,7 +735,11 @@ func (c *apiClient) resolveSpiderRoutes(ctx context.Context, item *searchResult,
 			d.mu.Lock()
 			defer d.mu.Unlock()
 			if p == d.plan && ctx.Err() == nil {
-				d.recordSpiderLocked(s, err)
+				report := err
+				if _, ok := err.(driveShare); ok {
+					report = spiderIssue("play")
+				}
+				d.recordSpiderLocked(s, report)
 				key := phoneKey(s.Key, ep.pin, "ids", item.ID)
 				entry := d.cache[key]
 				if len(entry.items) == 1 && index < len(entry.items[0].spiderEpisodes) && entry.items[0].spiderEpisodes[index] == ep {
@@ -715,6 +756,21 @@ func (c *apiClient) resolveSpiderRoutes(ctx context.Context, item *searchResult,
 		request, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		err = spiderIssue("play")
+		// Retry a previously parsed quality without calling the plugin again.
+		q := item.spiderQuality
+		item.spiderQuality = spiderQuality{}
+		if start > 0 && start == item.spiderNext && q.available(index) && q.plan == p {
+			c.direct.mu.Lock()
+			sameNetwork := item.spiderEpoch == c.direct.networkEpoch
+			c.direct.mu.Unlock()
+			if sameNetwork {
+				err = c.chooseMedia(request, p, item, index, q.choices, failed)
+				if err != spiderIssue("play") {
+					return err
+				}
+			}
+		}
+		var fallback driveShare
 		for route := start; route <= len(item.spiderBackup); route++ {
 			candidate, ok := item.spiderRoute(index, route)
 			if !ok {
@@ -726,66 +782,167 @@ func (c *apiClient) resolveSpiderRoutes(ctx context.Context, item *searchResult,
 			if !c.spiderEnabled() {
 				return errSpider
 			}
-			var media string
-			media, err = c.spiderMedia(request, p, s, candidate)
+			var choices []mediaChoice
+			choices, err = c.spiderChoices(request, p, s, candidate)
+			if err == nil {
+				err = c.chooseMedia(request, p, item, index, choices, failed)
+			}
+			if fallback.link == "" && (err == spiderIssue("play") || err == spiderIssue("call") || err == spiderIssue("reply")) {
+				fallback, _ = parseDriveShare(candidate.id)
+			}
+			if share, ok := err.(driveShare); ok {
+				if fallback.link == "" {
+					fallback = share
+				}
+				continue
+			}
 			switch err {
 			case spiderIssue("play"), spiderIssue("call"), spiderIssue("reply"):
 				continue
 			case nil:
-				if failed[androidMediaKey(media)] {
-					err = spiderIssue("play")
-					continue
-				}
-				item.Episodes[index] = media
 				item.spiderNext = route + 1
 				return nil
 			default:
 				return err
 			}
 		}
+		if fallback.link != "" {
+			return fallback
+		}
 		return err
 	}
 	return errSpider
 }
 
-func (c *apiClient) spiderMedia(ctx context.Context, p *cmsPlan, s cmsSite, ep spiderEpisode) (string, error) {
-	data, err := c.direct.invokeSpider(ctx, p, s, "play", ep.id, ep.flag)
-	if err != nil {
-		return "", err
-	}
-	var result struct {
-		URL     json.RawMessage `json:"url"`
-		Header  json.RawMessage `json:"header"`
-		Parse   cmsValue        `json:"parse"`
-		Jx      cmsValue        `json:"jx"`
-		PlayURL string          `json:"playUrl"`
-	}
-	if json.Unmarshal([]byte(data), &result) != nil {
-		return "", spiderIssue("play")
-	}
-	rawURL, _ := rawURLField(result.URL)
-	if rawURL == "" {
-		return "", spiderIssue("play")
-	}
-	headers := parseHeaderJSON(result.Header)
-	clean, inline := splitInlineHeaders(rawURL)
-	headers = mergeHeaderMaps(headers, inline)
-	needsParse := (result.Parse != "" && result.Parse != "0") || (result.Jx != "" && result.Jx != "0") || !directVideoLike(clean)
-	if needsParse {
-		parsed, ph := c.jsonParseEpisode(ctx, clean, ep.flag, result.PlayURL, s.Parses, headers)
-		if parsed == "" {
-			if !directVideoLike(clean) || (result.Parse != "" && result.Parse != "0") || (result.Jx != "" && result.Jx != "0") {
-				return "", spiderIssue("play")
-			}
-		} else {
-			clean, headers = parsed, ph
+type spiderPlayback struct {
+	URL     json.RawMessage `json:"url"`
+	Header  json.RawMessage `json:"header"`
+	Headers json.RawMessage `json:"headers"`
+	Parse   cmsValue        `json:"parse"`
+	Jx      cmsValue        `json:"jx"`
+	PlayURL string          `json:"playUrl"`
+}
+
+func (v spiderPlayback) requiresParser() bool {
+	for _, flag := range []cmsValue{v.Parse, v.Jx} {
+		if flag != "" && flag != "0" && flag != "false" {
+			return true
 		}
 	}
-	c.direct.mu.Lock()
-	current := c.direct.plan == p
-	c.direct.mu.Unlock()
-	if !current || ctx.Err() != nil || !c.spiderEnabled() {
-		return "", errSpider
+	return false
+}
+
+func (v spiderPlayback) playbackHeaders() map[string]string {
+	return mergeHeaderMaps(parseHeaderJSON(v.Headers), parseHeaderJSON(v.Header))
+}
+
+type playbackReply struct {
+	urls       []string
+	playURL    string
+	headers    map[string]string
+	needsParse bool
+}
+
+func decodePlayback(data []byte) (playbackReply, bool) {
+	var root struct {
+		spiderPlayback
+		Data json.RawMessage `json:"data"`
 	}
-	return c.preparePlayableMedia(ctx, clean, headers)
+	if json.Unmarshal(data, &root) != nil {
+		return playbackReply{}, false
+	}
+	reply := playbackReply{playURL: root.PlayURL, headers: root.playbackHeaders(), needsParse: root.requiresParser()}
+	// Only the outer envelope can select a parser. An explicit URL always wins.
+	if len(root.URL) == 0 {
+		var inner spiderPlayback
+		if json.Unmarshal(root.Data, &inner) != nil {
+			return playbackReply{}, false
+		}
+		root.URL = inner.URL
+		reply.headers = mergeHeaderMaps(reply.headers, inner.playbackHeaders())
+		reply.needsParse = reply.needsParse || inner.requiresParser()
+	}
+	reply.urls = playbackURLs(root.URL)
+	return reply, len(reply.urls) > 0
+}
+
+type mediaChoice struct {
+	url     string
+	headers map[string]string
+}
+
+// Immutable tail shared by playback snapshots. Never persist signed URLs.
+type spiderQuality struct {
+	plan    *cmsPlan
+	index   int
+	choices []mediaChoice
+}
+
+func (q spiderQuality) available(index int) bool { return q.index == index && len(q.choices) > 0 }
+
+func (reply playbackReply) directChoices(base map[string]string, parsed bool) []mediaChoice {
+	var choices []mediaChoice
+	headers := mergeHeaderMaps(base, reply.headers)
+	for _, raw := range reply.urls {
+		clean, inline := splitInlineHeaders(raw)
+		if _, share := parseDriveShare(clean); share {
+			continue
+		}
+		if cmsEpisodeLink(clean) && (parsed || directVideoLike(clean)) {
+			choices = append(choices, mediaChoice{clean, mergeHeaderMaps(headers, inline)})
+		}
+	}
+	return choices
+}
+
+func (c *apiClient) spiderChoices(ctx context.Context, p *cmsPlan, s cmsSite, ep spiderEpisode) ([]mediaChoice, error) {
+	data, err := c.direct.invokeSpider(ctx, p, s, "play", ep.id, ep.flag)
+	if err != nil {
+		return nil, err
+	}
+	reply, ok := decodePlayback([]byte(data))
+	if !ok {
+		return nil, spiderIssue("play")
+	}
+	if !reply.needsParse {
+		if choices := reply.directChoices(nil, false); len(choices) > 0 {
+			return choices, nil
+		}
+	}
+	clean, inline := splitInlineHeaders(reply.urls[0])
+	if share, ok := parseDriveShare(clean); ok {
+		return nil, share
+	}
+	if directVideoLike(clean) && !cmsEpisodeLink(clean) {
+		return nil, spiderIssue("play")
+	}
+	choices, err := c.jsonParseEpisode(ctx, clean, ep.flag, reply.playURL, s.Parses, mergeHeaderMaps(reply.headers, inline))
+	if len(choices) == 0 && err == nil {
+		err = reply.shareError()
+	}
+	return choices, err
+}
+
+func (c *apiClient) chooseMedia(ctx context.Context, p *cmsPlan, item *searchResult, index int, choices []mediaChoice, failed map[string]bool) error {
+	for i, choice := range choices {
+		if failed[androidMediaKey(choice.url)] {
+			continue
+		}
+		c.direct.mu.Lock()
+		current := c.direct.plan == p
+		c.direct.mu.Unlock()
+		if !current || ctx.Err() != nil || !c.spiderEnabled() {
+			return errSpider
+		}
+		media, err := c.preparePlayableMedia(ctx, choice.url, choice.headers)
+		if err != nil || failed[androidMediaKey(media)] {
+			continue
+		}
+		item.setEpisodeMedia(index, media)
+		if i+1 < len(choices) {
+			item.spiderQuality = spiderQuality{p, index, choices[i+1:]}
+		}
+		return nil
+	}
+	return spiderIssue("play")
 }

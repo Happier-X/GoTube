@@ -51,9 +51,113 @@ func TestPhoneSharedSettings(t *testing.T) {
 		t.Fatal("overwrote broken copy")
 	}
 }
+func TestPhoneVariantAttributes(t *testing.T) {
+	base, _ := url.Parse("https://cdn.example/path/index.m3u8")
+	for _, track := range []string{"AUDIO", "VIDEO", "SUBTITLES"} {
+		text := "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000, " + track + " = \"main, stereo\"\npaired.m3u8"
+		if variants, first := phoneVariants(base, text); len(variants) != 0 || first != "https://cdn.example/path/paired.m3u8" {
+			t.Errorf("%s variant offered without its tracks: %v", track, variants)
+		}
+	}
+	for name, attrs := range map[string]string{
+		"spaces":    " BANDWIDTH = 2000000 , RESOLUTION = 1280x720",
+		"quoted":    `NAME="HD,AUDIO=stereo,BANDWIDTH=1",CODECS="avc1.4d,mp4a.40",RESOLUTION=1280x720,BANDWIDTH=2000000`,
+		"unrelated": `X-AUDIO="stereo",AVERAGE-BANDWIDTH=1000000,RESOLUTION=1280x720,BANDWIDTH=2000000`,
+	} {
+		text := "#EXTM3U\n#EXT-X-STREAM-INF:" + attrs + "\n# comment\n\nquality?id=2&sig=a%2Bb"
+		variants, first := phoneVariants(base, text)
+		if len(variants) != 1 || variants[0].Name != "720p 2000 kbps" || variants[0].URL != first || first != "https://cdn.example/path/quality?id=2&sig=a%2Bb" {
+			t.Errorf("%s: wrong independent variant %v", name, variants)
+		}
+	}
+}
+
+func TestPhonePlaylistBOM(t *testing.T) {
+	base, _ := url.Parse("https://cdn.example/path/index.m3u8")
+	master := "\ufeff#EXTM3U\r\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\r\nmedia.m3u8"
+	if variants, _ := phoneVariants(base, master); len(variants) != 1 {
+		t.Error("BOM hid quality options")
+	}
+	requests := 0
+	speed := liveSpeed(t.Context(), func(ctx context.Context, raw string) (*http.Response, error) {
+		requests++
+		switch raw {
+		case base.String():
+			return updateResponse(200, master), nil
+		case "https://cdn.example/path/media.m3u8":
+			return updateResponse(200, "\ufeff#EXTM3U\nclip.ts"), nil
+		case "https://cdn.example/path/clip.ts":
+			return updateResponse(206, strings.Repeat("a", 2048)), nil
+		}
+		t.Fatal("unexpected URL", raw)
+		return nil, nil
+	}, base.String())
+	if !strings.Contains(speed, "KB/s") || requests != 3 {
+		t.Fatal("BOM prevented segment speed test", speed, requests)
+	}
+}
+
+func TestPhoneVariantEmbeddedAudio(t *testing.T) {
+	base, _ := url.Parse("https://cdn.example/path/master.m3u8")
+	const stream = "#EXT-X-STREAM-INF:BANDWIDTH=2000000, AUDIO = \"main, stereo\"\nmedia.m3u8\n"
+	const embedded = "#EXT-X-MEDIA:GROUP-ID = \"main, stereo\", TYPE = AUDIO, NAME=\"Original\"\n"
+	const external = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"main, stereo\",NAME=\"Dub\",URI=\"dub.m3u8\"\n"
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{embedded + stream, true},
+		{stream + embedded, true},
+		{embedded + stream + external, false},
+		{external + embedded + stream, false},
+		{strings.Replace(embedded, "main, stereo", "other", 1) + stream, false},
+	} {
+		master := "#EXTM3U\n" + tc.body
+		items, _ := phoneVariants(base, master)
+		got, err := parseMoviePlaylist(base, strings.NewReader(master))
+		if (len(items) == 1) != tc.ok || (err == nil) != tc.ok || tc.ok && got.variant != items[0].URL {
+			t.Errorf("standalone=%v, items=%v download=%q err=%v\n%s", tc.ok, items, got.variant, err, master)
+		}
+	}
+}
+
+func TestPhoneVariantPaddedTags(t *testing.T) {
+	base, _ := url.Parse("https://cdn.example/path/master.m3u8")
+	const embedded = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"g:1\",NAME=\"Original\"\n"
+	const external = "#EXT-X-MEDIA \t: TYPE=AUDIO,GROUP-ID=\"g:1\",URI=\"dub.m3u8\"\n"
+	const stream = "#EXT-X-STREAM-INF:BANDWIDTH=3000000,AUDIO=\"g:1\"\nvideo.m3u8\n"
+	const fallback = "#EXT-X-STREAM-INF\t: BANDWIDTH=1000000\nlow.m3u8?sig=x:y\n"
+	for _, body := range []string{fallback, embedded + stream + external + fallback, external + embedded + stream + fallback} {
+		master := "#EXTM3U\n" + body
+		items, _ := phoneVariants(base, master)
+		got, err := parseMoviePlaylist(base, strings.NewReader(master))
+		if err != nil || len(items) != 1 || items[0].URL != "https://cdn.example/path/low.m3u8?sig=x:y" || got.variant != items[0].URL {
+			t.Errorf("items=%v download=%q err=%v\n%s", items, got.variant, err, master)
+		}
+	}
+}
+
+func TestPhoneVariantInvalidDeclarations(t *testing.T) {
+	base, _ := url.Parse("https://cdn.example/master.m3u8")
+	for _, raw := range []string{
+		"#EXTM3U-invalid\n#EXT-X-STREAM-INF:BANDWIDTH=2000000",
+		"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,NAME=\"unclosed,AUDIO = main",
+		"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"\"",
+		"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,BANDWIDTH=1000",
+	} {
+		text := raw + "\nstream.m3u8"
+		if items, _ := phoneVariants(base, text); len(items) != 0 {
+			t.Errorf("unsafe manual variant %v from %s", items, raw)
+		}
+		if _, err := parseMoviePlaylist(base, strings.NewReader(text)); err == nil {
+			t.Errorf("invalid download accepted: %s", raw)
+		}
+	}
+}
+
 func TestPhoneStreamingChoices(t *testing.T) {
 	base, _ := url.Parse("https://cdn.example/path/index.m3u8")
-	text := "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080\nhigh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=10000,AUDIO=\"external\"\nlo.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=10000\nhttp://example.com/a"
+	text := "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080\nhigh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=10000,AUDIO=\"external\"\nlo.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=90000,SUBTITLES=\"captions\"\nsub.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=10000\nhttp://example.com/a"
 	variants, first := phoneVariants(base, text)
 	if len(variants) != 1 || variants[0].URL != "https://cdn.example/path/high.m3u8" || variants[0].Name != "1080p 4000 kbps" || first != variants[0].URL {
 		t.Fatal(variants)

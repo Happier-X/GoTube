@@ -112,6 +112,13 @@ func TestPreparedEpisodeOwnership(t *testing.T) {
 	if p.matches(newAPIClient(c.base, "other"), item, 1) || p.matches(c, item, 0) || p.matches(c, searchResult{Source: "other", ID: "id"}, 1) {
 		t.Fatal("crossed scope")
 	}
+	p.detail.EpisodeTitles = []string{"EP03", "EP02", "EP01"}
+	old := item
+	old.routeEpisode = "EP01"
+	if p.matches(c, old, 1) {
+		t.Fatal("reused wrong preloaded episode after update")
+	}
+	p.detail = item
 	p.state.Error = "failed"
 	if p.matches(c, item, 1) {
 		t.Fatal("accepted broken player")

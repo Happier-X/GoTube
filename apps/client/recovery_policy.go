@@ -116,6 +116,8 @@ func fillIdentity(d, fallback searchResult) searchResult {
 		d.DoubanID = fallback.DoubanID
 	}
 	d.routeEpisode = fallback.routeEpisode
+	d.routeEpisodeSlot = fallback.routeEpisodeSlot
+	d.historyRoute = fallback.historyRoute
 	d.Source, d.ID, d.short = fallback.Source, fallback.ID, fallback.short
 	return d
 }
@@ -124,31 +126,161 @@ func hasPlaybackEpisode(item searchResult, index int) bool {
 	return index >= 0 && index < len(item.Episodes) && strings.TrimSpace(item.Episodes[index]) != ""
 }
 
-var episodeNumber = regexp.MustCompile("^(?:第|EP?|集)?0*([0-9]+)(?:集|话|期)?$")
+var episodeNumber = regexp.MustCompile("^(?:第|EP?|集)?0*([0-9]+)(?:集|话|話|期)?$")
 var seasonEpisode = regexp.MustCompile("^S0*([0-9]+)E0*([0-9]+)$")
 
-func episodeKey(v searchResult, index int) string {
-	label := v.routeEpisode
-	if index >= 0 && index < len(v.EpisodeTitles) {
-		label = firstNonempty(v.EpisodeTitles[index], label)
+const chineseOrdinal = `[一二三四五六七八九十]{1,3}`
+
+var chineseSeasonEpisode = regexp.MustCompile(`^第[\s　]*(\d{1,3}|` + chineseOrdinal + `)[\s　]*季[\s　]*第[\s　]*(\d{1,5}|` + chineseOrdinal + `)[\s　]*[集话話期]`)
+
+// Named drive files may include a year before the season and encoding
+// details after it. Accept one delimited marker and only known quality tags.
+var fileSeasonMarker = regexp.MustCompile(`(?:^|[.\s　_-])(S\d{1,3}E\d{1,5})`)
+var fileQualitySuffix = regexp.MustCompile(`^(?:[.\s　_-]+(?:(?:480|576|720|1080|1440|2160|4320)P|[48]K|WEB-?DL|WEBRIP|BLURAY|HEVC|AVC|[HX]26[45]|HDR(?:10)?|SDR|AAC))*$`)
+var fileEpisodeConflict = regexp.MustCompile(`(?:^|[.\s　_-])(?:` + episodeMarker + `|S\d+|合集|PART[._ -]*\d)(?:$|[.\s　_-])`)
+
+const episodeMarker = `S\s*\d+\s*E\s*\d+|EP?\s*\d+|第?\s*\d+\s*[集话話期]`
+
+const episodeRangeSeparator = `[-~～至到、&＆+＋/／－]`
+
+var titledEpisode = regexp.MustCompile(`^(` + episodeMarker + `)[\s：:　]`)
+var splitEpisodeDigits = regexp.MustCompile(`\d[\s　]+\d`)
+var episodeFraction = regexp.MustCompile(`^\d+/\d+$`)
+var episodePart = regexp.MustCompile(`S\d+E\d+|^(?:第[一二三四五六七八九十百零〇两0-9]+季第|` + episodeMarker + `|(?:\d{1,3})?[上中下](?:集|篇|部|半|[._-]|$)|` +
+	`\d{1,3}(?:(?:` + episodeRangeSeparator + `| )(?:第|EP?)?\d|合集|PART[._-]*\d))`)
+var episodeExtra = regexp.MustCompile(`预告|預告|花絮|片段|片花|番外|彩蛋|特别篇|特別篇|试看|試看|TRAILER|PREVIEW|` +
+	`PART[\s　._-]*\d|[（(【\[][上中下](?:集|篇|部|半)?[）)】\]]|^[上中下](?:集|篇|部|半|[\s　:：._-]|$)|` +
+	`^合集(?:版|$|[\s　:：._-])|^[（(【\[]\d+[/／]\d+[）)】\]]|` +
+	`^(?:` + episodeRangeSeparator + `[\s　]*)?(?:第[一二三四五六七八九十百零〇两]+(?:[集话話期](?:$|[\s　:：])|季[\s　]*第)|(?:第\s*|EP?\s*|S\s*\d+\s*E\s*)?\d)`)
+
+// Fold only the full-width characters used in episode notation. Keep the
+// provider's original titles and slot numbers for display and playback.
+func episodeNotation(label string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '０' && r <= '９' || r == 'Ｅ' || r == 'Ｐ' || r == 'Ｓ' || r == 'ｅ' || r == 'ｐ' || r == 'ｓ' {
+			return r - '０' + '0'
+		}
+		return r
+	}, label)
+}
+
+var ordinalDigit = map[string]string{"一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "六": "6", "七": "7", "八": "8", "九": "9"}
+
+// The pattern supplies either decimal digits or a short Chinese ordinal.
+// Reject ambiguous digit strings such as 一二 rather than guessing.
+func episodeOrdinal(s string) string {
+	if s == "" || s[0] >= '0' && s[0] <= '9' {
+		return s
 	}
-	label = strings.ToUpper(titleKey(label))
+	tens, ones, ok := strings.Cut(s, "十")
+	if !ok {
+		return ordinalDigit[s]
+	}
+	hi, lo := ordinalDigit[tens], ordinalDigit[ones]
+	if tens == "" {
+		hi = "1"
+	}
+	if ones == "" {
+		lo = "0"
+	}
+	if hi == "" || lo == "" {
+		return ""
+	}
+	return hi + lo
+}
+
+// Only convert an explicit season and episode at the start of an episode
+// label. Keep the suffix for preview, split file and range checks.
+func episodeLabelNotation(raw string) string {
+	s := episodeNotation(strings.TrimSpace(raw))
+	if strings.HasPrefix(s, "第") && strings.Contains(s, "季") {
+		if m := chineseSeasonEpisode.FindStringSubmatch(s); m != nil {
+			season, episode := episodeOrdinal(m[1]), episodeOrdinal(m[2])
+			tail := s[len(m[0]):]
+			if season != "" && episode != "" && (tail == "" || tail[0] < '0' || tail[0] > '9') {
+				return "S" + season + "E" + episode + tail
+			}
+		}
+	}
+	return s
+}
+
+func numberedEpisodeKey(raw string) string {
+	label := numberedEpisode(raw)
+	if label == "" {
+		return ""
+	}
 	if m := episodeNumber.FindStringSubmatch(label); m != nil {
 		return m[1]
 	}
 	if m := seasonEpisode.FindStringSubmatch(label); m != nil {
 		return m[1] + "/" + m[2]
 	}
-	return label
+	return ""
+}
+
+func episodeKey(v searchResult, index int) string {
+	raw := episodeLabelForMatch(v, index)
+	if key := numberedEpisodeKey(raw); key != "" {
+		return key
+	}
+	// Removing the separator would make "2 3" collide with episode 23.
+	if splitEpisodeDigits.MatchString(episodeNotation(raw)) {
+		return strings.ToUpper(strings.Join(strings.Fields(raw), " "))
+	}
+	key := strings.ToUpper(titleKey(raw))
+	// Season keys use "season/episode". A provider's literal "2/3"
+	// describes a part or count and must not resolve to S02E03.
+	if episodeFraction.MatchString(key) {
+		return "fraction:" + key
+	}
+	return key
+}
+
+// Positional matches are unsafe when one playlist inserts a trailer
+// before an unnamed episode. Never infer a new slot from this count.
+func extrasBefore(d *searchResult, index int) int {
+	if index <= 0 || d.short || d.live || d.Source == "directplay" {
+		return 0
+	}
+	count := 0
+	for _, title := range d.EpisodeTitles[:min(index, len(d.EpisodeTitles))] {
+		if title != "" && bonusEpisode(title) {
+			count++
+		}
+	}
+	return count
 }
 
 func sameEpisode(a, b searchResult, index int) bool {
+	if !sameEpisodeLabel(a, b, index) {
+		return false
+	}
+	var left, right historyEpisodeSlots
+	return !left.conflicts(&a, episodeLabelForMatch(b, index), index) &&
+		!right.conflicts(&b, episodeLabelForMatch(a, index), index)
+}
+
+func sameEpisodeLabel(a, b searchResult, index int) bool {
 	x, y := episodeKey(a, index), episodeKey(b, index)
+	// A single URL can be a trailer. Neither an unnamed slot nor a
+	// different movie quality label makes it a substitute for the film.
+	if bonusEpisode(episodeLabelForMatch(a, index)) || bonusEpisode(episodeLabelForMatch(b, index)) {
+		return x != "" && x == y
+	}
+	// Unresolved episode markers and split files are not movie quality
+	// labels. Only reuse them when the provider labels agree.
+	if x != y && (episodePart.MatchString(episodeLabelNotation(x)) || episodePart.MatchString(episodeLabelNotation(y))) {
+		return false
+	}
 	if index == 0 && len(a.Episodes) == 1 && len(b.Episodes) == 1 && atoi(x) < 0 && atoi(y) < 0 && !strings.Contains(x+y, "/") {
 		return true
 	}
 	if x != "" && y != "" {
 		return x == y
+	}
+	if extrasBefore(&a, index) != extrasBefore(&b, index) {
+		return false
 	}
 	// With only one explicit number, require it to agree with the slot.
 	label := x + y
@@ -161,7 +293,68 @@ func sameEpisode(a, b searchResult, index int) bool {
 	return true
 }
 
+// Only explicit, unique episode numbers can move across provider slots.
+// Never reorder the provider arrays: playback URLs, plugin tokens and history
+// all use the provider's own index.
+func sourceEpisodeIndex(from, to searchResult, index int) int {
+	if index < 0 {
+		return -1
+	}
+	key := numberedEpisodeKey(episodeLabelForMatch(from, index))
+	if !from.short && !to.short && key != "" {
+		match := -1
+		for i, title := range to.EpisodeTitles {
+			if numberedEpisodeKey(title) != key {
+				continue
+			}
+			if match >= 0 {
+				return -1
+			}
+			match = i
+		}
+		if match >= 0 {
+			return match
+		}
+	}
+	if sameEpisode(from, to, index) {
+		return index
+	}
+	return -1
+}
+
+// A title-only search hit doesn't say where the episode lives. Request the
+// full list in this case so a proxy URL isn't issued for the wrong slot.
+func sourceLookupIndex(from, to searchResult, index int) int {
+	if !from.short && len(to.EpisodeTitles) == 0 && numberedEpisode(episodeLabelForMatch(from, index)) != "" {
+		return -1
+	}
+	return sourceEpisodeIndex(from, to, index)
+}
+
+// A route describes one episode, not every unnamed entry in the list.
+// Label-only comparisons without a provider list intentionally have no slot.
+func (item *searchResult) routeLabel(index int) string {
+	if index < 0 {
+		return ""
+	}
+	if item.routeEpisodeSlot == index+1 || (item.routeEpisodeSlot == 0 && len(item.Episodes) == 0) {
+		return item.routeEpisode
+	}
+	return ""
+}
+
+func episodeLabelForMatch(item searchResult, index int) string {
+	if index >= 0 && index < len(item.EpisodeTitles) {
+		return firstNonempty(item.EpisodeTitles[index], item.routeLabel(index))
+	}
+	return item.routeLabel(index)
+}
+
 func androidSourceCandidates(original searchResult, index int, items []searchResult) []searchResult {
+	return rankedSourceCandidates(original, index, items, false)
+}
+
+func rankedSourceCandidates(original searchResult, index int, items []searchResult, firstVisible bool) []searchResult {
 	if index < 0 || !identifiable(original) {
 		return nil
 	}
@@ -170,9 +363,14 @@ func androidSourceCandidates(original searchResult, index int, items []searchRes
 	for _, v := range items {
 		key := detailPath(v.Source, v.ID)
 		if strings.TrimSpace(v.Source) == "" || v.Source == "directplay" || v.live || v.Source == original.Source ||
-			strings.TrimSpace(v.ID) == "" || seen[key] || !compatibleTitle(original, v) ||
-			(len(v.Episodes) > 0 && !hasPlaybackEpisode(v, index)) || (index < len(v.EpisodeTitles) && !sameEpisode(original, v, index)) {
+			strings.TrimSpace(v.ID) == "" || seen[key] || !compatibleTitle(original, v) {
 			continue
+		}
+		if !firstVisible {
+			target := sourceEpisodeIndex(original, v, index)
+			if (len(v.Episodes) > 0 && !hasPlaybackEpisode(v, target)) || (len(v.EpisodeTitles) > 0 && target < 0) {
+				continue
+			}
 		}
 		seen[key] = true
 		ranked = append(ranked, v)
@@ -185,8 +383,155 @@ func androidSourceCandidates(original searchResult, index int, items []searchRes
 
 func androidManualSources(original searchResult, index int, items []searchResult) []searchResult {
 	return slices.DeleteFunc(androidSourceCandidates(original, index, items), func(v searchResult) bool {
-		return !hasPlaybackEpisode(v, index) || !sameAndroidTitle(original, v)
+		return !hasPlaybackEpisode(v, sourceEpisodeIndex(original, v, index)) || !sameAndroidTitle(original, v)
 	})
+}
+
+func (c androidPlayback) guardSeek() bool {
+	return c.offline || c.recovery != nil
+}
+
+func (c androidPlayback) waitingForDuration(resume int64, duration time.Duration) bool {
+	return duration <= 0 && (c.quality != nil && c.quality.position > 0 ||
+		c.guardSeek() && (resume > 0 || c.recovery != nil && c.recovery.pendingSeek != nil))
+}
+
+// On local TS files MediaPlayer may report seek completion at zero followed
+// immediately by EOF when no later keyframe exists. Paused seeks may
+// instead report the requested time until playback resumes.
+type offlineTailSeek struct {
+	earlyResume bool
+	resetAt     time.Time
+	pausedAt    time.Duration
+	resumeUntil time.Time
+	retryFrom   time.Duration
+}
+
+const (
+	// Allow half a second of margin for the duration reported by the extractor.
+	offlineTailLimit  = 10500 * time.Millisecond
+	offlineFirstRetry = 2500 * time.Millisecond
+	// MediaPlayer can report a few milliseconds instead of exactly zero.
+	offlineResetWindow = 50 * time.Millisecond
+)
+
+// If the last retry would land within the first seek interval, use the
+// start instead. Short TS clips may have no other keyframe. Keep longer
+// videos bounded and use the same range for detection and recovery.
+func offlineTailSpan(duration time.Duration) time.Duration {
+	if duration <= offlineTailLimit+offlineFirstRetry {
+		return duration
+	}
+	return offlineTailLimit
+}
+
+// For an offline seek within the decoder's reset window, seeking to zero
+// reliably restarts the clip even when it has only one keyframe.
+func offlineSeekTarget(to, duration time.Duration) time.Duration {
+	if to > 0 && to <= offlineResetWindow && to < duration {
+		return 0
+	}
+	return to
+}
+
+// A clip with a single keyframe may have no seekable point after the
+// beginning. Only allow restarting longer clips for an early saved resume.
+func newOfflineTailSeek(target time.Duration, resume bool) offlineTailSeek {
+	return offlineTailSeek{earlyResume: resume && target >= time.Second && target <= offlineFirstRetry}
+}
+
+// A near-zero callback is within the normal one-second landing tolerance,
+// but may immediately be followed by a false EOF. Wait for the next tick.
+func (s *offlineTailSeek) landed(position, target time.Duration, resume bool) bool {
+	return s.resetAt.IsZero() && androidSeekLanded(position, target, resume)
+}
+
+// While paused, MediaPlayer can acknowledge the exact target without
+// decoding any frames. The failed seek only becomes visible on Play.
+func (s *offlineTailSeek) pausedLanding(current platformVideoState, target, duration time.Duration) {
+	if current.Ready && !current.Ended && !current.Playing && current.Error == "" &&
+		target > offlineResetWindow && target < duration && duration-target <= offlineTailSpan(duration) &&
+		current.Position == target.Truncate(time.Millisecond) {
+		s.pausedAt = current.Position
+	}
+}
+
+func (s *offlineTailSeek) resume(now time.Time, current platformVideoState, duration time.Duration) {
+	if s.pausedAt == 0 {
+		return
+	}
+	at := s.pausedAt
+	s.pausedAt = 0
+	if !current.Playing && !current.Ended && current.Position == at && at < duration {
+		s.watchPlay(now, at, duration)
+	}
+}
+
+// Each retry also calls Play. It can acknowledge a position before the
+// decoder jumps back to zero. Never cover a real completion at up to 3x.
+func (s *offlineTailSeek) watchPlay(now time.Time, at, duration time.Duration) {
+	if at > offlineResetWindow && at < duration {
+		s.resumeUntil = now.Add(min(150*time.Millisecond, (duration-at)/4))
+	}
+}
+
+func (s *offlineTailSeek) retryNeeded(now time.Time, pending bool, current platformVideoState, target, duration time.Duration) bool {
+	if pending {
+		return s.missed(now, current, target, duration)
+	}
+	if s.resumeUntil.IsZero() {
+		return false
+	}
+	reset := current.Position >= 0 && current.Position <= offlineResetWindow
+	valid := now.Before(s.resumeUntil) && current.Ready && current.Error == ""
+	// mygo emits a state immediately after Play, before MediaPlayer
+	// decodes the first frame. An unchanged position is not progress.
+	if valid && !current.Ended && (reset || current.Position == target.Truncate(time.Millisecond)) {
+		return false
+	}
+	s.resumeUntil = time.Time{}
+	return valid && current.Ended && reset
+}
+
+func (s *offlineTailSeek) missed(now time.Time, current platformVideoState, target, duration time.Duration) bool {
+	reset := s.resetAt
+	s.resetAt = time.Time{}
+	if !current.Ready || current.Error != "" || target <= offlineResetWindow || target >= duration ||
+		(!s.earlyResume && duration-target > offlineTailSpan(duration)) || current.Position < 0 || current.Position > offlineResetWindow {
+		return false
+	}
+	if !current.Ended {
+		s.resetAt = now
+		return false
+	}
+	return !reset.IsZero() && now.Sub(reset) <= min(500*time.Millisecond, (duration-target)/4)
+}
+
+// Keep each retry strictly earlier, even if the file is shorter than a GOP.
+func (s *offlineTailSeek) fallback(target, duration time.Duration) (time.Duration, bool) {
+	if s.earlyResume && target > 0 {
+		*s = offlineTailSeek{retryFrom: target}
+		return 0, true
+	}
+	for _, lead := range []time.Duration{offlineFirstRetry, 5500 * time.Millisecond, offlineTailSpan(duration)} {
+		if to := max(0, duration-lead); to < target {
+			*s = offlineTailSeek{retryFrom: max(s.retryFrom, target)}
+			return to, true
+		}
+	}
+	return 0, false
+}
+
+// Some decoders reset position to zero at EOF. A pending seek to an earlier
+// point must not accept an end notification from the previous position.
+func resolveAndroidSeekEnd(current platformVideoState, target, durationAtSeek time.Duration) (platformVideoState, bool) {
+	if current.Duration <= 0 && durationAtSeek > 0 {
+		current.Duration = durationAtSeek
+	}
+	if current.Duration > 0 {
+		return current, target >= current.Duration || (target > 0 && androidSeekLanded(current.Duration, target, true))
+	}
+	return current, target > 0 && androidSeekLanded(current.Position, target, true)
 }
 
 // A tick outside this window cannot acknowledge the latest seek, even if
@@ -194,4 +539,65 @@ func androidManualSources(original searchResult, index int, items []searchResult
 func androidSeekLanded(position, target time.Duration, resume bool) bool {
 	delta := position - target
 	return !(resume && position <= 0) && delta >= -time.Second && delta <= 2*time.Second
+}
+
+// A deliberate seek, including a restart at zero, takes precedence over
+// the saved position and automatic intro skip when a new player mounts.
+func (c androidPlayback) initialSeek(resume int64, intro, duration time.Duration) (time.Duration, bool) {
+	if c.quality != nil && c.quality.position > 0 && (c.recovery == nil || c.recovery.pendingSeek == nil) {
+		// A quality change continues the same viewing session, even if the
+		// viewer has gone back into the intro. Never seek beyond a shorter cut.
+		if c.quality.position >= duration {
+			return max(0, duration-time.Second), false
+		}
+		return c.quality.position, false
+	}
+	return c.recovery.initialSeek(resume, intro, duration)
+}
+
+func (h *androidRecoveryHooks) initialSeek(resume int64, intro, duration time.Duration) (time.Duration, bool) {
+	if h != nil && h.pendingSeek != nil {
+		target := *h.pendingSeek
+		if target > duration || (target == duration && h.manualDuration > duration) {
+			// A shorter rendition must not accidentally trigger auto-next.
+			return max(0, duration-time.Second), true
+		}
+		return max(0, target), true
+	}
+	to := time.Duration(min(resume, int64(duration/time.Second))) * time.Second
+	if h != nil && resume >= int64(duration/time.Second) && resume > 0 {
+		to = max(0, duration-time.Second)
+	}
+	if intro > to && intro < duration && (h == nil || h.manualTarget == nil || *h.manualTarget >= intro) {
+		to = intro
+	}
+	return to, false
+}
+
+func (h *androidRecoveryHooks) switchPosition(last int64) int64 {
+	if h != nil && h.pendingSeek != nil {
+		return int64(*h.pendingSeek / time.Second)
+	}
+	return last
+}
+
+func (h *androidRecoveryHooks) requestManualSeek(target, duration time.Duration) {
+	h.pendingSeek = &target
+	h.manualTarget = &target
+	h.manualDuration = duration
+}
+
+// Keep an explicitly selected outro visible. A rendition can have a slightly
+// different duration, so honor the choice on either side of a quality switch.
+func (h *androidRecoveryHooks) effectiveOutro(outro, duration time.Duration) time.Duration {
+	if h == nil || h.manualTarget == nil || outro <= 0 {
+		return outro
+	}
+	inside := func(end time.Duration) bool {
+		return end > outro && *h.manualTarget >= end-outro
+	}
+	if inside(h.manualDuration) || inside(duration) {
+		return 0
+	}
+	return outro
 }

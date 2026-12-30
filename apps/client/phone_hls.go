@@ -18,8 +18,10 @@ import (
 // Only ordinary HLS AES-128 with a playlist-provided identity key. Keep the
 // key in memory for this one download. No DRM or license requests.
 type hlsPart struct {
-	raw, key string
-	iv       [aes.BlockSize]byte
+	raw, key      string
+	iv            [aes.BlockSize]byte
+	ticks         int64
+	discontinuity bool
 }
 type playlistKey struct {
 	raw      string
@@ -27,18 +29,20 @@ type playlistKey struct {
 	iv       [aes.BlockSize]byte
 }
 
-var keyAttribute = regexp.MustCompile(`^([A-Z0-9-]+)=("[^"]*"|[^,]+)(,|$)`)
+// Allow padding around separators, but consume quoted URLs as one value.
+// A malformed quoted field must never fall back to an unquoted URI.
+var keyAttribute = regexp.MustCompile(`^[ \t]*([A-Z0-9-]+)[ \t]*=[ \t]*("[^"]*"|[^", \t]+)[ \t]*(,|$)`)
 var errHLSKey = errors.New("播放列表密钥格式不支持或密钥读取失败")
 
 func parsePlaylistKey(base *url.URL, line string) (playlistKey, error) {
 	var key playlistKey
-	if line == "METHOD=NONE" {
+	if name, value, ok := strings.Cut(line, "="); ok && strings.TrimSpace(name) == "METHOD" && strings.TrimSpace(value) == "NONE" {
 		return key, nil
 	}
 	attrs := map[string]string{}
 	for line != "" {
 		a := keyAttribute.FindStringSubmatch(line)
-		if a == nil {
+		if a == nil || a[3] == "," && len(a[0]) == len(line) {
 			return key, errHLSKey
 		}
 		if _, exists := attrs[a[1]]; exists {
@@ -47,7 +51,8 @@ func parsePlaylistKey(base *url.URL, line string) (playlistKey, error) {
 		attrs[a[1]] = strings.Trim(a[2], "\"")
 		line = line[len(a[0]):]
 	}
-	if attrs["METHOD"] != "AES-128" || attrs["URI"] == "" || attrs["KEYFORMAT"] != "" && attrs["KEYFORMAT"] != "identity" {
+	format, specified := attrs["KEYFORMAT"]
+	if attrs["METHOD"] != "AES-128" || attrs["URI"] == "" || specified && format != "identity" {
 		return key, errHLSKey
 	}
 	u, err := base.Parse(attrs["URI"])
@@ -76,8 +81,9 @@ func (k playlistKey) part(raw string, sequence uint64) hlsPart {
 }
 
 type partReader struct {
-	keyURL string
-	block  cipher.Block
+	keyURL   string
+	block    cipher.Block
+	timeline *tsTimeline
 }
 
 func (p *partReader) prepare(ctx context.Context, fetch movieFetch, key string) error {
@@ -123,6 +129,9 @@ func (p *partReader) copyPart(dst io.Writer, src io.Reader, part hlsPart) (int64
 	header, _ := r.Peek(189)
 	if len(header) < 189 || header[0] != 0x47 || header[188] != 0x47 {
 		return 0, errors.New("非完整的 MPEG-TS 分片")
+	}
+	if p.timeline != nil {
+		return p.timeline.copySegment(dst, r, part)
 	}
 	n, err := io.Copy(dst, r)
 	if err != nil || n%188 != 0 {

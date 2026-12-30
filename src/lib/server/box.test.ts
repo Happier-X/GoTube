@@ -384,6 +384,80 @@ it('requires review for a replacement host', () => {
   expect(cfg.SourceConfig[0].api).toMatch(/^https:\/\/site.example/);
 });
 
+it('separates bare site definitions from warehouse links and resolves live shorthand', () => {
+  const preview = parseBox(
+    `[
+    {key:'cms',api:'./vod',url:'./not-a-folder'},
+    {key:'plugin',type:3,api:'csp_Example',jar:'./example.jar'},
+    './folder.json',{sourceUrl:'./folder.json'},'http://127.0.0.1/'
+  ]`,
+    base
+  );
+  expect(preview.folders.map((f) => f.url)).toEqual([
+    'https://site.example/dir/folder.json',
+  ]);
+  expect(preview.rows.map((r) => r.kind)).toEqual(['cms', 'jar']);
+  expect(preview.rows[1].phone?.spider).toBe('Example');
+  const single = parseBox(
+    `{sites:{api:'./vod'},lives:['./live.m3u',{name:'频道',url:'./channel.txt'}]}`,
+    base
+  );
+  expect(single.rows.map((r) => r.url)).toEqual([
+    'https://site.example/dir/vod',
+    'https://site.example/dir/live.m3u',
+    'https://site.example/dir/channel.txt',
+  ]);
+  expect(single.rows[0].key).toBe(
+    parseBox(`{sites:[{api:'./vod'}]}`, base).rows[0].key
+  );
+});
+
+it('reads bare and wrapped video lists without losing large IDs or overriding explicit lists', async () => {
+  const site = {
+    key: 'tb_cms_0123456789abcdefabcd',
+    name: 'demo',
+    api: 'https://site.example/wrapped',
+  };
+  const row = `{"vod_id":1234567890123456789,"vod_name":"剧","vod_play_url":"正片$https://cdn.example/movie.mp4"}`;
+  for (const [body, pages] of [
+    [`\ufeff[${row}]`, 0],
+    [`{"pagecount":2,"data":[${row}]}`, 2],
+    [`{"data":{"pagecount":"3","list":[null,${row}]}}`, 3],
+    [`{"pagecount":4,"data":{"pagecount":7,"list":[${row}]}}`, 4],
+  ] as const) {
+    mock(body);
+    const data = await boxPage(site, 'search', '剧', 1, true, 1000);
+    expect(data.pageCount).toBe(pages);
+    expect(boxVideos(site, data.list)[0]).toMatchObject({
+      id: '1234567890123456789',
+      episodes: ['https://cdn.example/movie.mp4'],
+    });
+  }
+  mock(`{"data":{"class":[{"type_id":1,"type_name":"电影"}]}}`);
+  expect(await boxCategories(site)).toEqual([
+    { id: '1', name: '电影', pid: '0' },
+  ]);
+  mock(`{"list":[],"data":[${row}]}`);
+  expect((await boxPage(site, 'search', '剧', 1, true, 1000)).list).toEqual([]);
+  mock(`{"list":false,"data":[${row}]}`);
+  await expect(boxPage(site, 'search', '剧', 1, true, 1000)).rejects.toThrow();
+});
+
+it('applies address and size checks to short repository and live entries', () => {
+  const invalid = parseBox(`{lives:'http://127.0.0.1/live.m3u'}`, base);
+  expect(invalid.rows[0]).toMatchObject({ kind: 'unknown', url: '' });
+  expect(() =>
+    parseBox(`{urls:['file:///tmp/a','http://10.0.0.1/']}`, base)
+  ).toThrow();
+  const links = Array.from({ length: 200 }, (_, i) => `./${i}.json`);
+  expect(
+    parseBox(JSON.stringify([...links, links[0]]), base).folders
+  ).toHaveLength(200);
+  expect(() =>
+    parseBox(JSON.stringify([...links, './extra.json']), base)
+  ).toThrow('订阅过大');
+});
+
 it('uses TVBox XML categories, distinct pages and existing query parameters', async () => {
   const site = {
     key: 'tb_xml_0123456789abcdefabcd',

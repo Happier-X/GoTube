@@ -2,6 +2,7 @@ import { AdminConfig } from './admin.types';
 
 // 播放记录数据结构
 export interface PlayRecord {
+  episode_label?: string; // 片源提供的分集编号，用于核对换源或排序变化后的进度
   title: string;
   source_name: string;
   cover: string;

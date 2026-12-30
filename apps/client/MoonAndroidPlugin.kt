@@ -253,6 +253,54 @@ class MoonAndroidPlugin : MyGoPlugin {
         }
     }
 
+    private fun pickVideos(reply: PluginReply) {
+        val activity = PluginHost.activity as? ComponentActivity
+            ?: return reply.failure(PluginFailure("NoActivity", "No activity"))
+        lateinit var launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>
+        val observer = object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) {
+                launcher.unregister()
+                reply.failure(PluginFailure("Cancelled", "Activity destroyed"))
+            }
+        }
+        fun cleanup() {
+            activity.lifecycle.removeObserver(observer)
+            launcher.unregister()
+        }
+        launcher = activity.activityResultRegistry.register("moon-video-" + UUID.randomUUID(),
+            ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            cleanup()
+            if (uris.size > 50) {
+                reply.success(JSONObject().put("overflow", true))
+                return@register
+            }
+            Thread {
+                val files = org.json.JSONArray()
+                val resolver = activity.contentResolver
+                for (uri in uris.distinct()) {
+                    if (activity.isDestroyed) return@Thread
+                    if (uri.scheme != "content" || uri.authority.isNullOrBlank() || uri.toString().length > 8192) continue
+                    if (!runCatching { resolver.getType(uri)?.startsWith("video/") == true }.getOrDefault(false)) continue
+                    val column = android.provider.OpenableColumns.DISPLAY_NAME
+                    val title = runCatching {
+                        resolver.query(uri, arrayOf(column), null, null, null)?.use {
+                            if (it.moveToFirst()) it.getString(it.getColumnIndexOrThrow(column)) else null
+                        }
+                    }.getOrNull()
+                    files.put(JSONObject().put("uri", uri.toString()).put("name", title?.take(160).orEmpty()))
+                }
+                activity.runOnUiThread {
+                    reply.success(JSONObject().put("selected", uris.size).put("files", files))
+                }
+            }.start()
+        }
+        activity.lifecycle.addObserver(observer)
+        runCatching { launcher.launch(arrayOf("video/*")) }.onFailure {
+            cleanup()
+            reply.failure(PluginFailure("Unavailable", "No document picker"))
+        }
+    }
+
     private fun pickSubtitle(reply: PluginReply) {
         val activity = PluginHost.activity as? ComponentActivity
             ?: return reply.failure(PluginFailure("NoActivity", "No activity"))
@@ -356,7 +404,7 @@ class MoonAndroidPlugin : MyGoPlugin {
             val hdrs = LinkedHashMap<String, String>()
             val obj = args.optJSONObject("headers")
             obj?.keys()?.forEach { k -> obj.optString(k)?.let { v -> hdrs[k] = v } }
-            val wrapped = MoonMediaRelay.register(raw, hdrs)
+            val wrapped = MoonMediaRelay.register(raw, hdrs, args.optBoolean("adBlock", false))
             if (wrapped != null) reply.success(wrapped) else reply.failure(PluginFailure("Relay", "Relay unavailable"))
             return
         }
@@ -460,6 +508,7 @@ class MoonAndroidPlugin : MyGoPlugin {
                 return
             }
             "saveVideoFrame" -> return saveVideoFrame(reply)
+            "pickVideos" -> return pickVideos(reply)
             "pickSubtitle" -> return pickSubtitle(reply)
             "castSettings", "telegram", "telegramBind", "openLive", "siteLogin" -> return launchAction(method, args, reply)
             "fullscreen" -> setFullscreen(args.optBoolean("enabled"))

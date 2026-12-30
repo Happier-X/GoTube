@@ -29,6 +29,157 @@ func TestBiliGuardExcludesRelatedVideos(t *testing.T) {
 	}
 }
 
+func TestSpiderPrimaryEpisodeCoverage(t *testing.T) {
+	d := newDirectCatalog()
+	site := scanSite("a", "a")
+	p := &cmsPlan{Version: 2, Sources: []cmsSite{site}}
+	d.plan = p
+	for _, tc := range []struct {
+		flags, play, first, backup string
+	}{
+		{"a$$$b", "1$a1#2$a2#3$a3$$$EP02$b2#EP01$b1#3$b3#03$b3d#第4集 预告$preview", "a1", "b1"},
+		{"a$$$b", "EP01$a1#第１話$a1d#EP2$a2$$$1$b1#2$b2", "b1", ""},
+		{"a$$$预告片", "1$a1#2$a2$$$1$t1#2$t2#3$t3", "a1", ""},
+		{"花絮$$$b", "1$t1#2$t2#3$t3$$$1$b1#2$b2", "b1", ""},
+		{"a$$$b", "正片$movie$$$预告片$preview#花絮$extra", "movie", ""},
+		{"a$$$b", "1$a1#2$a2$$$第1集$b1#第2集$b2#第3集预告$extra", "a1", "b1"},
+		{"a$$$b", "1$a1#2$a2$$$第1集$b1#第2集$b2#EP03【预告】$extra", "a1", "b1"},
+		{"a$$$b", "正片$movie$$$预告犯$other#下$part2", "other", ""},
+		{"a$$$b", "1$a1#2$a2$$$S01E01$b1#S02E01$b2#S02E02$b3", "b1", ""},
+		{"a$$$b", "1$a1#2$a2$$$2$b2#1$b1#3$b3", "b2", "a2"},
+		{"a$$$b", "1$a1#2$a2$$$2$b2#1$b1", "a1", "b1"},
+		{"a$$$b", "正片$a$$$上$part1#下$part2", "part1", ""},
+		{"预告片", "预告片$only", "only", ""},
+	} {
+		d.runSpider = func(context.Context, phoneSpider, string, string, string) (string, error) {
+			return `{"vod_id":"1","vod_name":"剧","vod_play_from":"` + tc.flags + `","vod_play_url":"` + tc.play + `"}`, nil
+		}
+		rows, err := d.spiderList(t.Context(), site, p, "ids", "1")
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("%s: %v", tc.play, err)
+		}
+		primary, _ := rows[0].spiderRoute(0, 0)
+		backup, _ := rows[0].spiderRoute(0, 1)
+		if primary.id != tc.first || backup.id != tc.backup {
+			t.Errorf("%s %s: primary %q backup %q", tc.flags, tc.play, primary.id, backup.id)
+		}
+	}
+}
+
+func TestPhoneBonusPickerLabels(t *testing.T) {
+	d := searchResult{EpisodeTitles: []string{"第2集", "第2集预告", "EP02 花絮", "02【试看】", "预告 https://cdn.example/private"}}
+	for i, want := range []string{"2", "预告2", "花絮02", "试看02", "预告"} {
+		if got := compactEpisode(&d, i); got != want {
+			t.Errorf("slot %d: got %q, want %q", i, got, want)
+		}
+	}
+}
+
+func TestPhoneBonusLineFallback(t *testing.T) {
+	d := newDirectCatalog()
+	site := scanSite("b", "b")
+	p := &cmsPlan{Version: 2, Sources: []cmsSite{site}}
+	d.plan = p
+	from := recoveryItem("a")
+	from.Episodes = []string{"https://pan.quark.cn/s/demo"}
+	from.EpisodeTitles = []string{"EP01"}
+	for _, flag := range []string{"预告片", "花絮", "【试看】", "Trailer:private"} {
+		d.runSpider = func(context.Context, phoneSpider, string, string, string) (string, error) {
+			return `{"vod_id":"1","vod_name":"剧","vod_play_from":"` + flag + `","vod_play_url":"1$token"}`, nil
+		}
+		items, err := d.spiderList(t.Context(), site, p, "ids", "1")
+		if err != nil || len(items) != 1 {
+			t.Fatal(err)
+		}
+		v := cmsVideo{From: flag, Play: "1$https://cdn.example/clip.mp4"}
+		xml := cmsVideo{Lines: []cmsLine{{Flag: flag, Play: v.Play}}}
+		for _, item := range []searchResult{items[0], v.result(site), xml.result(site)} {
+			if !hasPlaybackEpisode(item, 0) || sourceEpisodeIndex(from, item, 0) >= 0 || sourceEpisodeIndex(item, from, 0) >= 0 {
+				t.Errorf("line %q treated as full episode: %v", flag, item.EpisodeTitles)
+			}
+			if strings.Contains(rawEpisode(&item, 0), "private") {
+				t.Fatal("exposed plugin flag")
+			}
+		}
+		if items[0].spiderEpisodes[0].flag != flag || items[0].spiderEpisodes[0].id != "token" {
+			t.Fatal("changed plugin inputs")
+		}
+	}
+}
+
+func TestPhoneCMSPrimaryEpisodeCoverage(t *testing.T) {
+	const main = "1$https://cdn.example/a1#2$https://cdn.example/a2"
+	for _, tc := range []struct{ flag, line string }{
+		{"b", "EP02$https://cdn.example/b2#EP01$https://cdn.example/b1#第１集$https://cdn.example/dup"},
+		{"预告片", "1$https://cdn.example/b1#2$https://cdn.example/b2#3$https://cdn.example/b3"},
+		{"b", "1$https://cdn.example/b1#2$https://cdn.example/b2#预告片$https://cdn.example/extra"},
+	} {
+		v := cmsVideo{From: "a$$$" + tc.flag, Play: main + "$$$" + tc.line}
+		got := v.result(cmsSite{})
+		if len(got.Episodes) != 2 || got.Episodes[0] != "https://cdn.example/a1" {
+			t.Errorf("%s: %v", tc.flag, got.Episodes)
+		}
+	}
+}
+
+func TestPhoneCMSXMLLineCoverage(t *testing.T) {
+	data := []byte(`<rss><list><video><id>7</id><name>剧</name><dl>
+		<dd flag="预告片"><![CDATA[1$https://cdn.example/t1#2$https://cdn.example/t2#3$https://cdn.example/t3]]></dd>
+		<dd flag="hls"><![CDATA[第2集$https://cdn.example/two?sig=a%2Bb&v=2#第1集$https://cdn.example/one]]></dd>
+		</dl></video></list></rss>`)
+	rows, _, err := decodeCMS(data)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(err, rows)
+	}
+	got := rows[0].result(cmsSite{})
+	if len(got.Episodes) != 2 || got.Episodes[0] != "https://cdn.example/two?sig=a%2Bb&v=2" || got.EpisodeTitles[0] != "第2集" {
+		t.Fatal(got.Episodes, got.EpisodeTitles)
+	}
+}
+
+func TestPhoneMixedLabelsKeepRealEpisode(t *testing.T) {
+	d := newDirectCatalog()
+	site := scanSite("a", "a")
+	p := &cmsPlan{Version: 2, Sources: []cmsSite{site}}
+	d.plan = p
+	d.runSpider = func(context.Context, phoneSpider, string, string, string) (string, error) {
+		return `{"vod_id":"1","vod_name":"剧","vod_play_from":"a","vod_play_url":"预告$preview#unknown#第2集$two#第1集$one"}`, nil
+	}
+	rows, err := d.spiderList(t.Context(), site, p, "ids", "1")
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
+	}
+	v := cmsVideo{ID: "1", Title: "剧", Play: "预告$https://cdn.example/preview#https://cdn.example/unknown#第2集$https://cdn.example/two#第1集$https://cdn.example/one"}
+	from := searchResult{routeEpisode: "EP02"}
+	for _, item := range []searchResult{rows[0], v.result(cmsSite{Key: "test"})} {
+		if got := sourceEpisodeIndex(from, item, 1); got != 2 {
+			t.Errorf("switch picked %d for %v", got, item.EpisodeTitles)
+		}
+		if got := historyEpisodeLabel(&item, 1); got != "" || strings.Contains(playbackIdentityQuery(item, 1), "episodeLabel=") {
+			t.Errorf("synthetic label used as provider number: %q", got)
+		}
+		if compactEpisode(&item, 1) != "2" {
+			t.Error("missing display fallback")
+		}
+		record := libraryEntry{playRecord: playRecord{Index: 2, EpisodeLabel: "EP02", PlayTime: 76, SaveTime: 1}}
+		if got := (*episodeHistory)(nil).reconcile(&item, record); got.Index != 3 || got.PlayTime != 76 {
+			t.Errorf("resume %v: %d at %v", item.EpisodeTitles, got.Index, got.PlayTime)
+		}
+	}
+}
+
+func TestPhoneUnnamedCMSRetainsSlots(t *testing.T) {
+	v := cmsVideo{ID: "1", Title: "剧", Play: "https://cdn.example/one#https://cdn.example/two"}
+	item := v.result(cmsSite{Key: "a"})
+	if len(item.EpisodeTitles) != 0 || compactEpisode(&item, 1) != "2" || episodeLabel(&item, 1) != "第 2 集" {
+		t.Fatal(item.EpisodeTitles)
+	}
+	record := libraryEntry{playRecord: playRecord{Index: 2, EpisodeLabel: "2", PlayTime: 76, SaveTime: 1}}
+	if got := (*episodeHistory)(nil).reconcile(&item, record); got.Index != 2 || got.PlayTime != 76 {
+		t.Fatal("lost older positional resume", got)
+	}
+}
+
 func TestPluginSearchTracksWorkerLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newAPIClient("https://site.example", "test")
@@ -609,5 +760,56 @@ func TestRemotePluginOnlyUsesAuthorizedPlanKey(t *testing.T) {
 	p.Total = 1
 	if c.installPlanLocked(p) != nil {
 		t.Fatal("accepted conflicting routes")
+	}
+}
+func TestSpiderQualityRecoveryWithoutBackupLine(t *testing.T) {
+	h := newRecoveryHarness(t, func(*http.Request) (*http.Response, error) {
+		t.Error("unexpected server lookup")
+		return updateResponse(500, ""), nil
+	})
+	c := h.client
+	d := newDirectCatalog()
+	c.direct, c.playbackSettings = d, &deviceStore{dir: t.TempDir()}
+	if err := c.playbackSettings.saveSettings(settings{TrustedSpiderSite: c.base}); err != nil {
+		t.Fatal(err)
+	}
+	site := cmsSite{Key: "tb_jar_0123456789abcdefabcd", Plugin: &phoneSpider{Spider: "Example", Jar: "https://cdn.example/test.jar", SHA256: strings.Repeat("a", 64)}}
+	p := c.installPlanLocked(cmsPlan{Version: 1, Sources: []cmsSite{site}})
+	var calls []string
+	d.runSpider = func(ctx context.Context, _ phoneSpider, op, value, flag string) (string, error) {
+		if op == "detail" {
+			return `{"vod_id":"1","vod_name":"剧","vod_year":"2026","vod_play_from":"a","vod_play_url":"1$a1#2$a2"}`, nil
+		}
+		calls = append(calls, value)
+		return `{"data":{"url":["https://127.0.0.1/no.mp4","https://media.example/bad.mp4","https://media.example/bad.mp4#dup","https://media.example/good.mp4"]}}`, nil
+	}
+	list, err := d.spiderList(t.Context(), site, p, "ids", "1")
+	if err != nil || len(list) != 1 {
+		t.Fatal(err)
+	}
+	item := list[0]
+	if err := c.resolvePhoneSpider(t.Context(), &item, 1); err != nil {
+		t.Fatal(err)
+	}
+	if item.spiderQuality.available(0) || !item.spiderQuality.available(1) {
+		t.Fatal("quality not scoped to episode")
+	}
+	if list[0].Episodes[1] != "tvbox-local:1" {
+		t.Errorf("plugin resolved into the original list: %s", list[0].Episodes[1])
+	}
+	h.original, h.identity = item, item
+	h.pending = map[string]bool{}
+	h.tried = map[string]bool{}
+	h.media = map[string]bool{}
+	h.searched = true
+	h.mount(androidResolved{detail: item, media: item.Episodes[1]}, false, time.Now())
+	h.failed(item, "播放器无法打开")
+	h.until(t, time.Second, func() bool { return h.view.detail != nil || h.view.failed })
+	if h.view.media != "https://media.example/good.mp4" || strings.Join(calls, ",") != "a2" || h.position != 76 || !strings.Contains(item.Episodes[1], "bad.mp4") {
+		t.Fatal(calls, h.view, h.position)
+	}
+	h.failed(*h.view.detail, "再次失败")
+	if !h.view.failed || len(calls) != 1 {
+		t.Fatal("line retry loop")
 	}
 }

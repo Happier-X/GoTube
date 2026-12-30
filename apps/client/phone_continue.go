@@ -57,10 +57,12 @@ func (a *app) phoneContinue() {
 		ui.OnCleanup(stop)
 		valid := func() bool { return ctx.Err() == nil && a.api == c && revision == a.historyRevision.Peek() }
 		data := ui.NewSignal[*pageResult[libraryEntry]](nil)
+		pending := a.episodeHistory.historyOverlay()
 		go func() {
 			request, end := context.WithTimeout(ctx, 25*time.Second)
 			defer end()
 			items, err := readLibrary(request, c, playRecordsPath)
+			items, err = pending.display(c, items, err)
 			view.Post(func() {
 				if valid() {
 					data.Set(&pageResult[libraryEntry]{items, err})
@@ -84,6 +86,12 @@ func (a *app) phoneContinue() {
 			}
 			items := result.items
 			if len(items) == 0 {
+				return
+			}
+			if items[0].localOnly {
+				ui.Text("继续观看 · 本机待同步").Style(titleStyle)
+				ui.Button("重新加载").Style(touchStyle).OnClick(func() { reload.Set(reload.Peek() + 1) })
+				a.androidHomeContinueCards(items)
 				return
 			}
 			busy, confirm, problem := ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal("")
@@ -189,7 +197,12 @@ func (a *app) continueShelf(items []libraryEntry, counts *ui.Signal[map[string]i
 			e.TotalEpisodes = max(entry.TotalEpisodes, count.Get())
 			added := max(e.NewEpisodes, e.TotalEpisodes-entry.TotalEpisodes)
 			ui.Box().Style(s.Width(s.Fill)).Children(func() {
-				phoneBadges{source: e.SourceName}.card(e.Title, e.watchLabel(), e.Cover, 3.0/2, e.watchProgress(), open, a.holdCard(item, true, open))
+				phoneBadges{source: e.SourceName}.card(e.Title, e.watchLabel(), e.Cover, 3.0/2, e.watchProgress(), open, a.showCard(item, true, open, func(close func()) {
+					if entry.localOnly {
+						return
+					}
+					a.removeLibraryEntries("移除观看记录", "移除「"+entry.Title+"」的观看记录？", entry.removalKeys(), playRecordsPath, ui.NewSignal(0), ui.NewSignal(false), close)
+				}))
 				if added > 0 {
 					updateBadge(added)
 				}

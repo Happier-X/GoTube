@@ -8,6 +8,82 @@ import (
 	"time"
 )
 
+func TestQualityStartFailureRespectsPause(t *testing.T) {
+	c := androidPlayback{quality: &episodeQuality{play: ui.NewSignal(false)}, picking: ui.NewSignal(false)}
+	if c.canRecoverStart(true) {
+		t.Fatal("failed quality switch triggered automatic source change while paused")
+	}
+	c.quality.play.Set(true)
+	if !c.canRecoverStart(true) || c.canRecoverStart(false) {
+		t.Fatal("only foreground playback should recover automatically")
+	}
+	c.picking.Set(true)
+	if c.canRecoverStart(true) {
+		t.Fatal("automatic change interrupted manual selection")
+	}
+}
+
+func TestQualityProgressOnUnknownEnd(t *testing.T) {
+	c := androidPlayback{quality: &episodeQuality{play: ui.NewSignal(false)}}
+	last := c.rememberProgress(0, videoState{Ready: true, PositionMS: 47908, DurationMS: 80000})
+	last = c.rememberProgress(last, videoState{Ready: true, Ended: true, Checkpoint: true})
+	if last != 47 || c.quality.position != 47908*time.Millisecond {
+		t.Fatalf("end without duration reset position: %ds / %v", last, c.quality.position)
+	}
+	last = c.rememberProgress(last, videoState{Ready: true, Checkpoint: true, DurationMS: 80000})
+	if last != 0 || c.quality.position != 0 {
+		t.Fatal("explicit restart lost")
+	}
+}
+
+func TestQualityResumePrecision(t *testing.T) {
+	chrome := androidPlayback{recovery: &androidRecoveryHooks{}, quality: &episodeQuality{play: ui.NewSignal(false)}}
+	const position = 47908 * time.Millisecond
+	chrome.quality.remember(position.Milliseconds())
+	for i := 0; i < 5; i++ {
+		to, manual := chrome.initialSeek(int64(chrome.quality.position/time.Second), 0, 80*time.Second)
+		if manual || to != position {
+			t.Fatalf("switch %d resumed at %v, want %v", i, to, position)
+		}
+		chrome.quality.remember(to.Milliseconds())
+	}
+	if to, _ := chrome.initialSeek(47, 0, 30*time.Second); to != 29*time.Second {
+		t.Fatalf("shorter rendition resumed at %v", to)
+	}
+	chrome.quality.position = 400 * time.Millisecond
+	if !chrome.waitingForDuration(0, 0) {
+		t.Fatal("subsecond resume lost before duration arrived")
+	}
+	if to, _ := chrome.initialSeek(0, 10*time.Second, time.Minute); to != 400*time.Millisecond {
+		t.Fatalf("intro reapplied on quality change: %v", to)
+	}
+	target := 15 * time.Second
+	chrome.recovery.pendingSeek = &target
+	if to, manual := chrome.initialSeek(0, 0, time.Minute); !manual || to != target {
+		t.Fatalf("pending seek lost: %v", to)
+	}
+}
+
+func TestQualitySwitchKeepsEpisodePlayIntent(t *testing.T) {
+	episode := androidPlayback{quality: &episodeQuality{play: ui.NewSignal(true)}}
+	episode.playIntent().Set(false)
+	if episode.playIntent().Peek() {
+		t.Fatal("changing quality resumed a paused episode")
+	}
+	next := androidPlayback{quality: &episodeQuality{play: ui.NewSignal(true)}}
+	if !next.playIntent().Peek() {
+		t.Fatal("pause carried into next episode")
+	}
+	episode.playIntent().Set(true)
+	if !episode.playIntent().Peek() {
+		t.Fatal("changing quality interrupted playback")
+	}
+	episode.follow = ui.NewSignal(roomVideo{Playing: false})
+	if episode.playIntent().Peek() {
+		t.Fatal("room pause was ignored")
+	}
+}
+
 func TestCinemaScreen(t *testing.T) {
 	for _, sz := range [][2]int{{320, 640}, {390, 844}, {780, 390}} {
 		w, h := float32(sz[0]), float32(sz[1])

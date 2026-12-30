@@ -23,6 +23,12 @@ function object(v: unknown): v is Dict {
 function list(v: unknown) {
   return Array.isArray(v) ? v.filter(object) : [];
 }
+function links(v: unknown): Dict[] {
+  const values = Array.isArray(v) ? v : [v];
+  return values
+    .map((entry) => (typeof entry === 'string' ? { url: entry } : entry))
+    .filter(object);
+}
 function str(v: unknown) {
   return typeof v === 'string' ? v.trim() : '';
 }
@@ -110,6 +116,7 @@ export function parseBox(
   identity = base
 ): BoxPreview {
   const folders: BoxPreview['folders'] = [];
+  const folderUrls = new Set<string>();
   const rows: BoxRow[] = [];
   const seen = new Set<string>();
   function add(
@@ -130,15 +137,24 @@ export function parseBox(
     return { folders, rows };
   }
   const json = parseDoc(raw);
-  const root = Array.isArray(json) ? { urls: json } : json;
+  // A bare array can mix repository links and inline site definitions.
+  // Never follow a site's auxiliary URL as another repository.
+  const root: unknown = Array.isArray(json)
+    ? {
+        sites: json.filter((v) => object(v) && 'api' in v),
+        urls: json.filter((v) => !object(v) || !('api' in v)),
+      }
+    : json;
   if (!object(root)) throw new Error('需要 TVBox 配置或直播列表');
   for (const folder of [
-    ...list(root.storeHouse),
-    ...list(root.urls),
-    ...list(root.warehouses),
+    ...links(root.storeHouse),
+    ...links(root.urls),
+    ...links(root.warehouses),
   ]) {
     const url = endpoint(folder.url ?? folder.sourceUrl, base);
-    if (url && url !== identity && !folders.some((f) => f.url === url))
+    if (url && url !== identity && !folderUrls.has(url)) {
+      if (folders.length >= 200) throw new Error('订阅过大，请分仓导入');
+      folderUrls.add(url);
       folders.push({
         url,
         name: (
@@ -147,8 +163,11 @@ export function parseBox(
           new URL(url).hostname
         ).slice(0, 100),
       });
+    }
   }
-  for (const site of list(root.sites)) {
+  const sites =
+    object(root.sites) && 'api' in root.sites ? [root.sites] : list(root.sites);
+  for (const site of sites) {
     const api = str(site.api),
       ext = str(site.ext),
       id = str(site.key) || api;
@@ -237,7 +256,7 @@ export function parseBox(
         str(site.key) ? identity + '\n' + str(site.key) : url
       );
   }
-  for (const live of list(root.lives)) {
+  for (const live of links(root.lives)) {
     const url = endpoint(live.url, base);
     const ua = str(live.ua);
     if (url)
@@ -262,8 +281,7 @@ export function parseBox(
   }
   if (!rows.length && !folders.length)
     throw new Error('订阅中没有可识别的仓库或源');
-  if (rows.length > 1000 || folders.length > 200)
-    throw new Error('订阅过大，请分仓导入');
+  if (rows.length > 1000) throw new Error('订阅过大，请分仓导入');
   const parses = cleanBoxParses(root.parses);
   return { folders, rows, ...(parses.length ? { parses } : {}) };
 }

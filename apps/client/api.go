@@ -54,11 +54,14 @@ type searchResult struct {
 	spiderEpisodes          []spiderEpisode
 	spiderBackup            [2][]spiderEpisode
 	spiderNext              int
+	spiderQuality           spiderQuality
 	spiderPreferred         int
 	spiderEpoch             uint64
 	aggregate               bool
 	routeEpisode            string
-	qualities               []streamQuality
+	routeEpisodeSlot        int // one-based, zero for a label-only lookup
+	historyRoute            bool
+	qualities               map[int][]streamQuality
 	skip                    *skipConfig
 	short                   bool
 	live                    bool
@@ -95,6 +98,7 @@ type loginResult struct {
 // playRecord 是 PlayRecord 的首版子集，字段来源 src/lib/types.ts:4-22；
 // key 由 source + "+" + id 组成，来源 src/lib/db.client.ts:657-659。
 type playRecord struct {
+	EpisodeLabel  string  `json:"episode_label,omitempty"`
 	LiveOrigin    string  `json:"origin,omitempty"`
 	IsShort       bool    `json:"is_duanju,omitempty"`
 	Title         string  `json:"title"`
@@ -161,6 +165,8 @@ type apiClient struct {
 	token            string
 	renewMu          sync.Mutex
 	historyMu        sync.Mutex
+	historyProgress  *historyProgress
+	historyRead      uint64
 	historyTail      chan struct{}
 	playbackSettings sessionStore
 	// onRenew 在续期拿到新 token 后调用，用来把新会话写回本地存储；可为 nil。
@@ -170,6 +176,8 @@ type apiClient struct {
 // Reserve mutation order before starting background work.
 func (c *apiClient) queueHistoryMutation(mutate func() error) func() error {
 	c.historyMu.Lock()
+	c.historyProgress = nil
+	c.historyRead++
 	previous := c.historyTail
 	done := make(chan struct{})
 	c.historyTail = done
@@ -251,6 +259,10 @@ func (c *apiClient) setToken(token string) {
 	c.mu.Lock()
 	c.token = token
 	c.mu.Unlock()
+	c.historyMu.Lock()
+	c.historyProgress = nil
+	c.historyRead++
+	c.historyMu.Unlock()
 }
 
 func (c *apiClient) login(ctx context.Context, username, password string) (loginResult, error) {

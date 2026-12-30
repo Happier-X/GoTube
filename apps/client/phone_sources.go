@@ -24,12 +24,13 @@ type manualSwitch struct {
 
 func (c *apiClient) rememberSwitch(from, to searchResult, index int) {
 	c.pendingSwitch = nil
+	target := sourceEpisodeIndex(from, to, index)
 	if from.short || from.live || from.Source == to.Source || !sameAndroidTitle(from, to) ||
-		!sameEpisode(from, to, index) || !c.inPlaybackScope(from.Source, false) || !c.inPlaybackScope(to.Source, false) {
+		target < 0 || !c.inPlaybackScope(from.Source, false) || !c.inPlaybackScope(to.Source, false) {
 		return
 	}
 	c.pendingSwitch = &manualSwitch{
-		target: to.Source, id: to.ID, index: index, at: time.Now(),
+		target: to.Source, id: to.ID, index: target, at: time.Now(),
 		previous: searchResult{Source: from.Source, ID: from.ID, SourceName: from.SourceName, Title: from.Title, Year: from.Year, DoubanID: from.DoubanID},
 	}
 }
@@ -40,6 +41,9 @@ func (c *apiClient) rememberHistoryLine(entry libraryEntry, history []libraryEnt
 	c.historyLine = nil
 	if entry.Index < 1 || entry.IsShort || !c.inPlaybackScope(entry.Source, false) {
 		return
+	}
+	if entry.group != nil {
+		history = entry.olderSources()
 	}
 	target := searchResult{Title: entry.Title, Year: entry.Year}
 	for _, v := range history {
@@ -127,7 +131,12 @@ func (r *androidRecoverySession) lookupManual(item searchResult, index int, refr
 	if !special && item.ID != "" && item.Source == last.source && item.ID == last.id && recent(time.Now(), last.at, time.Minute) {
 		cached := matches(last.rows)
 		shown = mergeSearchResults(shown, cached)
-		if prior == nil && !refresh && len(cached) > 0 && len(cached) == len(last.rows) {
+		// A previous line already verified for this episode need not force
+		// another full search. Selecting it still resolves playback afresh.
+		if !refresh && len(cached) > 0 && len(cached) == len(last.rows) && (prior == nil ||
+			slices.ContainsFunc(cached, func(v searchResult) bool {
+				return v.Source == prior.Source && v.ID == prior.ID && sameAndroidTitle(v, *prior)
+			})) {
 			r.rows = mergeSearchResults(r.rows, cached)
 			publish(manualResult{rows: shown, done: true})
 			cancel()
@@ -172,13 +181,13 @@ func (r *androidRecoverySession) lookupManual(item searchResult, index int, refr
 						continue
 					}
 					check, done := context.WithTimeout(work, 5*time.Second)
-					d, e := client.playableDetail(check, v.Source, v.ID, refresh, index)
+					d, e := client.playableDetail(check, v.Source, v.ID, refresh, sourceLookupIndex(item, v, index))
 					done()
 					if e != nil || work.Err() != nil || (d.Source != "" && d.Source != v.Source) || (d.ID != "" && d.ID != v.ID) {
 						continue
 					}
 					d = fillIdentity(d, v)
-					if compatibleTitle(v, d) && sameAndroidTitle(item, d) && sameEpisode(item, d, index) && hasPlaybackEpisode(d, index) {
+					if compatibleTitle(v, d) && sameAndroidTitle(item, d) && hasPlaybackEpisode(d, sourceEpisodeIndex(item, d, index)) {
 						accept([]searchResult{d})
 					}
 				}
@@ -214,7 +223,16 @@ func (r *androidRecoverySession) lookupManual(item searchResult, index int, refr
 				client.lastManual = manualSnapshot{item.Source, item.ID, time.Now(), fresh}
 			}
 			if refresh && err == nil {
-				// A successful explicit refresh supersedes previously found sources.
+				// Remove stale choices from the session too, or reopening the
+				// picker will merge them back into the refreshed list.
+				replaced := make(map[string]bool, len(shown))
+				for _, v := range shown {
+					replaced[detailPath(v.Source, v.ID)] = true
+				}
+				kept := slices.DeleteFunc(slices.Clone(r.rows), func(v searchResult) bool {
+					return replaced[detailPath(v.Source, v.ID)]
+				})
+				r.rows = mergeSearchResults(kept, fresh)
 				shown = fresh
 			}
 			publish(manualResult{rows: shown, done: true, err: err})

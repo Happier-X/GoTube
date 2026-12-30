@@ -129,6 +129,9 @@ func firstNonempty(values ...string) string {
 }
 
 type libraryEntry struct {
+	localOnly   bool
+	shiftedSlot bool // Unnumbered position after extras, valid only for this source.
+	group       *historySources
 	Remarks     string `json:"vod_remarks"`
 	NewEpisodes int    `json:"new_episodes"`
 	playRecord
@@ -179,13 +182,32 @@ func (entry libraryEntry) watchProgress() float64 {
 	return min(1, max(0, entry.PlayTime/entry.TotalTime))
 }
 
+// Display episode numbers never replace provider indices in navigation.
+func (entry libraryEntry) watchEpisodeNumber() int {
+	if !entry.IsShort {
+		if m := episodeNumber.FindStringSubmatch(numberedEpisode(entry.EpisodeLabel)); m != nil && len(m[1]) <= 5 {
+			if n := atoi(m[1]); n > 0 {
+				return n
+			}
+		}
+	}
+	return entry.Index
+}
+
+func (entry libraryEntry) watchEpisodeLabel() string {
+	if label := numberedEpisode(entry.EpisodeLabel); !entry.IsShort && seasonEpisode.MatchString(label) {
+		return label
+	}
+	return fmt.Sprintf("第 %d 集", entry.watchEpisodeNumber())
+}
+
 func (entry libraryEntry) watchLabel() string {
 	position := clock(entry.resumeSeconds() * 1000)
 	if entry.Index <= 0 {
 		return position
 	}
-	episode := fmt.Sprintf("第 %d 集", entry.Index)
-	if entry.TotalEpisodes >= entry.Index {
+	episode := entry.watchEpisodeLabel()
+	if entry.TotalEpisodes >= entry.watchEpisodeNumber() {
 		episode += fmt.Sprintf(" / %d 集", entry.TotalEpisodes)
 	}
 	return episode + " · " + position
@@ -204,7 +226,14 @@ func readScopedLibrary(ctx context.Context, client *apiClient, path string, live
 	if special && !client.scope.enabled() {
 		return nil, errSpecialDisabled
 	}
+	var read uint64
 	if path == playRecordsPath {
+		if !special {
+			client.historyMu.Lock()
+			client.historyRead++
+			read = client.historyRead
+			client.historyMu.Unlock()
+		}
 		if err := client.waitHistoryMutations(ctx); err != nil {
 			return nil, err
 		}
@@ -221,15 +250,15 @@ func readScopedLibrary(ctx context.Context, client *apiClient, path string, live
 			entries = append(entries, *entry)
 		}
 	}
-	slices.SortFunc(entries, func(a, b libraryEntry) int {
-		if a.SaveTime != b.SaveTime {
-			if a.SaveTime > b.SaveTime {
-				return -1
-			}
-			return 1
+	sortHistory(entries)
+	if read != 0 && ctx.Err() == nil {
+		snapshot := indexProgress(entries)
+		client.historyMu.Lock()
+		if read == client.historyRead {
+			client.historyProgress = snapshot
 		}
-		return strings.Compare(a.Source+"+"+a.ID, b.Source+"+"+b.ID)
-	})
+		client.historyMu.Unlock()
+	}
 	return entries, nil
 }
 
@@ -343,4 +372,16 @@ func isDirectVideoFile(path string) bool {
 		return true
 	}
 	return false
+}
+
+func sortHistory(entries []libraryEntry) {
+	slices.SortFunc(entries, func(a, b libraryEntry) int {
+		if a.SaveTime != b.SaveTime {
+			if a.SaveTime > b.SaveTime {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Source+"+"+a.ID, b.Source+"+"+b.ID)
+	})
 }

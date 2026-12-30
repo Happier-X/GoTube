@@ -14,7 +14,7 @@ func TestPlaybackTimingIncludesRecovery(t *testing.T) {
 		c := newAPIClient("https://site.example", "test")
 		c.switchNetwork("wifi")
 		r := &androidRecoverySession{client: c, original: recoveryItem("primary"), startupSince: time.Now(),
-			show: func(androidPlayAttempt) {}, notify: func(string) {},
+			show:  func(androidPlayAttempt) {},
 			tried: map[string]bool{}, media: map[string]bool{},
 		}
 		time.Sleep(2 * time.Second)
@@ -72,7 +72,7 @@ func TestIgnoreInterruptedPlaybackTiming(t *testing.T) {
 func TestPlaybackFailureTiming(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newAPIClient("https://site.example", "test")
-		r := &androidRecoverySession{client: c, original: recoveryItem("a"), active: func() bool { return true }, show: func(androidPlayAttempt) {}, notify: func(string) {}}
+		r := &androidRecoverySession{client: c, original: recoveryItem("a"), active: func() bool { return true }, show: func(androidPlayAttempt) {}}
 		r.startupSince = time.Now()
 		time.Sleep(time.Second)
 		r.finishFailure("无地址")

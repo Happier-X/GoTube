@@ -6,6 +6,7 @@ package main
 // 口径：token 只落本地，不打印、不进日志、不拼进错误文案。
 
 import (
+	"crypto/cipher"
 	"encoding/json"
 	"errors"
 	"log"
@@ -103,7 +104,8 @@ type sessionStore interface {
 }
 
 type deviceStore struct {
-	dir string
+	historyCards cipher.AEAD
+	dir          string
 }
 
 func newDeviceStore() *deviceStore {
@@ -112,7 +114,11 @@ func newDeviceStore() *deviceStore {
 		log.Printf("读取应用数据目录失败，设置与会话将不保存：%v", err)
 		return &deviceStore{}
 	}
-	return &deviceStore{dir: dir}
+	store := &deviceStore{dir: dir}
+	if runtime.GOOS == "android" {
+		store.historyCards = deviceHistoryCipher()
+	}
+	return store
 }
 
 func (d *deviceStore) settingsPath() string {

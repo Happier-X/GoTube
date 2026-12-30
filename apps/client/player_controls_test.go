@@ -8,6 +8,83 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestAndroidScrubEnd(t *testing.T) {
+	a := &app{fullscreen: ui.NewSignal(false)}
+	state := ui.NewSignal(platformVideoState{Ready: true, Playing: true, Duration: time.Minute})
+	dragging := ui.NewSignal(false)
+	progress := ui.NewSignal(.95)
+	var send func(platformVideoState)
+	var ends, interrupted, errors, seeks int
+	tester := newTestUI(t, func() {
+		var seek func(time.Duration)
+		send, seek = watchAndroidScrubEnd(dragging, func(current platformVideoState) {
+			if current.Error != "" {
+				errors++
+			} else if current.Ended {
+				ends++
+			}
+		}, func(time.Duration) { seeks++ }, func() { interrupted++ })
+		a.androidVideoControls(nil, androidPlayback{}, false, state, ui.NewSignal(""), progress,
+			ui.NewSignal(true), dragging, ui.NewSignal(0), nil, nil, func() {}, func(int) {},
+			func() { seek(time.Duration(progress.Peek() * float64(time.Minute))) }, 10, func(int64) {})
+	}, 390, 844)
+	defer tester.Close()
+	slider, ok := tester.Find("播放进度")
+	if !ok {
+		t.Fatal("missing slider")
+	}
+	at := ui.Point{X: slider.X + slider.W/3, Y: slider.Y + slider.H/2}
+	end := platformVideoState{Ready: true, Duration: time.Minute, Ended: true}
+	tester.FingerDown(at)
+	send(end)
+	send(end)
+	if !dragging.Peek() || ends != 0 {
+		t.Fatal("completion published before release", dragging.Peek(), ends)
+	}
+	tester.FingerUp(at)
+	if interrupted != 1 || ends != 0 || seeks != 1 {
+		t.Fatal("rewind lost to auto-next", interrupted, ends)
+	}
+	tester.FingerDown(at)
+	send(end)
+	send(end)
+	tester.FingerCancel()
+	if ends != 1 || interrupted != 1 {
+		t.Fatal("cancel must deliver exactly one completion", ends, interrupted)
+	}
+	tester.FingerDown(at)
+	send(end)
+	send(platformVideoState{Ended: true, Error: "decoder"})
+	if errors != 1 {
+		t.Fatal("decoder error hidden")
+	}
+	tester.FingerCancel()
+	if ends != 1 {
+		t.Fatal("stale completion after decoder error")
+	}
+	right := ui.Point{X: slider.X + slider.W - 1, Y: at.Y}
+	tester.FingerDown(right)
+	send(end)
+	tester.FingerUp(right)
+	if ends != 2 || interrupted != 1 || seeks != 1 {
+		t.Fatal("release at end should finish once without restarting", ends, interrupted, seeks)
+	}
+	// A horizontal swipe on the picture must have the same precedence as
+	// the slider, including when the last frame arrives during the preview.
+	tester.Advance(5 * time.Second)
+	tester.Touch(1, ui.TouchBegan, ui.Point{X: 300, Y: 90})
+	tester.Touch(1, ui.TouchMoved, ui.Point{X: 120, Y: 90})
+	send(end)
+	tester.Touch(1, ui.TouchEnded, ui.Point{X: 120, Y: 90})
+	if dragging.Peek() || ends != 2 || interrupted != 2 || seeks != 2 || progress.Peek() >= 1 {
+		t.Fatal("horizontal rewind lost to auto-next", ends, interrupted, seeks, progress.Peek())
+	}
+	send(end)
+	if ends != 3 {
+		t.Fatal("normal completion blocked")
+	}
+}
+
 func TestAndroidPlaybackControlsTouch(t *testing.T) {
 	a := &app{fullscreen: ui.NewSignal(false)}
 	state := ui.NewSignal(platformVideoState{Ready: true, Playing: true, Duration: 2 * time.Minute})
@@ -114,10 +191,11 @@ func TestAndroidFullscreenPickerKeepsPlaybackRoute(t *testing.T) {
 	sources := ui.NewSignalFunc([]searchResult{{Source: "alternate", SourceName: "备用片源"}}, nil)
 	var episode int
 	var source string
+	session := &androidRecoverySession{previousSource: detail}
 	tester := newTestUI(t, func() {
 		a.fullscreenBackShortcut("android")
 		a.androidWatchPicker(detail, 0, open, ui.NewSignal(false), androidWatchChoices{
-			sources: sources, status: ui.NewSignal(""), searching: ui.NewSignal(false), findSources: func() {},
+			autoSwitch: session, sources: sources, status: ui.NewSignal(""), searching: ui.NewSignal(false), findSources: func() {},
 			selectEpisode: func(index int) { episode = index; open.Set(false) },
 			chooseSource:  func(item searchResult) { source = item.Source; open.Set(false) },
 		})
@@ -140,6 +218,10 @@ func TestAndroidFullscreenPickerKeepsPlaybackRoute(t *testing.T) {
 	open.Set(true)
 	tester.Advance(time.Millisecond)
 	click("换源")
+	click("停止本次自动换源")
+	if !session.disabled || session.previousSource != nil || !open.Peek() {
+		t.Fatal("stopping automatic switching must preserve manual selection")
+	}
 	click("备用片源")
 	if source != "alternate" || open.Peek() || !a.fullscreen.Peek() {
 		t.Fatal("source choice should close the panel and preserve fullscreen")

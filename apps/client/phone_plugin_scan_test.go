@@ -15,13 +15,20 @@ func scanSite(key, jar string) cmsSite {
 }
 
 func TestSeasonLookupOnlyBroadensMissingSeasonRecovery(t *testing.T) {
-	for _, mode := range []string{"recovery", "normal", "hit", "subtitle", "wrong season"} {
+	for _, mode := range []string{"recovery", "normal", "hit", "subtitle", "wrong season", "spaced", "fullwidth"} {
 		t.Run(mode, func(t *testing.T) {
 			c := newAPIClient("https://site.example", "test")
 			c.direct = newDirectCatalog()
 			p := &cmsPlan{Version: 2, Sources: []cmsSite{scanSite("a", "a")}}
 			c.direct.plan = p
 			query := "人生一串 第四季"
+			wantTitle := "人生一串第四季"
+			if mode == "spaced" {
+				query = "人生一串 第 四　季"
+			}
+			if mode == "fullwidth" {
+				query, wantTitle = "人生一串 第４季", "人生一串第４季"
+			}
 			if mode == "subtitle" {
 				query += " 特辑"
 			}
@@ -32,7 +39,7 @@ func TestSeasonLookupOnlyBroadensMissingSeasonRecovery(t *testing.T) {
 					return `{"list":[{"vod_name":"人生一串第四季","vod_id":"4"}]}`, nil
 				}
 				if value == "人生一串" {
-					return `{"list":[{"vod_name":"人生一串第三季","vod_id":"3"},{"vod_name":"人生一串第四季","vod_id":"4"}]}`, nil
+					return `{"list":[{"vod_name":"人生一串第三季","vod_id":"3"},{"vod_name":"` + wantTitle + `","vod_id":"4"}]}`, nil
 				}
 				if mode == "wrong season" {
 					return `{"list":[{"vod_name":"人生一串第三季","vod_id":"3"}]}`, nil
@@ -46,16 +53,13 @@ func TestSeasonLookupOnlyBroadensMissingSeasonRecovery(t *testing.T) {
 			var got []searchResult
 			err := c.hybridSearch(ctx, p, query, false, false, true, func(rows []searchResult) { got = append(got, rows...) })
 			wantCalls, wantHits := 1, 0
-			if mode == "recovery" {
-				wantCalls = 2
-			}
-			if mode == "recovery" || mode == "hit" {
+			if mode == "hit" {
 				wantHits = 1
 			}
-			if mode == "wrong season" {
+			if mode == "recovery" || mode == "wrong season" || mode == "spaced" || mode == "fullwidth" {
 				wantCalls, wantHits = 2, 1
 			}
-			if err != nil || len(calls) != wantCalls || len(got) != wantHits || len(got) > 0 && got[len(got)-1].Title != "人生一串第四季" {
+			if err != nil || len(calls) != wantCalls || len(got) != wantHits || len(got) > 0 && got[len(got)-1].Title != wantTitle {
 				t.Fatal(err, calls, got)
 			}
 		})

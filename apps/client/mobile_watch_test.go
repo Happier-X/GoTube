@@ -536,3 +536,206 @@ func TestWatchPendingLocalProgress(t *testing.T) {
 		t.Fatal(h.index, h.position, h.view)
 	}
 }
+
+func TestWatchResumeUnsafeEarlyBackup(t *testing.T) {
+	for _, mode := range []string{"shifted", "trailer", "tvbox"} {
+		shifted := mode != "trailer"
+		synctest.Test(t, func(t *testing.T) {
+			h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == playRecordsPath {
+					return updateResponse(200, `{}`), nil
+				}
+				if mode == "tvbox" && req.URL.Path == "/api/tvbox/play" {
+					select {
+					case <-time.After(androidHedgeAfter + 250*time.Millisecond):
+						return updateResponse(200, `{"url":"https://cdn.example/one"}`), nil
+					case <-req.Context().Done():
+						return nil, req.Context().Err()
+					}
+				}
+				if req.URL.Path != "/api/source-detail" {
+					t.Error(req.URL.Path)
+					return updateResponse(404, ""), nil
+				}
+				if req.URL.Query().Get("source") == "a" {
+					if mode == "tvbox" {
+						return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://cdn.example/preview","/api/tvbox/play?key=tvbox%3Aa&sourceId=1&episodeIndex=1","https://cdn.example/two"],"episodes_titles":["预告","",""]}`), nil
+					}
+					select {
+					case <-time.After(androidHedgeAfter + 250*time.Millisecond):
+					case <-req.Context().Done():
+						return nil, req.Context().Err()
+					}
+					return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://cdn.example/preview","https://cdn.example/one","https://cdn.example/two"],"episodes_titles":["预告","",""]}`), nil
+				}
+				if shifted {
+					return playable("wrong-second"), nil
+				}
+				return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://cdn.example/trailer"],"episodes_titles":["预告片"]}`), nil
+			})
+			h.seed = []searchResult{recoveryItem("b")}
+			history := newEpisodeHistory(nil, "site", "viewer")
+			var seek int64
+			if shifted {
+				seek = 76
+				d := h.original
+				d.Episodes = []string{"p", "one", "two"}
+				d.EpisodeTitles = []string{"预告", "", ""}
+				history.checkpoint(&d, 1, seek)
+			}
+			h.watch = &watchResume{history: history}
+			h.start(false)
+			h.searched = true
+			h.until(t, 2*time.Second, func() bool { return h.view.detail != nil || h.view.failed })
+			if h.view.media != "https://cdn.example/one" || h.index != 1 || h.position != seek {
+				t.Errorf("mode=%s got %s slot=%d seek=%d", mode, h.view.media, h.index, h.position)
+			}
+		})
+	}
+}
+
+func TestWatchResumeRacingDetails(t *testing.T) {
+	for _, winner := range []string{"a", "b"} {
+		for _, mode := range []string{"first", "finished", "filtered", "resume"} {
+			synctest.Test(t, func(t *testing.T) {
+				var calls atomic.Int32
+				h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == playRecordsPath {
+						if mode == "finished" {
+							return updateResponse(200, `{"a+1":{"index":3,"episode_label":"EP01","play_time":90,"total_time":90,"save_time":1}}`), nil
+						}
+						if mode == "resume" || mode == "filtered" {
+							return updateResponse(200, `{"a+1":{"index":1,"episode_label":"EP01","play_time":76,"total_time":90,"save_time":1}}`), nil
+						}
+						return updateResponse(200, `{}`), nil
+					}
+					source := req.URL.Query().Get("source")
+					if req.URL.Path != "/api/source-detail" {
+						t.Error(req.URL.Path)
+						return updateResponse(404, ""), nil
+					}
+					calls.Add(1)
+					if source != winner {
+						<-req.Context().Done()
+						return nil, req.Context().Err()
+					}
+					if source == "a" {
+						time.Sleep(androidHedgeAfter)
+					}
+					time.Sleep(50 * time.Millisecond)
+					return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://cdn.example/preview","https://cdn.example/two","https://cdn.example/one"],"episodes_titles":["预告","第2集","第1集"]}`), nil
+				})
+				h.seed = []searchResult{recoveryItem("b")}
+				h.watch = &watchResume{}
+				if mode == "filtered" {
+					h.watch.filter = episodeFilter{Rules: []episodeRule{{Keyword: "第1集", Enabled: true}}}
+				}
+				start := time.Now()
+				h.start(false)
+				h.until(t, 2*time.Second, func() bool { return h.view.detail != nil || h.view.failed })
+				slot, media := 2, "one"
+				if mode == "finished" || mode == "filtered" {
+					slot, media = 1, "two"
+				}
+				var seek int64
+				if mode == "resume" {
+					seek = 76
+				}
+				if h.view.detail == nil || h.view.detail.Source != winner || h.index != slot || h.position != seek || h.view.media != "https://cdn.example/"+media || calls.Load() != 2 || time.Since(start) != androidHedgeAfter+50*time.Millisecond {
+					t.Errorf("winner %s mode=%s got %s slot %d seek %d calls %d elapsed %s", winner, mode, h.view.media, h.index, h.position, calls.Load(), time.Since(start))
+				}
+			})
+		}
+	}
+}
+
+func TestWatchResumeRejectsShiftedCloudHint(t *testing.T) {
+	h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/api/source-detail" {
+			t.Error(req.URL.Path)
+		}
+		return playable("two"), nil
+	})
+	history := newEpisodeHistory(nil, "site", "viewer")
+	a, b := h.original, recoveryItem("b")
+	a.Episodes = []string{"one", "two"}
+	b.Episodes = []string{"preview", "one", "two"}
+	b.EpisodeTitles = []string{"预告", "", ""}
+	now := time.Now().UnixMilli()
+	history.record(&a, playRecord{Index: 2, PlayTime: 76, SaveTime: now - 1000}, true)
+	other := libraryEntry{Source: b.Source, ID: b.ID, playRecord: playRecord{Title: b.Title, Year: b.Year, Index: 2, PlayTime: 9, SaveTime: now}}
+	history.record(&b, other.playRecord, false)
+	h.client.historyProgress = indexProgress([]libraryEntry{other})
+	h.watch = &watchResume{history: history}
+	h.start(false)
+	h.until(t, time.Second, func() bool { return h.view.detail != nil || h.view.failed })
+	if h.view.media != "https://cdn.example/two" || h.position != 76 || h.index != 1 {
+		t.Fatal(h.view.media, h.position, h.index)
+	}
+}
+
+func TestWatchResumeMainAfterExtra(t *testing.T) {
+	h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/api/source-detail" {
+			t.Error(req.URL.Path)
+		}
+		return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://cdn.example/preview","https://cdn.example/one","https://cdn.example/two"],"episodes_titles":["预告","第1集","第2集"]}`), nil
+	})
+	history := newEpisodeHistory(nil, "site", "user")
+	item := h.original
+	item.Episodes = make([]string, 3)
+	item.EpisodeTitles = []string{"预告", "第1集", "第2集"}
+	now := time.Now().UnixMilli()
+	history.record(&item, playRecord{Index: 3, PlayTime: 76, TotalTime: 120, SaveTime: now - 1000}, true)
+	history.record(&item, playRecord{Index: 1, PlayTime: 9, TotalTime: 30, SaveTime: now}, true)
+	h.watch = &watchResume{history: history}
+	h.start(false)
+	h.until(t, time.Second, func() bool { return h.view.detail != nil || h.view.failed })
+	if h.index != 2 || h.position != 76 || h.view.media != "https://cdn.example/two" {
+		t.Fatal(h.index, h.position, h.view)
+	}
+}
+
+func TestWatchResumeSkipsPreviewWithoutFilter(t *testing.T) {
+	h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/api/source-detail" {
+			t.Error(req.URL.Path)
+		}
+		return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://cdn.example/extras","https://cdn.example/two","https://cdn.example/preview","https://cdn.example/one"],"episodes_titles":["花絮","第2集","第2集预告","第1集"]}`), nil
+	})
+	history := newEpisodeHistory(nil, "site", "user")
+	item := h.original
+	item.Episodes = make([]string, 2)
+	item.EpisodeTitles = []string{"EP01", "EP02"}
+	now := time.Now().UnixMilli()
+	history.record(&item, playRecord{Index: 2, PlayTime: 45, TotalTime: 90, SaveTime: now - 1000}, true)
+	history.record(&item, playRecord{Index: 1, PlayTime: 90, TotalTime: 90, SaveTime: now}, true)
+	h.watch = &watchResume{history: history}
+	h.start(false)
+	h.until(t, time.Second, func() bool { return h.view.detail != nil || h.view.failed })
+	if h.index != 1 || h.position != 45 || h.view.media != "https://cdn.example/two" {
+		t.Fatal(h.index, h.position, h.view)
+	}
+}
+
+func TestWatchResumeNextDescendingEpisode(t *testing.T) {
+	h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/api/source-detail" {
+			t.Error(req.URL.Path)
+		}
+		return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://cdn.example/three","https://cdn.example/two","https://cdn.example/one"],"episodes_titles":["第3集","第2集","第1集"]}`), nil
+	})
+	history := newEpisodeHistory(nil, "site", "user")
+	item := h.original
+	item.Episodes = make([]string, 3)
+	item.EpisodeTitles = []string{"第3集", "第2集", "第1集"}
+	now := time.Now().UnixMilli()
+	history.record(&item, playRecord{Index: 2, PlayTime: 45, TotalTime: 90, SaveTime: now - 1000}, true)
+	history.record(&item, playRecord{Index: 3, PlayTime: 90, TotalTime: 90, SaveTime: now}, true)
+	h.watch = &watchResume{history: history}
+	h.start(false)
+	h.until(t, time.Second, func() bool { return h.view.detail != nil || h.view.failed })
+	if h.index != 1 || h.position != 45 || h.view.media != "https://cdn.example/two" {
+		t.Fatal(h.index, h.position, h.view)
+	}
+}

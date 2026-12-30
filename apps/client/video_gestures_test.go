@@ -13,6 +13,7 @@ func TestPictureGestures(t *testing.T) {
 			a := &app{fullscreen: ui.NewSignal(full)}
 			state := ui.NewSignal(platformVideoState{Ready: true, Playing: true, Duration: 200 * time.Second})
 			progress := ui.NewSignal(.4)
+			scrubbing := ui.NewSignal(false)
 			taps, seeks, skips := 0, 0, 0
 			boost := false
 			var levels []string
@@ -37,7 +38,7 @@ func TestPictureGestures(t *testing.T) {
 				w, h = 844, 390
 			}
 			tt := newTestUI(t, func() {
-				a.androidVideoControls(nil, c, scenario == "live" || c.readOnly, state, ui.NewSignal(""), progress, ui.NewSignal(true), ui.NewSignal(false), ui.NewSignal(0), nil, nil, func() { taps++ }, func(int) {}, func() { seeks++ }, 10, func(int64) {})
+				a.androidVideoControls(nil, c, scenario == "live" || c.readOnly, state, ui.NewSignal(""), progress, ui.NewSignal(true), scrubbing, ui.NewSignal(0), nil, nil, func() { taps++ }, func(int) {}, func() { seeks++ }, 10, func(int64) {})
 			}, float32(w), float32(h))
 			defer tt.Close()
 			tt.Advance(5 * time.Second)
@@ -49,6 +50,9 @@ func TestPictureGestures(t *testing.T) {
 			allowed := scenario != "member" && scenario != "live" && !c.readOnly
 			touch(down, 100, 90)
 			touch(move, 295, 91)
+			if scrubbing.Peek() != allowed {
+				t.Fatal("horizontal preview did not protect playback", scrubbing.Peek())
+			}
 			if seeks != 0 || progress.Peek() != .4 {
 				t.Fatal("premature seek")
 			}
@@ -56,13 +60,27 @@ func TestPictureGestures(t *testing.T) {
 				t.Fatal(tt.Texts())
 			}
 			touch(up, 295, 91)
-			if allowed && seeks != 1 || !allowed && seeks != 0 {
+			if scrubbing.Peek() || allowed && seeks != 1 || !allowed && seeks != 0 {
 				t.Fatalf("seeks %d", seeks)
 			}
 			base := progress.Peek()
 			touch(down, 100, 90)
 			touch(move, 250, 90)
 			touch(ui.TouchCanceled, 250, 90)
+			if scrubbing.Peek() {
+				t.Fatal("cancelled gesture still blocking playback")
+			}
+			if allowed {
+				touch(down, 100, 90)
+				touch(move, 250, 90)
+				tt.SetWindowActive(false)
+				tt.Advance(time.Millisecond)
+				if scrubbing.Peek() || progress.Peek() != base || seeks != 1 {
+					t.Fatal("backgrounded swipe committed or left playback blocked")
+				}
+				tt.SetWindowActive(true)
+				touch(ui.TouchCanceled, 250, 90)
+			}
 			touch(down, 5, 90)
 			touch(up, 250, 90)
 			touch(down, 100, 90)

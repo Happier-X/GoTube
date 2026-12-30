@@ -237,6 +237,44 @@ func TestManualReuseAndRefresh(t *testing.T) {
 	}
 }
 
+func TestManualVerifiedPriorAndRefresh(t *testing.T) {
+	var calls atomic.Int32
+	h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		if req.URL.Path != "/api/search/ws" || req.URL.Query().Get("refresh") != "1" {
+			t.Errorf("unexpected %s", req.URL)
+		}
+		resp := updateResponse(200, manualBatch+"\n"+`data: {"type":"complete"}`)
+		resp.Header.Set("Content-Type", "text/event-stream")
+		return resp, nil
+	})
+	old := recoveryItem("z")
+	old.Episodes = []string{"one", "two"}
+	h.rows = []searchResult{old}
+	h.client.lastManual = manualSnapshot{h.original.Source, h.original.ID, time.Now(), h.rows}
+	prior := recoveryItem("z")
+	h.lastPlaying = &prior
+	run := func(refresh bool, want string) {
+		t.Helper()
+		var result manualResult
+		defer h.lookupManual(h.original, 1, refresh, func(m manualResult) { result = m })()
+		h.until(t, time.Second, func() bool { return result.done })
+		if result.err != nil || len(result.rows) != 1 || result.rows[0].Source != want {
+			t.Fatal(result)
+		}
+	}
+	run(false, "z")
+	if calls.Load() != 0 {
+		t.Fatal("verified previous line triggered search")
+	}
+	h.lastPlaying = nil
+	run(true, "b")
+	run(false, "b")
+	if calls.Load() != 1 {
+		t.Fatal("unexpected request count", calls.Load())
+	}
+}
+
 func TestManualCancelQueuedResults(t *testing.T) {
 	h := newRecoveryHarness(t, func(*http.Request) (*http.Response, error) {
 		resp := updateResponse(200, manualBatch+"\n"+`data: {"type":"complete"}`)

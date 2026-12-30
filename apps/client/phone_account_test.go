@@ -43,9 +43,15 @@ func TestSiteAuthorizationBoundary(t *testing.T) {
 	}
 }
 func TestPhoneTMDBEpisodes(t *testing.T) {
-	for title, want := range map[string]int{"片名 第 2 季": 2, "剧名 Season 3": 3, "标题 S04": 4, "片名": 1, "第0部": 1} {
-		if phoneSeason(title) != want {
-			t.Fatal(title)
+	for title, want := range map[string]int{
+		"片名 第 2 季": 2, "剧名 Season 3": 3, "标题 S04": 4, "片名": 1, "第0部": 1,
+		"剧名第二季": 2, "剧名 第十一季": 11, "剧名 第三部": 3, "剧名　第　１２　季": 12,
+		"剧名 第 九十九 季（完结）": 99, "剧名 第十季": 10, "剧名 第二十季": 20,
+		"剧名 第二季度": 1, "剧名 第三部分": 1, "剧名 第3部分": 1, "剧名 第2季度": 1,
+		"剧名 第十二三季": 1, "剧名 第三集": 1, "Offseason 3": 1, "剧名 Season 3D": 1,
+	} {
+		if got := phoneSeason(title); got != want {
+			t.Errorf("%q got %d, want %d", title, got, want)
 		}
 	}
 	c := newAPIClient("https://site.example", "")
@@ -58,6 +64,37 @@ func TestPhoneTMDBEpisodes(t *testing.T) {
 	episodes, err := c.phoneSeasonEpisodes(t.Context(), 42, 3, 3)
 	if err != nil || len(episodes) != 2 || episodes[0].Name != "一" || episodes[1].Number != 3 {
 		t.Fatal(episodes, err)
+	}
+}
+
+func TestPhoneTMDBSeasonPlayback(t *testing.T) {
+	c := newAPIClient("https://site.example", "")
+	c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		return updateResponse(200, `{"episodes":[{"episode_number":3,"name":"三"},{"episode_number":1,"name":"一"},{"episode_number":2,"name":"二"}]}`), nil
+	})
+	for _, tc := range []struct {
+		labels        []string
+		season, start int
+		want          map[int]int
+	}{
+		{[]string{"第3集", "第1集"}, 1, 0, map[int]int{1: 1, 3: 0}},
+		{[]string{"S1E1", "S2E3", "S1E2", "S2E1"}, 2, 0, map[int]int{1: 3, 3: 1}},
+		{[]string{"S1E1", "S2E3", "S1E2", "S2E1"}, 3, 0, map[int]int{}},
+		{[]string{"S2E2", "S2E1"}, 1, 2, map[int]int{}},
+		{[]string{"S2E1", "S2E2"}, 2, 2, map[int]int{2: 0, 3: 1}},
+		{[]string{"EP3", "EP1", "第１話"}, 1, 0, map[int]int{3: 0}},
+		{[]string{"开场", "结束"}, 1, 0, map[int]int{1: 0, 2: 1}},
+	} {
+		d := &searchResult{Episodes: make([]string, len(tc.labels)), EpisodeTitles: tc.labels}
+		eps, err := c.providerSeasonEpisodes(t.Context(), 42, tc.season, tc.start, d)
+		if err != nil || len(eps) != len(tc.want) {
+			t.Errorf("%v: %v %v", tc.labels, eps, err)
+		}
+		for _, ep := range eps {
+			if slot, ok := tc.want[ep.Number]; !ok || ep.slot != slot {
+				t.Errorf("%v: episode %d points to %d", tc.labels, ep.Number, ep.slot)
+			}
+		}
 	}
 }
 

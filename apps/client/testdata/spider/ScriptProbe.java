@@ -130,10 +130,11 @@ public final class ScriptProbe {
             """;
         check(first(run("js",nestedAPI,"search","剧")).getInt("vod_id")==7);
         check(first(run("js",nestedAPI,"detail","7")).getString("vod_play_url").equals("正片$abc"));
-        try {
-            run("js",nestedAPI,"play","abc");
-            throw new AssertionError("nested playback data must not bypass parse flags");
-        } catch (org.mozilla.javascript.JavaScriptException expected) {}
+        JSONObject nestedPlay = run("js",nestedAPI,"play","abc");
+        check(nestedPlay.getInt("parse")==1 && !nestedPlay.has("url"));
+        check(nestedPlay.getJSONObject("data").getString("url").endsWith("/abc"));
+        String lazy = "var rule={searchUrl:'/search',lazy:function(input){return {data:{url:input,jx:true}};}};";
+        check(run("drpy",lazy,"play","https://demo.example/page").getJSONObject("data").getBoolean("jx"));
         JSONObject media = run("js",compat,"play","abc");
         check(media.getInt("parse")==0 && media.getInt("jx")==0);
         check(run("js",compat.replace("parse:false","parse:true"),"play","abc").getBoolean("parse"));

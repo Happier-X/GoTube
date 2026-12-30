@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -111,8 +112,20 @@ func (a *app) manageUsers() {
 const offlinePath = "/api/offline-download"
 
 func siteDownloadable(raw string) bool {
+	raw = strings.TrimSpace(raw)
 	lower := strings.ToLower(raw)
-	return isAllowedPlaybackURL(raw) && (strings.Contains(lower, ".m3u8") || strings.Contains(lower, "/m3u8/"))
+	if (!strings.Contains(lower, ".m3u8") && !strings.Contains(lower, "/m3u8/")) || !isAllowedPlaybackURL(raw) {
+		return false
+	}
+	// Loopback belongs to the phone, including expired playback relays.
+	// Never send these addresses or their tokens to the site downloader.
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	ip, _ := netip.ParseAddr(host)
+	return host != "localhost" && !strings.HasSuffix(host, ".localhost") && !ip.IsLoopback()
 }
 
 func (c *apiClient) queueEpisode(ctx context.Context, d searchResult, index int) error {

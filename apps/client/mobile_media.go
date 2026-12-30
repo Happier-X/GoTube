@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -17,6 +18,36 @@ import (
 )
 
 type streamQuality struct{ Name, URL string }
+
+// Resolving a preload or download must not modify the detail still used by
+// the player. Keep the original link available for a fresh resolution.
+func (d *searchResult) setEpisodeMedia(index int, media string) {
+	d.Episodes = slices.Clone(d.Episodes)
+	d.Episodes[index] = media
+}
+
+func (d *searchResult) setResolvedEpisode(index int, media, playback string, qualities []streamQuality) {
+	d.setEpisodeMedia(index, media)
+	if playback != "" || index < len(d.PlaybackURLs) && d.PlaybackURLs[index] != "" {
+		urls := make([]string, len(d.Episodes))
+		copy(urls, d.PlaybackURLs)
+		urls[index] = playback
+		d.PlaybackURLs = urls
+	}
+	if len(qualities) == 0 && len(d.qualities[index]) == 0 {
+		return
+	}
+	d.qualities = maps.Clone(d.qualities)
+	if len(qualities) == 0 {
+		delete(d.qualities, index)
+		return
+	}
+	if d.qualities == nil {
+		d.qualities = make(map[int][]streamQuality)
+	}
+	d.qualities[index] = qualities
+}
+
 type skipConfig struct {
 	Enable bool    `json:"enable"`
 	Intro  float64 `json:"intro_time"`
@@ -31,6 +62,9 @@ func (c *apiClient) resolveTVBoxEpisode(ctx context.Context, d *searchResult, in
 		return c.resolvePhoneSpider(ctx, d, index)
 	}
 	raw := d.Episodes[index]
+	if share, ok := parseDriveShare(raw); ok {
+		return share
+	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Path != "/api/tvbox/play" && u.Path != "/api/source-script/play") {
 		return c.ensureDirectMediaURL(ctx, d, index)
@@ -60,6 +94,16 @@ func (c *apiClient) resolveTVBoxEpisode(ctx context.Context, d *searchResult, in
 	if err != nil {
 		return err
 	}
+	if share, ok := parseDriveShare(out.URL); ok && c.siteHLSPlaybackURL(out.PlaybackURL) == "" {
+		// The quality picker must not offer a page or host rejected during fallback.
+		out.Qualities = slices.DeleteFunc(out.Qualities, func(v streamQuality) bool {
+			return !cmsEpisodeLink(v.URL) || !directVideoLike(v.URL)
+		})
+		if len(out.Qualities) == 0 {
+			return share
+		}
+		out.URL, out.PlaybackURL = out.Qualities[0].URL, ""
+	}
 	if out.PlaybackURL != "" && c.siteHLSPlaybackURL(out.PlaybackURL) != "" {
 		// Site HLS proxy handles ad blocking on its own.
 		if !isAllowedPlaybackURL(out.URL) && !validHTTPURL(out.URL) {
@@ -72,16 +116,18 @@ func (c *apiClient) resolveTVBoxEpisode(ctx context.Context, d *searchResult, in
 		}
 		out.URL = wrapped
 	}
-	d.Episodes[index] = out.URL
-	if out.PlaybackURL != "" {
-		d.PlaybackURLs = make([]string, len(d.Episodes))
-		d.PlaybackURLs[index] = out.PlaybackURL
-	}
+	var qualities []streamQuality
 	for _, v := range out.Qualities {
 		if v.Name != "" && isAllowedPlaybackURL(v.URL) {
-			d.qualities = append(d.qualities, v)
+			if !d.ProxyMode && isPlaylist(v.URL) && c.playbackSettings != nil {
+				if media, e := c.preparePlayableMedia(ctx, v.URL, nil); e == nil {
+					v.URL = media
+				}
+			}
+			qualities = append(qualities, v)
 		}
 	}
+	d.setResolvedEpisode(index, out.URL, out.PlaybackURL, qualities)
 	return nil
 }
 
@@ -270,13 +316,43 @@ func commentsAt(items []timedComment, second int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (c *apiClient) comments(ctx context.Context, title string, index int) (commentBatch, error) {
-	data, err := c.do(ctx, "POST", "/api/danmaku/match", map[string]string{"fileName": fmt.Sprintf("%s 第%d集", title, index+1)})
+// Provider order can change across sources. Send only the title and parsed
+// episode numbers, never a provider file name or signed playback URL.
+func commentMatchName(d *searchResult, index int) string {
+	if index < 0 || index >= len(d.Episodes) {
+		return ""
+	}
+	for ref, slot := range providerEpisodeSlots(d) {
+		if slot != index {
+			continue
+		}
+		if ref.season > 0 {
+			return fmt.Sprintf("%s S%02dE%02d", d.Title, ref.season, ref.number)
+		}
+		return fmt.Sprintf("%s 第%d集", d.Title, ref.number)
+	}
+	return ""
+}
+
+func (c *apiClient) comments(ctx context.Context, fileName string) (commentBatch, error) {
+	if fileName == "" {
+		return commentBatch{}, errors.New("无法确定集号，请在弹幕设置中手动匹配")
+	}
+	data, err := c.do(ctx, "POST", "/api/danmaku/match", map[string]string{"fileName": fileName})
 	if err != nil {
 		return commentBatch{}, err
 	}
-	var matches struct{ Matches []struct{ EpisodeID int } }
-	if json.Unmarshal(data, &matches) != nil || len(matches.Matches) == 0 || matches.Matches[0].EpisodeID <= 0 {
+	// Older providers omit the flags. An explicit mismatch may still
+	// include suggestions, but none is a confirmed episode.
+	var matches struct {
+		Success, IsMatched *bool
+		ErrorCode          int
+		Matches            []struct{ EpisodeID int }
+	}
+	if json.Unmarshal(data, &matches) != nil || matches.ErrorCode != 0 ||
+		matches.Success != nil && !*matches.Success ||
+		matches.IsMatched != nil && !*matches.IsMatched ||
+		len(matches.Matches) == 0 || matches.Matches[0].EpisodeID <= 0 {
 		return commentBatch{}, errors.New("没有匹配的弹幕")
 	}
 	return c.episodeComments(ctx, matches.Matches[0].EpisodeID)
@@ -321,8 +397,9 @@ func (a *app) commentButton(d *searchResult, index int, track *commentTrack) {
 		t.busy.Set(true)
 		t.status.Set("")
 		ctx, cancel := context.WithTimeout(t.ctx, 18*time.Second)
+		item := *d
 		a.runRequest(ctx, cancel, func(ctx context.Context, c *apiClient) func() {
-			items, err := c.comments(ctx, d.Title, index)
+			items, err := c.comments(ctx, commentMatchName(&item, index))
 			return func() {
 				t.busy.Set(false)
 				if err != nil {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -17,8 +18,10 @@ import (
 // Only URLs returned by this process may bypass HTTPS playback policy.
 var relayRoots struct {
 	sync.Mutex
-	urls [256]string
-	next int
+	urls      [256]string
+	originals [256]string
+	variants  [256][]string
+	next      int
 }
 
 func registeredRelay(raw string) bool {
@@ -27,12 +30,36 @@ func registeredRelay(raw string) bool {
 	}
 	relayRoots.Lock()
 	defer relayRoots.Unlock()
-	for _, v := range relayRoots.urls {
+	root, _, _ := strings.Cut(raw, "?")
+	for i, v := range relayRoots.urls {
 		if v == raw {
 			return true
 		}
+		if v == root {
+			for _, child := range relayRoots.variants[i] {
+				if raw == child {
+					return true
+				}
+			}
+		}
 	}
 	return false
+}
+
+// Keep only the current set of signed variant URLs for a registered master.
+// The native relay checks the signature again on every request.
+func rememberRelayVariants(master string, items []streamQuality) {
+	relayRoots.Lock()
+	defer relayRoots.Unlock()
+	for i, v := range relayRoots.urls {
+		if v == master {
+			children := make([]string, 0, len(items))
+			for _, item := range items {
+				children = append(children, item.URL)
+			}
+			relayRoots.variants[i] = children
+		}
+	}
 }
 
 var mediaRelayWrap = defaultMediaRelayWrap
@@ -58,36 +85,127 @@ func defaultJSONParseGet(ctx context.Context, endpoint string, headers map[strin
 	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 }
 
-func rawURLField(raw json.RawMessage) (string, bool) {
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return strings.TrimSpace(s), strings.TrimSpace(s) != ""
+// A TVBox array contains either URLs or alternating quality labels and URLs.
+func playbackURLs(raw json.RawMessage) []string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return nil
 	}
-	var list []string
-	if json.Unmarshal(raw, &list) == nil {
-		for i := 1; i < len(list); i += 2 {
-			if strings.TrimSpace(list[i]) != "" {
-				return strings.TrimSpace(list[i]), true
+	if raw[0] != '[' {
+		var single string
+		if json.Unmarshal(raw, &single) == nil && strings.TrimSpace(single) != "" {
+			return []string{strings.TrimSpace(single)}
+		}
+		return nil
+	}
+	// The enclosing reply already validated this JSON. Stream the array
+	// so an oversized tail cannot allocate a slice for every placeholder.
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := dec.Token(); err != nil {
+		return nil
+	}
+	// Missing labels, numeric qualities and empty entries can all shift
+	// the label/URL pairs. Only eligible URLs consume the eight slots.
+	var out []string
+	haveShare := false
+	seen := map[string]bool{}
+	var entry json.RawMessage
+	var value, label, id string
+	count := 0
+	for dec.More() {
+		if dec.Decode(&entry) != nil {
+			return nil
+		}
+		count++
+		if len(entry) == 0 || entry[0] != '"' || json.Unmarshal(entry, &value) != nil {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		switch count {
+		case 1:
+			label = value
+		case 2:
+			id = value
+		}
+		if !strings.Contains(value, "://") {
+			continue
+		}
+		clean, _ := splitInlineHeaders(value)
+		if !cmsEpisodeLink(clean) {
+			continue
+		}
+		// Only the first drive page is used for the manual fallback.
+		// Further share links must not crowd out a later playable file.
+		if _, share := parseDriveShare(clean); share {
+			if haveShare {
+				continue
+			}
+			haveShare = true
+		}
+		key := androidMediaKey(clean)
+		if key != "" && !seen[key] {
+			seen[key] = true
+			out = append(out, value)
+			if len(out) == 8 {
+				break
 			}
 		}
 	}
-	return "", false
+	// A legacy label/value pair may contain an opaque parser ID. Preserve
+	// that fallback only for a nonempty string pair with no eligible URL.
+	if len(out) == 0 && count%2 == 0 && label != "" && !strings.ContainsAny(label, ":/\\") {
+		clean, _ := splitInlineHeaders(id)
+		if clean != "" && !strings.Contains(clean, ":") && !strings.HasPrefix(clean, "/") {
+			return []string{id}
+		}
+	}
+	return out
 }
 
 var inlineHeaderPattern = regexp.MustCompile(`@([A-Za-z][A-Za-z0-9-]*)=([^@]+)`)
 var inlineHeaderSuffix = regexp.MustCompile(`^(?:@[A-Za-z][A-Za-z0-9-]*=[^@]+)+$`)
 
-func defaultMediaRelayWrap(ctx context.Context, raw string, headers map[string]string) (string, error) {
+func defaultMediaRelayWrap(ctx context.Context, raw string, headers map[string]string, adBlock bool) (string, error) {
 	var out string
-	if err := mygo.Native(moonAndroidPlugin).Call(ctx, "mediaRelay", map[string]any{"url": raw, "headers": headers}, &out); err != nil || out == "" {
+	if err := mygo.Native(moonAndroidPlugin).Call(ctx, "mediaRelay", map[string]any{"url": raw, "headers": headers, "adBlock": adBlock}, &out); err != nil || out == "" {
 		return "", errSpider
 	}
 	return out, nil
 }
 
+// Preserve the original identity for quality discovery and duplicate detection.
+func relayMaster(raw string) string {
+	if !strings.HasPrefix(raw, "http://127.0.0.1:") {
+		return raw
+	}
+	relayRoots.Lock()
+	defer relayRoots.Unlock()
+	for i, v := range relayRoots.urls {
+		if v == raw && relayRoots.originals[i] != "" {
+			return relayRoots.originals[i]
+		}
+	}
+	return raw
+}
+
+func (c *apiClient) playableVOD(ctx context.Context, d *searchResult, index int) string {
+	raw := c.vodURL(d, index)
+	if !d.live && !d.ProxyMode && c.playbackSettings != nil && isPlaylist(raw) && !registeredRelay(raw) {
+		if media, err := c.preparePlayableMedia(ctx, raw, nil); err == nil {
+			return media
+		}
+	}
+	return raw
+}
+
 // preparePlayableMedia unwraps TVBox inline headers and routes HTTP or header-bound
 // streams through the phone's loopback media relay so MediaPlayer can play them.
 func (c *apiClient) preparePlayableMedia(ctx context.Context, raw string, headers map[string]string) (string, error) {
+	return c.prepareMedia(ctx, raw, headers, false)
+}
+
+// A variant declared by EXT-X-STREAM-INF is HLS even without a file suffix.
+func (c *apiClient) prepareMedia(ctx context.Context, raw string, headers map[string]string, knownHLS bool) (string, error) {
 	cleanURL, inline := splitInlineHeaders(raw)
 	merged := mergeHeaderMaps(headers, inline)
 	u, err := url.Parse(cleanURL)
@@ -101,15 +219,25 @@ func (c *apiClient) preparePlayableMedia(ctx context.Context, raw string, header
 	if !cmsEpisodeLink(cleanURL) {
 		return "", spiderIssue("play")
 	}
-	if len(merged) == 0 && u.Scheme == "https" {
+	direct := len(merged) == 0 && u.Scheme == "https"
+	adBlock := c.playbackSettings != nil && (!direct || knownHLS || isPlaylist(cleanURL)) && !c.playbackSettings.loadSettings().DisablePlaybackAdBlock
+	if direct && !adBlock {
 		return cleanURL, nil
 	}
-	wrapped, err := mediaRelayWrap(ctx, cleanURL, merged)
+	wrapped, err := mediaRelayWrap(ctx, cleanURL, merged, adBlock)
 	if err != nil || wrapped == "" {
+		if direct {
+			return cleanURL, nil
+		}
 		return "", spiderIssue("play")
 	}
 	relayRoots.Lock()
 	relayRoots.urls[relayRoots.next] = wrapped
+	relayRoots.variants[relayRoots.next] = nil
+	relayRoots.originals[relayRoots.next] = ""
+	if direct {
+		relayRoots.originals[relayRoots.next] = cleanURL
+	}
 	relayRoots.next = (relayRoots.next + 1) % len(relayRoots.urls)
 	relayRoots.Unlock()
 	return wrapped, nil
@@ -150,14 +278,11 @@ func safePlaybackHeader(name string) string {
 
 func mergeHeaderMaps(base, over map[string]string) map[string]string {
 	out := map[string]string{}
-	for k, v := range base {
-		if h := safePlaybackHeader(k); h != "" && strings.TrimSpace(v) != "" {
-			out[h] = strings.TrimSpace(v)
-		}
-	}
-	for k, v := range over {
-		if h := safePlaybackHeader(k); h != "" && strings.TrimSpace(v) != "" {
-			out[h] = strings.TrimSpace(v)
+	for _, src := range []map[string]string{base, over} {
+		for k, v := range src {
+			if h := safePlaybackHeader(k); h != "" && strings.TrimSpace(v) != "" && !strings.ContainsAny(v, "\r\n") {
+				out[h] = strings.TrimSpace(v)
+			}
 		}
 	}
 	return out
@@ -184,7 +309,7 @@ func directVideoLike(raw string) bool {
 		return false
 	}
 	p := strings.ToLower(u.Path)
-	return strings.HasSuffix(p, ".m3u8") || strings.HasSuffix(p, ".mp4") || strings.HasSuffix(p, ".mkv") || strings.HasSuffix(p, ".ts") || strings.HasSuffix(p, ".flv") || strings.Contains(p, "/m3u8/")
+	return isDirectVideoFile(p) || strings.HasSuffix(p, ".m3u8") || strings.HasSuffix(p, ".ts") || strings.HasSuffix(p, ".flv") || strings.Contains(p, "/m3u8/")
 }
 
 func pickBoxParse(parses []boxParse, flag, playURL string) *boxParse {
@@ -227,10 +352,10 @@ func validParseEndpoint(raw string) bool {
 }
 
 // jsonParseEpisode resolves a parse/jx page URL through the subscription JSON parser.
-func (c *apiClient) jsonParseEpisode(ctx context.Context, rawURL, flag, playURL string, parses []boxParse, headers map[string]string) (string, map[string]string) {
+func (c *apiClient) jsonParseEpisode(ctx context.Context, rawURL, flag, playURL string, parses []boxParse, headers map[string]string) ([]mediaChoice, error) {
 	rule := pickBoxParse(parses, flag, playURL)
 	if rule == nil {
-		return "", nil
+		return nil, nil
 	}
 	endpoint := rule.URL
 	if strings.Contains(endpoint, "{url}") {
@@ -246,32 +371,18 @@ func (c *apiClient) jsonParseEpisode(ctx context.Context, rawURL, flag, playURL 
 	defer cancel()
 	data, err := jsonParseGet(ctx, endpoint, mergeHeaderMaps(rule.Headers, nil))
 	if err != nil {
-		return "", nil
+		return nil, nil
 	}
-	var body struct {
-		URL    json.RawMessage `json:"url"`
-		Header json.RawMessage `json:"header"`
-		Data   *struct {
-			URL    json.RawMessage `json:"url"`
-			Header json.RawMessage `json:"header"`
-		} `json:"data"`
+	reply, ok := decodePlayback(data)
+	if !ok {
+		return nil, nil
 	}
-	if json.Unmarshal(data, &body) != nil {
-		return "", nil
+	if !reply.needsParse {
+		if choices := reply.directChoices(headers, true); len(choices) > 0 {
+			return choices, nil
+		}
 	}
-	var u, h = body.URL, body.Header
-	if len(u) == 0 && body.Data != nil {
-		u, h = body.Data.URL, body.Data.Header
-	}
-	var target string
-	if json.Unmarshal(u, &target) != nil || strings.TrimSpace(target) == "" {
-		return "", nil
-	}
-	clean, inline := splitInlineHeaders(target)
-	if !validHTTPURL(clean) {
-		return "", nil
-	}
-	return clean, mergeHeaderMaps(headers, mergeHeaderMaps(parseHeaderJSON(h), inline))
+	return nil, reply.shareError()
 }
 
 func validHTTPURL(raw string) bool {

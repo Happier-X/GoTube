@@ -24,16 +24,40 @@ async function xmlRoot(text: string) {
   return (await parseStringPromise(text, { trim: true }))?.rss;
 }
 
+type Envelope = {
+  list?: unknown;
+  total?: unknown;
+  pagecount?: unknown;
+  class?: unknown;
+};
+
+function readEnvelope(text: string): Envelope {
+  const root = parseJsonLosslessIntegers<Envelope & { data?: unknown }>(
+    text.trimStart()
+  );
+  if (Array.isArray(root)) return { list: root };
+  if (!root || typeof root !== 'object') return {};
+  const data = root.data;
+  if (!data || typeof data !== 'object') return root;
+  const inner: Envelope = Array.isArray(data) ? { list: data } : data;
+  return {
+    list: 'list' in root ? root.list : inner.list,
+    class: 'class' in root ? root.class : inner.class,
+    total: root.total ?? inner.total,
+    pagecount: root.pagecount ?? inner.pagecount,
+  };
+}
+
 async function videos(text: string): Promise<BoxPage> {
   if (!text.trimStart().startsWith('<')) {
-    const result = parseJsonLosslessIntegers<{
-      list: Video[];
-      total?: unknown;
-      pagecount?: unknown;
-    }>(text);
-    if (!Array.isArray(result?.list)) throw new Error('接口未返回视频列表');
+    const result = readEnvelope(text);
+    if (!Array.isArray(result.list)) throw new Error('接口未返回视频列表');
+    const list = result.list.filter(
+      (v): v is Video => !!v && typeof v === 'object' && !Array.isArray(v)
+    );
+    if (result.list.length && !list.length) throw new Error('无效的视频列表');
     return {
-      list: result.list,
+      list,
       total: count(result.total),
       pageCount: count(result.pagecount),
     };
@@ -132,8 +156,9 @@ async function loadCategories(site: ApiSite, timeout: number) {
       pid: string;
     }[];
   }
-  const classes = parseJsonLosslessIntegers<{ class?: Video[] }>(text)?.class;
+  const classes = readEnvelope(text).class;
   return (Array.isArray(classes) ? classes : [])
+    .filter((c): c is Video => !!c && typeof c === 'object')
     .map((c) => ({
       id: str(c.type_id),
       name: str(c.type_name),

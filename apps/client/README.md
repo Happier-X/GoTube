@@ -133,6 +133,10 @@ Windows 脚本构建 0.3.3 预览 APK，临时切换构建配置并启用局域�
 
 ### UA 决策
 
+Android 开启「播放去广告」后，手机直连的 .m3u8 点播和需要本地转发的 HLS 点播由 MoonMediaRelay 处理。手机根据广告路径或配对的 CUE-OUT / CUE-IN 标记跳过分片，单独的 DISCONTINUITY 不作为广告依据。直播、加密和字节范围等复杂清单保留原分片。引用独立音轨、视频轨或字幕轨的画质保留原时长，避免只删一条轨道上的广告导致音画或字幕错位。其他独立可播的画质仍可过滤。手机本地过滤的普通 HTTPS 点播在起播失败时，可用原地址重试一次，本次直连可能包含广告。需要指定请求头或强制站点代理的源不使用此回退。站点代理仍使用站点规则。切换开关后重新打开播放生效。
+
+「本机下载」可使用手机为去广告转发时记录的 HTTPS 原始清单。仅限无需附加请求头、未强制代理的片源。离线文件可能保留原片中的广告。手机本地转发地址不能提交到「下载到站点」。
+
 Android 请求保留 `GoTube App` 标识（兼容旧版 `MoonTVPlus App`），服务端按站点配置决定是否应用去广告代理。Windows 请求用 `GoTube-Client` 标识，保持直连播放。
 
 ---
@@ -277,6 +281,18 @@ go tool mygo build -platform android/amd64
 构建失败时请记录：冻结提交、失败步骤、完整命令、关键日志（脱敏，不要贴 token），交回开发返工。
 
 ---
+
+### MuMu 安卓自动化回归
+
+在 Windows 的 `apps/client` 目录运行下列命令。用 `adb devices` 核对 x86_64 模拟器的序列号，替换示例中的端口。
+
+```powershell
+pwsh -File testdata/android/run.ps1 -Serial 127.0.0.1:16416
+```
+
+脚本使用 PowerShell 7.4+、Go、JDK、Android Studio 的 Kotlin 编译器、Android SDK 35、Build Tools 36.0.0、NDK 29.0.13846066 和本机调试签名。可通过 `-Kotlin` 和 `-Ndk` 指定工具路径。
+
+直接在 adb shell 跑 Go 测试时，MyGo 缺少 Android 字体测量和绘制服务。脚本将两项需要本地 HTTP 服务的测试放在 shell 运行，其余用例在无联网权限的临时 APK 中使用项目锁定版本的 MyGo 文字实现。脚本按名称核对全量测试，校验临时包后卸载。日志保存在 `build/ui-*/host.log` 和 `socket.log`。升级 MyGo 时需复核其内部 Android 接口。正式客户端的播放和交互仍需单独验收。
 
 ## 9. 负责人真机验收清单（MuMu 模拟器，候选出包后）
 

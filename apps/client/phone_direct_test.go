@@ -113,6 +113,35 @@ func TestCatalogFromDottedSiteWithoutSearchEpisodes(t *testing.T) {
 	}
 }
 
+func TestCMSAlternateEnvelopes(t *testing.T) {
+	const row = `{"vod_id":1234567890123456789,"vod_name":"剧","vod_play_url":"正片$https://cdn.example/movie.mp4"}`
+	for _, tc := range []struct {
+		body  string
+		pages int
+	}{
+		{"\ufeff[" + row + "]", 0},
+		{`{"data":[` + row + `],"pagecount":2}`, 2},
+		{`{"data":{"list":[null,{"vod_name":[]},` + row + `],"pagecount":"3"}}`, 3},
+		{`{"pagecount":4,"data":{"pagecount":7,"list":[` + row + `]}}`, 4},
+		{"\ufeff" + `{"list":[` + row + `]}`, 0},
+	} {
+		items, pages, err := decodeCMS([]byte(tc.body))
+		if err != nil || pages != tc.pages || len(items) != 1 || items[0].ID != "1234567890123456789" || !hasPlaybackEpisode(items[0].result(cmsSite{Key: "sample"}), 0) {
+			t.Fatal(tc, items, pages, err)
+		}
+	}
+	for _, body := range []string{`[]`, `{"data":[]}`, `{"data":{"list":[]}}`, `{"list":[],"data":[` + row + `]}`} {
+		if list, _, err := decodeCMS([]byte(body)); err != nil || len(list) != 0 {
+			t.Fatal(body, list, err)
+		}
+	}
+	for _, body := range []string{`[{}`, `[]{}`, `{"data":{"data":[` + row + `]}}`, `{"list":false,"data":[` + row + `]}`, `{"data":[null]}`} {
+		if _, _, err := decodeCMS([]byte(body)); err == nil {
+			t.Fatal(body)
+		}
+	}
+}
+
 func TestMixedCMSRowsKeepValidSiblings(t *testing.T) {
 	data := []byte(`{"pagecount":"2","list":[{"vod_name":["invalid"],"vod_id":1},{"vod_id":1234567890123456789,"vod_name":"剧","vod_play_url":"第1集$https://cdn.example/1.mp4"},{"vod_id":3,"vod_name":"invalid","vod_play_url":{}}]}`)
 	items, pages, err := decodeCMS(data)

@@ -42,10 +42,15 @@ func mediaURLProblem(raw, site string) string {
 		return problem
 	}
 	target, _ := url.Parse(raw)
-	if target.Scheme != "https" && !registeredRelay(raw) {
+	base, _ := url.Parse(site)
+	// Android preview can play fixtures served by its own adb-reversed
+	// site. Never grant other ports, LAN hosts or plugin URLs this trust.
+	previewMedia := previewLANHTTP == "1" && target.Scheme == "http" &&
+		target.Hostname() == "127.0.0.1" && target.Port() != "" &&
+		base != nil && base.User == nil && base.Scheme == target.Scheme && base.Host == target.Host
+	if target.Scheme != "https" && !previewMedia && !registeredRelay(raw) {
 		return "官方播放器仅支持 HTTPS 媒体地址，请选择 HTTPS 片源。"
 	}
-	base, _ := url.Parse(site)
 	if isSiteVODProxy(target, base) {
 		return "官方播放器无法为站点 VOD 代理附加登录凭据或 Referer，请换用可直接访问的 HTTPS 片源。"
 	}
@@ -121,6 +126,11 @@ func (a *app) playVerifiedMedia(episode string, position int64, prefs settings, 
 	})
 }
 
+func (chrome androidPlayback) canRecoverStart(active bool) bool {
+	return active && (chrome.quality == nil || chrome.quality.play.Peek()) &&
+		(chrome.picking == nil || !chrome.picking.Peek())
+}
+
 func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool, rate *ui.Signal[int], openPicker func(), chrome androidPlayback, retry func(), save func(videoState)) {
 	var player *platformPlayer
 	var err error
@@ -141,9 +151,14 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	if err != nil {
 		if runtime.GOOS == "android" {
 			if chrome.recovery != nil {
+				// A retry or quality selection can replace this view before
+				// its queued failure reaches the UI thread.
+				disposed := false
+				ui.OnCleanup(func() { disposed = true })
 				a.win.Update(func() {
-					chrome.recovery.fail("内嵌播放不可用", a.playbackActive() &&
-						(chrome.picking == nil || !chrome.picking.Peek()))
+					if !disposed {
+						chrome.recovery.fail("内嵌播放不可用", chrome.canRecoverStart(a.playbackActive()))
+					}
 				})
 			}
 			a.androidPlaybackProblem(chrome, "内嵌播放不可用", openPicker, retry)
@@ -160,13 +175,15 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	state := ui.NewSignal(platformVideoState{})
 	problem := ui.NewSignal("")
 	progress := ui.NewSignal(0.0)
-	wantPlay := ui.NewSignal(chrome.follow == nil || chrome.follow.Peek().Playing)
+	wantPlay := chrome.playIntent()
 	scrubbing := ui.NewSignal(false)
 	active := a.playbackActive()
 	closed := false
 	var last videoState
 	var seekTimer *time.Timer
-	var seekTarget time.Duration
+	var seekTarget, durationAtSeek time.Duration
+	var tailSeek offlineTailSeek
+	guardOfflineTail := chrome.offline && runtime.GOOS == "android"
 	var seekDeadline time.Time
 	var seekRevision int
 	var rateDirty = rate.Peek() != 0
@@ -215,6 +232,9 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		current := state.Peek()
 		if current.Ready && problem.Peek() == "" {
 			if skipReady && active && wantPlay.Peek() {
+				if guardOfflineTail {
+					tailSeek.resume(time.Now(), current, durationAtSeek)
+				}
 				player.Play()
 			} else if current.Playing {
 				player.Pause()
@@ -299,15 +319,23 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		keepAwake()
 		checkpoint()
 	})
-	seek := func(to time.Duration) {
+	issueSeek := func(to, duration time.Duration) {
+		if guardOfflineTail {
+			to = offlineSeekTarget(to, duration)
+		}
 		if to != state.Peek().Duration {
 			chrome.buffer.drop()
 		}
 		seekTarget = to
+		durationAtSeek = duration
 		stall.since = time.Now()
 		stall.canReport = false
 		seekDeadline = stall.since.Add(androidSeekLimit)
 		player.Seek(to)
+	}
+	seek := func(to time.Duration) {
+		tailSeek = newOfflineTailSeek(to, guardOfflineTail && confirmingResume)
+		issueSeek(to, state.Peek().Duration)
 	}
 	eligible := func() bool {
 		return active && a.playbackActive() && wantPlay.Peek() && !state.Peek().Ended &&
@@ -398,6 +426,30 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		if closed || problem.Peek() != "" {
 			return
 		}
+		if guardOfflineTail && tailSeek.retryNeeded(time.Now(), !seekDeadline.IsZero(), current, seekTarget, durationAtSeek) {
+			// Do not save this false EOF as a completed download. Keep the
+			// original duration so retries remain bounded across decoder ticks.
+			to, ok := tailSeek.fallback(seekTarget, durationAtSeek)
+			if !ok {
+				problem.Set("无法定位到视频结尾，请重试或从更早的位置播放。")
+				return
+			}
+			issueSeek(to, durationAtSeek)
+			if active && wantPlay.Peek() {
+				tailSeek.watchPlay(time.Now(), to, durationAtSeek)
+			}
+			applyPlay()
+			return
+		}
+		// Do this before publishing Ended: it stops the seek watchdog and can
+		// trigger auto-next even if a later progress callback is discarded.
+		if chrome.guardSeek() && current.Error == "" && current.Ended && !seekDeadline.IsZero() {
+			var matches bool
+			current, matches = resolveAndroidSeekEnd(current, seekTarget, durationAtSeek)
+			if !matches {
+				return
+			}
+		}
 		previous := state.Peek()
 		state.Set(current)
 
@@ -435,41 +487,33 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			}
 			applyPlay()
 		}
-		if chrome.recovery != nil && current.Ended && confirmingResume && !androidSeekLanded(current.Position, seekTarget, true) {
-			fail("未能定位到播放进度")
-			return
-		}
 		if current.Ended {
 			wantPlay.Set(false)
 		}
 		if current.Playing && (!skipReady || !active || !wantPlay.Peek()) {
 			player.Pause()
 		}
-		if current.Playing && skipReady && active && wantPlay.Peek() {
-			if rateDirty {
-				player.SetRate(playbackRates[rate.Peek()])
-				rateDirty = false
+		playing := current.Playing && skipReady && active && wantPlay.Peek()
+		if playing && rateDirty {
+			player.SetRate(playbackRates[rate.Peek()])
+			rateDirty = false
+		}
+		// A paused quality replacement never emits a playing tick. Seek
+		// once prepared so the preview and the next Play start in place.
+		pausedQuality := chrome.quality != nil && !wantPlay.Peek() && skipReady && active && !current.Ended && current.Duration > 0
+		if firstPlay && (playing || pausedQuality) {
+			if chrome.waitingForDuration(resume, current.Duration) {
+				return
 			}
-			if firstPlay {
-				if chrome.recovery != nil && resume > 0 && current.Duration <= 0 {
+			firstPlay = false
+			if !live && current.Duration > 0 {
+				intro := time.Duration(prefs.IntroSeconds) * time.Second
+				to, manual := chrome.initialSeek(resume, intro, current.Duration)
+				if manual || (to > 0 && to < current.Duration) {
+					progress.Set(float64(to) / float64(current.Duration))
+					confirmingResume = chrome.guardSeek() && !manual
+					seek(to)
 					return
-				}
-				firstPlay = false
-				if !live && current.Duration > 0 {
-					intro := time.Duration(prefs.IntroSeconds) * time.Second
-					to := time.Duration(min(resume, int64(current.Duration/time.Second))) * time.Second
-					if chrome.recovery != nil && resume >= int64(current.Duration/time.Second) && resume > 0 {
-						to = max(0, current.Duration-time.Second)
-					}
-					if intro > to && intro < current.Duration {
-						to = intro
-					}
-					if to > 0 && to < current.Duration {
-						progress.Set(float64(to) / float64(current.Duration))
-						confirmingResume = chrome.recovery != nil
-						seek(to)
-						return
-					}
 				}
 			}
 		}
@@ -481,9 +525,8 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		if !seekDeadline.IsZero() {
 			// Seek callbacks and ticks can arrive out of order. Only accept
 			// the position close to the latest requested target.
-			delta := current.Position - seekTarget
-			seekComplete = delta >= -time.Second && delta <= 2*time.Second
-			if chrome.recovery != nil && !current.Ended && !androidSeekLanded(current.Position, seekTarget, confirmingResume) {
+			seekComplete = tailSeek.landed(current.Position, seekTarget, confirmingResume)
+			if chrome.recovery != nil && !current.Ended && !seekComplete {
 				// Keep the target armed. The watchdog handles a missing landing,
 				// even if the decoder keeps sending ticks from the old position.
 				return
@@ -492,12 +535,28 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 				return
 			}
 			seekDeadline = time.Time{}
+			if guardOfflineTail && seekComplete && !wantPlay.Peek() {
+				tailSeek.pausedLanding(current, seekTarget, durationAtSeek)
+			}
 		}
 		if !live && current.Duration > 0 && seekTimer == nil && !scrubbing.Peek() {
 			progress.Set(float64(clampVideoPosition(current.Position, current.Duration)) / float64(current.Duration))
 		}
 		confirmingResume = false
+		// Pause and cleanup flush last as an explicit checkpoint. Keep
+		// preview ticks and delayed pre-seek positions out of it.
+		commit := seekComplete || current.Ended
+		if chrome.offline {
+			var accepted bool
+			accepted, commit = tailSeek.progress(last, current, scrubbing.Peek(), seekComplete)
+			if !accepted {
+				return
+			}
+		}
 		if chrome.recovery != nil {
+			if seekComplete || current.Ended {
+				chrome.recovery.pendingSeek = nil
+			}
 			if seekComplete {
 				stall.reset(time.Now(), current.Position, buffered())
 			} else if eligible() && current.Playing && stall.advance(time.Now(), current.Position) {
@@ -511,24 +570,40 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		last = videoState{
 			Ready: true, Live: live, Ended: current.Ended,
 			PositionMS: current.Position.Milliseconds(), DurationMS: current.Duration.Milliseconds(),
-			Checkpoint: seekComplete || current.Ended,
+			Checkpoint: commit,
 		}
 		save(last)
 		speed := playbackRates[rate.Peek()]
 		if boosted {
 			speed = 3
 		}
+		skipOutro := chrome.recovery.effectiveOutro(outro, current.Duration)
 		if chrome.buffer != nil && active && !a.inPip() && !closed && !current.Ended && wantPlay.Peek() && !scrubbing.Peek() && (chrome.picking == nil || !chrome.picking.Peek()) && chrome.buffered != nil {
-			chrome.buffer.tick(a, current, chrome.buffered.Peek(), speed, outro)
+			chrome.buffer.tick(a, current, chrome.buffered.Peek(), speed, skipOutro)
 		}
 		if chrome.publish != nil {
 			chrome.publish(current.Position, current.Playing && !current.Ended, speed)
 		}
-		if !live && current.Playing && !outroHandled && outro > 0 && outro < current.Duration &&
-			current.Position >= current.Duration-outro && seekTimer == nil && !scrubbing.Peek() {
+		if !live && current.Playing && !outroHandled && skipOutro > 0 && skipOutro < current.Duration &&
+			current.Position >= current.Duration-skipOutro && seekTimer == nil && !scrubbing.Peek() {
 			outroHandled = true
 			seek(current.Duration)
 		}
+	}
+	userSeek := func(to time.Duration) {
+		interrupt()
+		confirmingResume = false
+		if chrome.guardSeek() {
+			firstPlay = false
+			outroHandled = false
+		}
+		if chrome.recovery != nil {
+			chrome.recovery.requestManualSeek(to, state.Peek().Duration)
+		}
+		seek(to)
+	}
+	if chrome.guardSeek() {
+		receive, userSeek = watchAndroidScrubEnd(scrubbing, receive, userSeek, applyPlay)
 	}
 	player.OnState(receive)
 	if prepared.Ready {
@@ -569,17 +644,13 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			},
 			func() {
 				if current := state.Peek(); canScrubVideo(live, current, problem.Peek()) {
-					interrupt()
-					confirmingResume = false
-					seek(time.Duration(progress.Peek() * float64(current.Duration)))
+					userSeek(time.Duration(progress.Peek() * float64(current.Duration)))
 				}
 			}, prefs.seekSeconds(), func(jump int64) {
 				if current := state.Peek(); canScrubVideo(live, current, problem.Peek()) {
-					interrupt()
-					confirmingResume = false
 					to := androidSeekBy(progress.Peek(), current.Duration, jump)
 					progress.Set(float64(to) / float64(current.Duration))
-					seek(to)
+					userSeek(to)
 				}
 			})
 		return

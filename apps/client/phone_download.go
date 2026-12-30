@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -71,6 +72,28 @@ func phoneMovies(dir string) []phoneMovie {
 	return out
 }
 
+func acceptOfflineProgress(last videoState, current platformVideoState, scrubbing, seekComplete bool) bool {
+	if current.Ended || seekComplete {
+		return true
+	}
+	// Replaying starts a new timeline, even if the previous EOF reported
+	// the full duration instead of resetting its position to zero.
+	return !scrubbing && (last.Ended || current.Position.Milliseconds() >= last.PositionMS)
+}
+
+// A decoder fallback can acknowledge several earlier keyframes without
+// playing any of them. Commit the user's seek once the video catches up.
+func (s *offlineTailSeek) progress(last videoState, current platformVideoState, scrubbing, seekComplete bool) (save, checkpoint bool) {
+	if s.retryFrom > 0 {
+		if !current.Ended && (scrubbing || current.Position < s.retryFrom) {
+			return false, false
+		}
+		s.retryFrom = 0
+		return true, true
+	}
+	return acceptOfflineProgress(last, current, scrubbing, seekComplete), seekComplete || current.Ended
+}
+
 // Store local checkpoints separately. An interrupted write can only lose
 // the resume point and never invalidate the downloaded movie's metadata.
 func (m phoneMovie) checkpoint(dir string) func(videoState) {
@@ -80,17 +103,24 @@ func (m phoneMovie) checkpoint(dir string) func(videoState) {
 		if !v.Ready || v.Live || v.DurationMS <= 0 {
 			return
 		}
-		sec := max(int64(0), v.PositionMS/1000)
+		// Ignore the decoder's initial zero and stale ticks after a seek.
+		// A confirmed rewind or restart can still move progress backwards.
+		sec := v.PositionMS / 1000
+		if !v.Ended && (v.PositionMS < 0 || !v.Checkpoint && sec < last) {
+			return
+		}
 		if v.Ended || v.PositionMS >= v.DurationMS {
 			sec = 0
 		}
-		if sec == last || (!v.Checkpoint && !v.Ended && sec-last < 15 && last-sec < 15) {
+		if sec == last || (!v.Checkpoint && !v.Ended && sec-last < 15) {
 			return
 		}
 		if sec == 0 {
-			os.Remove(path)
-		} else {
-			_ = os.WriteFile(path, []byte(strconv.FormatInt(sec, 10)), 0600)
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return
+			}
+		} else if err := writePhoneFile(path, []byte(strconv.FormatInt(sec, 10))); err != nil {
+			return
 		}
 		last = sec
 	}
@@ -116,6 +146,26 @@ func (m phoneMovie) serverPart(base, raw string) (string, error) {
 }
 
 type movieFetch func(context.Context, string) (*http.Response, error)
+
+func (c *apiClient) phoneDownloadURL(ctx context.Context, d searchResult, index int) (string, error) {
+	if !hasPlaybackEpisode(d, index) {
+		return "", errNoPlayableEpisodes
+	}
+	if err := c.resolveTVBoxEpisode(ctx, &d, index); err != nil {
+		return "", err
+	}
+	raw := d.Episodes[index]
+	// The playback relay rewrites segments to loopback URLs. The offline
+	// parser requires HTTPS and must never accept arbitrary relay children.
+	// Only a header-free HTTPS master registered for filtering has an
+	// original. Leave forced proxies and header-bound media on their route.
+	if !d.ProxyMode {
+		if original := relayMaster(raw); original != raw && cmsMediaURL(original) && mediaURLProblem(original, c.base) == "" {
+			return original, nil
+		}
+	}
+	return raw, nil
+}
 
 func (m phoneMovie) fetcher(c *apiClient) movieFetch {
 	// Never forward the site session to an upstream CDN or another task.
@@ -153,17 +203,49 @@ func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 	var out moviePlaylist
 	var key playlistKey
 	var seq uint64
+	var ticks int64
+	var discontinuity bool
 	master, end, header := false, false, false
-	scanner := bufio.NewScanner(io.LimitReader(r, 4<<20))
+	groups := hlsAudioGroups{}
+	var attrs string
+	type candidate struct{ url, audio string }
+	var candidates []candidate
+	limited := &io.LimitedReader{R: r, N: (4 << 20) + 1}
+	scanner := bufio.NewScanner(limited)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
+		if !header {
+			line = strings.TrimPrefix(line, hlsBOM)
+		}
+		line = normalizeHLSTag(line)
 		switch {
 		case line == "#EXTM3U":
 			header = true
 		case line == "#EXT-X-ENDLIST":
 			end = true
+		case line == "#EXT-X-GAP", line == "#EXT-X-I-FRAMES-ONLY":
+			return out, errors.New("播放列表缺少完整视频分片，请在线播放")
+		case strings.HasPrefix(line, "#EXT-X-SKIP:"):
+			// A delta update can end with ENDLIST but omit earlier segments.
+			// A fresh download has no preceding playlist to merge them from.
+			fields := hlsAttributes(strings.TrimPrefix(line, "#EXT-X-SKIP:"))
+			if skipped, err := strconv.ParseUint(fields["SKIPPED-SEGMENTS"], 10, 64); err != nil || skipped != 0 {
+				return out, errors.New("播放列表缺少完整视频分片，请在线播放")
+			}
+		case line == "#EXT-X-DISCONTINUITY":
+			discontinuity = len(out.parts) > 0
+		case strings.HasPrefix(line, "#EXTINF:"):
+			value, _, _ := strings.Cut(strings.TrimPrefix(line, "#EXTINF:"), ",")
+			ticks = 0
+			if seconds, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil && seconds > 0 && seconds <= 86400 {
+				ticks = int64(math.Round(seconds * tsClockHz))
+			}
 		case strings.HasPrefix(line, "#EXT-X-STREAM-INF:"):
 			master = true
+			attrs = strings.TrimPrefix(line, "#EXT-X-STREAM-INF:")
+		case strings.HasPrefix(line, "#EXT-X-MEDIA:"):
+			master = true
+			groups.add(strings.TrimPrefix(line, "#EXT-X-MEDIA:"))
 		case strings.HasPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"):
 			n, err := strconv.ParseUint(strings.TrimPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"), 10, 64)
 			if err != nil {
@@ -176,24 +258,56 @@ func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 				return out, err
 			}
 			key = k
-		case strings.HasPrefix(line, "#EXT-X-BYTERANGE:"), strings.HasPrefix(line, "#EXT-X-MAP:"), strings.HasPrefix(line, "#EXT-X-MEDIA:TYPE=AUDIO"):
+		case strings.HasPrefix(line, "#EXT-X-BYTERANGE:"), strings.HasPrefix(line, "#EXT-X-MAP:"):
 			return out, errors.New("该播放列表含分轨或分段范围，暂不支持本机合并")
 		case line == "" || strings.HasPrefix(line, "#"):
 			continue
 		default:
+			var audio string
+			if master {
+				var valid bool
+				_, audio, valid = hlsVariant(attrs)
+				attrs = ""
+				if !valid {
+					continue
+				}
+			}
 			u, err := base.Parse(line)
 			if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || !header {
+				if master && header {
+					// An unusable alternative need not block another HTTPS
+					// variant. Never skip a required media segment.
+					continue
+				}
 				return out, errors.New("播放列表地址无效")
 			}
 			if master {
-				out.variant = u.String()
-				return out, nil
+				if audio == "" && len(candidates) == 0 {
+					return moviePlaylist{variant: u.String()}, nil
+				}
+				candidates = append(candidates, candidate{u.String(), audio})
+				continue
 			}
-			out.parts = append(out.parts, key.part(u.String(), seq))
+			part := key.part(u.String(), seq)
+			part.ticks, part.discontinuity = ticks, discontinuity
+			out.parts = append(out.parts, part)
+			ticks, discontinuity = 0, false
 			seq++
 		}
 	}
-	if scanner.Err() != nil || len(out.parts) == 0 || !end {
+	if scanner.Err() != nil || limited.N == 0 {
+		return out, errors.New("播放清单过大或无法读取")
+	}
+	if master {
+		// Audio declarations may follow their variants. Keep master order.
+		for _, item := range candidates {
+			if item.audio == "" || groups[item.audio] {
+				return moviePlaylist{variant: item.url}, nil
+			}
+		}
+		return out, errors.New("没有可单独下载的画质，请在线播放")
+	}
+	if len(out.parts) == 0 || !end {
 		return out, errors.New("需要完整的点播播放列表")
 	}
 	return out, nil
@@ -212,7 +326,7 @@ func writePhoneMovie(ctx context.Context, raw string, fetch movieFetch, out io.W
 		}
 		r := bufio.NewReader(resp.Body)
 		head, _ := r.Peek(12)
-		if !strings.HasPrefix(string(head), "#EXTM3U") {
+		if !hasPlaylistHeader(head) {
 			defer resp.Body.Close()
 			if !mediaHeader(head) {
 				return total, errors.New("无法识别的媒体文件")
@@ -235,6 +349,9 @@ func writePhoneMovie(ctx context.Context, raw string, fetch movieFetch, out io.W
 		return 0, errors.New("播放列表嵌套过多")
 	}
 	var reader partReader
+	if slices.ContainsFunc(parts, func(part hlsPart) bool { return part.discontinuity }) {
+		reader.timeline = new(tsTimeline)
+	}
 	for _, part := range parts {
 		if err := ctx.Err(); err != nil {
 			return total, err

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"time"
 )
 
@@ -13,6 +14,37 @@ type watchResume struct {
 type watchDetail struct {
 	detail searchResult
 	err    error
+	choice *watchChoice
+}
+
+// While the primary list is still unknown, each racing source must select
+// its own first visible episode. Workers never read the mutable history.
+type watchChoice struct {
+	record       libraryEntry
+	filter       episodeFilter
+	extrasBefore int
+}
+
+func (w *watchChoice) start(original, detail searchResult, index int) episodeStart {
+	record := w.record
+	if record.Index > 0 {
+		slot := sourceEpisodeIndex(original, detail, index)
+		if w.extrasBefore > 0 {
+			if extrasBefore(&detail, index) != w.extrasBefore || rawEpisode(&detail, index) != "" {
+				return episodeStart{index: -1}
+			}
+			slot = index
+		}
+		if !hasPlaybackEpisode(detail, slot) {
+			return episodeStart{index: -1}
+		}
+		record.Index = slot + 1
+	}
+	start := episodeStartFor(record, &detail, w.filter.hidden(&detail))
+	if bonusEpisode(rawEpisode(&detail, start.index)) {
+		return episodeStart{index: -1}
+	}
+	return start
 }
 
 // Start fetching episodes immediately. Progress gets a short head start over
@@ -37,7 +69,7 @@ func (r *androidRecoverySession) startWatch(ctx context.Context, cancel context.
 			return
 		}
 		d := initial.detail
-		if initial.err == nil && len(d.Episodes) > 0 && !r.primaryPending &&
+		if initial.err == nil && len(d.Episodes) > 0 &&
 			(d.Source == "" || d.Source == item.Source) && (d.ID == "" || d.ID == item.ID) {
 			d = fillIdentity(d, item)
 			if item.Title == "" || compatibleTitle(item, d) {
@@ -45,17 +77,27 @@ func (r *androidRecoverySession) startWatch(ctx context.Context, cancel context.
 				if cloud != nil {
 					record = watch.history.reconcile(&d, *cloud)
 				}
-				target := episodeStartFor(record, len(d.Episodes), watch.filter.hidden(&d))
+				record = r.client.sharedResume(watch.history, &d, record)
+				target := episodeStartFor(record, &d, watch.filter.hidden(&d))
 				if target.index < 0 {
 					cancel()
 					r.watch = watch
 					r.finish("分集已全部屏蔽，请调整分集过滤设置。")
 					return
 				}
+				if record.Index > 0 && target.index != record.Index-1 {
+					target.seconds = watch.history.episodePositions(&d)[target.index].seconds
+				}
+				r.choice = nil
 				r.index, r.position = target.index, target.seconds
-				// Resolution may rewrite the episode URL on a worker. Only
-				// publish its label until the resolved result comes back.
-				if r.index < len(d.EpisodeTitles) {
+				// Preserve preceding trailer positions for backups while TVBox
+				// is resolving. Never share the worker's writable media URLs.
+				r.identity.EpisodeTitles = slices.Clone(d.EpisodeTitles)
+				if r.identity.routeEpisodeSlot != r.index+1 {
+					r.identity.routeEpisode = ""
+				}
+				r.identity.routeEpisodeSlot = r.index + 1
+				if r.index < len(d.EpisodeTitles) && d.EpisodeTitles[r.index] != "" {
 					r.identity.routeEpisode = d.EpisodeTitles[r.index]
 				}
 			}
@@ -77,7 +119,14 @@ func (r *androidRecoverySession) startWatch(ctx context.Context, cancel context.
 			record = *cloud
 		}
 		// The primary may be slow. Backups must also use the resume episode.
+		record = r.client.sharedResume(watch.history, &seed, record)
+		r.choice = &watchChoice{record: record, filter: watch.filter}
+		if record.Index == local.Index && record.SaveTime == local.SaveTime && record.Source == local.Source && record.ID == local.ID {
+			r.choice.extrasBefore = checkpoint.ExtrasBefore
+		}
 		r.index, r.position = max(0, record.Index-1), record.restartOrResume()
+		r.identity.routeEpisode = numberedEpisode(record.EpisodeLabel)
+		r.identity.routeEpisodeSlot = record.Index
 		r.hedge(ctx, item, generation, started)
 		resolve()
 	}
@@ -104,7 +153,7 @@ func (r *androidRecoverySession) startWatch(ctx context.Context, cancel context.
 			}
 		}
 	})
-	if local.Index > 0 && (checkpoint.Pending || recent(time.Now(), time.UnixMilli(local.SaveTime), 10*time.Second)) {
+	if local.Index > 0 && recent(time.Now(), time.UnixMilli(local.SaveTime), 10*time.Second) {
 		ready()
 		return
 	}

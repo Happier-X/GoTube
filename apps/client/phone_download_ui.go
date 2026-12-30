@@ -122,8 +122,6 @@ func (a *app) phoneSaveBatch(label string, movies []phoneMovie, d searchResult, 
 			defer stop()
 			completed := 0
 			problem := ""
-			d := d
-			d.Episodes = slices.Clone(d.Episodes)
 			for _, movie := range movies {
 				if ctx.Err() != nil {
 					break
@@ -131,11 +129,12 @@ func (a *app) phoneSaveBatch(label string, movies []phoneMovie, d searchResult, 
 				movie.Special = c.scope.special(movie.Source)
 				raw := movie.serverURL(c.base)
 				if !movie.Server {
-					if err := c.resolveTVBoxEpisode(ctx, &d, movie.Episode); err != nil {
+					var err error
+					raw, err = c.phoneDownloadURL(ctx, d, movie.Episode)
+					if err != nil {
 						problem = "片源解析失败"
 						continue
 					}
-					raw = d.Episodes[movie.Episode]
 				}
 				var last time.Time
 				err := movie.save(ctx, dir, raw, movie.fetcher(c), func(n int64) {
@@ -171,6 +170,10 @@ func (a *app) phoneSaveBatch(label string, movies []phoneMovie, d searchResult, 
 	ui.Show(func() bool { return t.status.Get() != "" }, func() { ui.Text(t.status).Style(mutedStyle) })
 }
 
+func (m phoneMovie) playback() androidPlayback {
+	return androidPlayback{offline: true, title: m.Title, episode: fmt.Sprintf("第 %d 集", m.Episode+1)}
+}
+
 func (a *app) phoneDownloads(play string) {
 	dir := a.phoneDir()
 	scope := a.api.scope
@@ -193,7 +196,7 @@ func (a *app) phoneDownloads(play string) {
 						ui.Show(func() bool { return !a.fullscreen.Get() }, func() { ui.Text(m.Title).Style(titleStyle) })
 						prefs := a.store.loadSettings()
 						prefs.IntroSeconds, prefs.OutroSeconds = 0, 0
-						a.playVerifiedMedia(filepath.Join(dir, m.key()+".media"), m.Resume, prefs, false, nil, androidPlayback{title: m.Title, episode: fmt.Sprintf("第 %d 集", m.Episode+1)}, m.checkpoint(dir))
+						a.playVerifiedMedia(filepath.Join(dir, m.key()+".media"), m.Resume, prefs, false, nil, m.playback(), m.checkpoint(dir))
 						return
 					}
 					ui.Text("文件已移除或不可用")

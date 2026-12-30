@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,15 +12,17 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"golang.org/x/net/html"
 )
 
 const browserUA = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
 var (
 	shareURLAssign = regexp.MustCompile(`(?i)(?:var|const|let)\s+(?:url|vid)\s*=\s*["']([^"']+)["']`)
-	shareM3U8Full  = regexp.MustCompile(`https?://[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*`)
-	shareM3U8Rel   = regexp.MustCompile(`["'](/[^"']*\.m3u8[^"']*)["']`)
-	sharePlayerObj = regexp.MustCompile(`(?i)player_\w+\s*=\s*(\{.+?\})\s*</script>`)
+	// Match the entire proxy link before a nested https:// in its query.
+	shareM3U8      = regexp.MustCompile(`(?i)(?:["'](?:/[^"'\r\n]*|[^\s"'<>]+)\.m3u8[^"'\r\n]*["']|https?://[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)`)
+	sharePlayerObj = regexp.MustCompile(`(?is)player_\w+\s*=\s*(\{.*?\})\s*;?\s*$`)
 )
 
 var shareHTTP = func() *http.Client {
@@ -39,7 +42,7 @@ var shareHTTP = func() *http.Client {
 var sharePageFetch = fetchSharePage
 
 // ensureDirectMediaURL resolves HTML /share/ pages that CMS providers expose as
-// episode links into their embedded m3u8 stream so MediaPlayer never receives HTML.
+// episode links into their embedded media so MediaPlayer never receives HTML.
 func (c *apiClient) ensureDirectMediaURL(ctx context.Context, d *searchResult, index int) error {
 	if !hasPlaybackEpisode(*d, index) {
 		return nil
@@ -49,12 +52,15 @@ func (c *apiClient) ensureDirectMediaURL(ctx context.Context, d *searchResult, i
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
 		return nil
 	}
-	if !looksLikeWebPage(u) {
-		// Direct media or API links are handled by their existing paths.
+	if !sharePagePath(u) {
 		return nil
 	}
 	if !cmsEpisodeLink(raw) {
 		return errCMS
+	}
+	// A file suffix skips the HTML fetch, never the share host check.
+	if isDirectVideoFile(u.Path) {
+		return nil
 	}
 	media, headers, err := resolveShareMediaURL(ctx, raw)
 	if err != nil {
@@ -64,13 +70,13 @@ func (c *apiClient) ensureDirectMediaURL(ctx context.Context, d *searchResult, i
 	if err != nil {
 		return err
 	}
-	d.Episodes[index] = wrapped
+	d.setEpisodeMedia(index, wrapped)
 	return nil
 }
 
-func looksLikeWebPage(u *url.URL) bool {
+func sharePagePath(u *url.URL) bool {
 	p := strings.ToLower(u.Path)
-	if strings.HasSuffix(p, ".mp4") || strings.HasSuffix(p, ".mkv") || strings.HasSuffix(p, ".m3u8") || strings.HasSuffix(p, ".flv") || strings.HasSuffix(p, ".ts") || strings.HasSuffix(p, ".mp3") {
+	if strings.HasSuffix(p, ".m3u8") || strings.HasSuffix(p, ".flv") || strings.HasSuffix(p, ".ts") || strings.HasSuffix(p, ".mp3") {
 		return false
 	}
 	if strings.Contains(p, "/m3u8/") || strings.Contains(p, "/api/") {
@@ -119,46 +125,256 @@ func resolveShareMediaURL(ctx context.Context, pageURL string) (string, map[stri
 	if err != nil {
 		return "", nil, err
 	}
+	parts := parseSharePage(base, html)
 	var candidate string
-	for _, m := range shareURLAssign.FindAllStringSubmatch(html, -1) {
-		if v := cleanShareURL(base, m[1]); v != "" && looksMediaURL(v) {
+	for _, m := range shareURLAssign.FindAllStringSubmatch(parts.text, -1) {
+		raw := decodeShareLiteral(m[1])
+		if v := shareMediaCandidate(base, raw); v != "" {
 			candidate = v
 			break
 		}
 	}
 	if candidate == "" {
-		if m := sharePlayerObj.FindStringSubmatch(html); len(m) > 1 {
-			var obj struct {
-				URL string `json:"url"`
+		candidate = parts.player
+	}
+	if candidate == "" {
+		candidate = parts.video
+	}
+	if candidate == "" {
+		for _, m := range shareM3U8.FindAllString(parts.text, -1) {
+			raw := decodeShareLiteral(strings.Trim(m, `"'`))
+			v := shareMediaCandidate(base, raw)
+			if v == "" {
+				continue
 			}
-			if json.Unmarshal([]byte(m[1]), &obj) == nil {
-				if v := cleanShareURL(base, obj.URL); v != "" && looksMediaURL(v) {
-					candidate = v
-				}
+			if explicitScheme.MatchString(raw) {
+				candidate = v
+				break
+			}
+			if candidate == "" {
+				candidate = v
 			}
 		}
 	}
 	if candidate == "" {
-		for _, m := range shareM3U8Full.FindAllString(html, -1) {
-			if v := cleanShareURL(base, m); v != "" {
-				candidate = v
-				break
-			}
-		}
-	}
-	if candidate == "" {
-		for _, m := range shareM3U8Rel.FindAllStringSubmatch(html, -1) {
-			if v := cleanShareURL(base, m[1]); v != "" {
-				candidate = v
-				break
-			}
-		}
+		candidate = parts.link
 	}
 	if candidate == "" {
 		return "", nil, errors.New("no media in share page")
 	}
 	// Send Referer through the loopback relay so signed/CDN anti-leech checks pass.
 	return candidate, map[string]string{"Referer": finalURL}, nil
+}
+
+func decodeShareLiteral(raw string) string {
+	if strings.Contains(raw, `\`) && json.Unmarshal([]byte(`"`+raw+`"`), &raw) != nil {
+		return ""
+	}
+	return raw
+}
+
+type sharePageParts struct {
+	text, player, video, link string
+}
+
+// Only HTML attributes need character decoding. Script strings may contain
+// signed URLs that must stay intact.
+func parseSharePage(base *url.URL, body string) sharePageParts {
+	var parts sharePageParts
+	var text strings.Builder
+	z := html.NewTokenizer(strings.NewReader(body))
+	ignored := ""
+	inScript := false
+	for {
+		kind := z.Next()
+		switch kind {
+		case html.ErrorToken:
+			parts.text = text.String()
+			return parts
+		case html.TextToken:
+			if ignored == "" {
+				raw := z.Raw()
+				if inScript {
+					raw = withoutShareComments(raw)
+				}
+				if parts.player == "" {
+					parts.player = sharePlayerSource(base, raw)
+				}
+				text.Write(raw)
+				text.WriteByte('\n')
+			}
+		case html.EndTagToken:
+			name, _ := z.TagName()
+			if string(name) == "script" {
+				inScript = false
+			}
+			if string(name) == ignored {
+				ignored = ""
+			}
+		case html.StartTagToken, html.SelfClosingTagToken:
+			if ignored != "" {
+				continue
+			}
+			tag := z.Token()
+			switch tag.Data {
+			case "picture", "audio", "style", "textarea", "title":
+				if kind == html.StartTagToken {
+					ignored = tag.Data
+				}
+				continue
+			case "script":
+				inScript = isShareScript(tag)
+				continue
+			case "img", "track":
+				continue
+			}
+			if tag.Data == "video" || tag.Data == "source" {
+				if parts.video == "" {
+					parts.video = shareTagSource(base, tag)
+				}
+			} else if parts.link == "" {
+				parts.link = shareTagSource(base, tag)
+			}
+		}
+	}
+}
+
+func isShareScript(tag html.Token) bool {
+	for _, attr := range tag.Attr {
+		if attr.Key == "type" {
+			mime, _, _ := strings.Cut(strings.ToLower(attr.Val), ";")
+			mime = strings.TrimSpace(mime)
+			return mime == "" || mime == "module" || strings.HasSuffix(mime, "javascript") || strings.HasSuffix(mime, "ecmascript")
+		}
+	}
+	return true
+}
+
+// Mask comments without joining the tokens on either side. The tokenizer
+// owns raw, so allocate a copy only if we actually encounter a comment.
+func withoutShareComments(raw []byte) []byte {
+	var out []byte
+	var quote byte
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == '\\' {
+			i++
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' || c == '`' {
+			quote = c
+			continue
+		}
+		if c != '/' || i+1 >= len(raw) {
+			continue
+		}
+		end := len(raw)
+		switch raw[i+1] {
+		case '/':
+			if n := bytes.IndexAny(raw[i+2:], "\r\n\u2028\u2029"); n >= 0 {
+				end = i + 2 + n
+			}
+		case '*':
+			if n := bytes.Index(raw[i+2:], []byte("*/")); n >= 0 {
+				end = i + 4 + n
+			}
+		default:
+			continue
+		}
+		if out == nil {
+			out = bytes.Clone(raw)
+		}
+		for j := i; j < end; j++ {
+			out[j] = ' '
+		}
+		i = end - 1
+	}
+	if out != nil {
+		return out
+	}
+	return raw
+}
+
+// Match one script at a time so trailing JS cannot absorb the next player
+// object into a single invalid JSON value.
+func sharePlayerSource(base *url.URL, script []byte) string {
+	m := sharePlayerObj.FindSubmatch(script)
+	var obj struct{ URL string }
+	if m == nil || json.Unmarshal(m[1], &obj) != nil {
+		return ""
+	}
+	return shareMediaCandidate(base, obj.URL)
+}
+
+func nonVideoShareType(value string) bool {
+	kind, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(value)), "/")
+	return kind == "audio" || kind == "image"
+}
+
+func shareTagSource(base *url.URL, tag html.Token) string {
+	var src, setup, property, content string
+	var lazy []string
+	for _, a := range tag.Attr {
+		switch a.Key {
+		case "type", "as":
+			if nonVideoShareType(a.Val) {
+				return ""
+			}
+		case "src":
+			if tag.Data == "video" || tag.Data == "source" {
+				src = a.Val
+			}
+		case "href":
+			if tag.Data == "a" || tag.Data == "link" {
+				src = a.Val
+			}
+		case "data-src", "data-url", "data-file", "data-video", "data-m3u8":
+			lazy = append(lazy, a.Val)
+		case "data-setup":
+			setup = a.Val
+		case "property":
+			property = strings.ToLower(a.Val)
+		case "content":
+			content = a.Val
+		}
+	}
+	if tag.Data == "meta" && (property == "og:video" || property == "og:video:url" || property == "og:video:secure_url") {
+		src = content
+	}
+	if v := shareMediaCandidate(base, src); v != "" {
+		return v
+	}
+	if setup != "" {
+		var config struct {
+			Sources []struct{ Src, Type string }
+		}
+		if json.Unmarshal([]byte(setup), &config) == nil {
+			for _, s := range config.Sources {
+				if !nonVideoShareType(s.Type) {
+					lazy = append(lazy, s.Src)
+				}
+			}
+		}
+	}
+	for _, raw := range lazy {
+		if v := shareMediaCandidate(base, raw); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func shareMediaCandidate(base *url.URL, raw string) string {
+	if v := cleanShareURL(base, raw); v != "" && looksMediaURL(v) {
+		return v
+	}
+	return ""
 }
 
 func cleanShareURL(base *url.URL, raw string) string {
@@ -182,5 +398,18 @@ func looksMediaURL(raw string) bool {
 	if err != nil {
 		return false
 	}
-	return strings.Contains(strings.ToLower(u.Path+"?"+u.RawQuery), ".m3u8") || strings.Contains(strings.ToLower(u.Path), ".mp4")
+	if isDirectVideoFile(u.Path) || strings.HasSuffix(strings.ToLower(u.Path), ".m3u8") {
+		return true
+	}
+	// Inspect proxy targets without re-encoding the signed outer query.
+	for key, values := range u.Query() {
+		switch strings.ToLower(key) {
+		case "url", "src", "file", "playurl", "video", "stream", "target", "path", "m3u8":
+			target, err := url.Parse(values[0])
+			if err == nil && strings.HasSuffix(strings.ToLower(target.Path), ".m3u8") && cmsEpisodeLink(u.ResolveReference(target).String()) {
+				return true
+			}
+		}
+	}
+	return false
 }

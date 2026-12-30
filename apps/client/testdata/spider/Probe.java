@@ -140,7 +140,8 @@ public class Probe extends Instrumentation {
             + "function play(f,v){return 'https://example.org/'+v;}";
         if ("drpy".equals(engine)) script = "function fetch(){var s='';for(var i=1;i<=120;i++)s+='<a href=/e/'+i+'>'+i+'</a>';return s;}"
             + "var rule={searchUrl:'/search?q=**',二级:{lists:'a'},"
-            + "lazy:\"js:input=jsp.pdfh(input,'body&&#clip&&video-src');\"};";
+            + "lazy:\"js:if(input==='nested')input={parse:1,data:{url:'https://example.org/page'}};"
+            + "else input=jsp.pdfh(input,'body&&#clip&&video-src');\"};";
         byte[] bytes = script.getBytes("UTF-8");
         StringBuilder pin = new StringBuilder();
         for (byte b : MessageDigest.getInstance("SHA-256").digest(bytes))
@@ -162,6 +163,7 @@ public class Probe extends Instrumentation {
                     throw new AssertionError("truncated series");
                 check(plugin,"play","<div id=clip video-src='https://example.org/film.mp4'></div>",
                     "{\"parse\":0,\"url\":\"https://example.org/film.mp4\"}");
+                check(plugin,"play","nested","{\"parse\":1,\"data\":{\"url\":\"https://example.org/page\"}}");
                 return;
             }
             check(plugin,"search","123","{\"list\":[{\"vod_name\":\"film\",\"vod_id\":\"123\"}]}");

@@ -29,7 +29,7 @@ func newRecoveryHarness(t *testing.T, handler updateRoundTrip) *recoveryHarness 
 		index: 1, position: 76,
 		page: page, client: c, identity: item, original: item,
 		active: func() bool { return true }, visible: func() bool { return true },
-		post: func(fn func()) { h.updates <- fn }, show: func(v androidPlayAttempt) { h.view = v }, notify: func(string) {},
+		post: func(fn func()) { h.updates <- fn }, show: func(v androidPlayAttempt) { h.view = v },
 	}
 	t.Cleanup(func() { cancel(); h.close() })
 	return h
@@ -52,6 +52,45 @@ func recoveryItem(source string) searchResult {
 }
 func playable(source string) *http.Response {
 	return updateResponse(200, fmt.Sprintf(`{"title":"剧","year":"2026","episodes":["https://cdn.example/one","https://cdn.example/%s"]}`, source))
+}
+
+func TestTVBoxEpisodeConcurrentResolution(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const route = "/api/tvbox/play?key=tvbox%3Aa&sourceId=1&episodeIndex="
+		item := recoveryItem("a")
+		item.Episodes = []string{route + "0", route + "1"}
+		initial := &watchDetail{detail: item}
+		hold := make(chan struct{})
+		c := newAPIClient("https://site.example", "test")
+		c.http.Transport = updateRoundTrip(func(req *http.Request) (*http.Response, error) {
+			slot := req.URL.Query().Get("episodeIndex")
+			if slot == "0" {
+				<-hold
+			}
+			return updateResponse(200, fmt.Sprintf(`{"url":"https://cdn.example/%[1]s.mp4","qualities":[{"name":"高清","url":"https://cdn.example/%[1]s-hd.mp4"}]}`, slot)), nil
+		})
+		slow := make(chan androidResolved, 1)
+		go func() {
+			slow <- c.resolvePlayback(t.Context(), item, item, 0, false, false, initial)
+		}()
+		synctest.Wait()
+		next := c.resolvePlayback(t.Context(), item, item, 1, false, false, initial)
+		close(hold)
+		first := <-slow
+		for index, result := range []androidResolved{first, next} {
+			base := fmt.Sprintf("https://cdn.example/%d", index)
+			q := result.detail.qualities[index]
+			if result.problem != "" || result.providerEpisode != index+1 || result.media != base+".mp4" ||
+				len(q) != 1 || q[0].URL != base+"-hd.mp4" || len(result.detail.qualities) != 1 {
+				t.Fatalf("wrong resolution at %d: %v %v %v", index, result.problem, result.media, q)
+			}
+			other := 1 - index
+			if result.detail.Episodes[other] != fmt.Sprintf("%s%d", route, other) ||
+				initial.detail.Episodes[index] != fmt.Sprintf("%s%d", route, index) {
+				t.Fatal("late response overwrote another player's links")
+			}
+		}
+	})
 }
 
 func TestRecoveryStreamingRace(t *testing.T) {
@@ -274,9 +313,21 @@ func TestRecoveryHealthyAndCache(t *testing.T) {
 		if calls.Load() != 1 || len(h.updates) > 0 {
 			t.Fatal("healthy playback did work")
 		}
+		render := h.show
+		var frames []androidPlayAttempt
+		h.show = func(v androidPlayAttempt) {
+			frames = append(frames, v)
+			render(v)
+		}
 		h.warm()
+		if len(frames) != 0 {
+			t.Fatal("background lookup interrupted playback")
+		}
 		h.failed(*h.view.detail, "error")
 		h.until(t, time.Second, func() bool { return h.view.detail != nil })
+		if len(frames) != 2 || frames[0].message != "正在缓冲…" || frames[1].message != "" {
+			t.Fatalf("unexpected recovery frames: %+v", frames)
+		}
 		if h.view.detail.Source != "b" || calls.Load() != 2 {
 			t.Fatal("cache was not reused")
 		}
@@ -569,5 +620,339 @@ func TestManualSwitchFallsBackOnlyBeforeFirstFrame(t *testing.T) {
 				t.Fatal(h.view, h.index, h.position, h.failures)
 			}
 		})
+	}
+}
+
+func TestRecoveryReorderedEpisode(t *testing.T) {
+	for _, lazy := range []bool{true, false} {
+		h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path != "/api/source-detail" {
+				t.Error(req.URL.Path)
+			}
+			if req.URL.Query().Get("source") == "a" {
+				return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://cdn.example/first","https://cdn.example/second"],"episodes_titles":["第1集","第2集"]}`), nil
+			}
+			wanted := "2"
+			if lazy {
+				wanted = ""
+			}
+			if got := req.URL.Query().Get("episodeIndex"); got != wanted {
+				t.Errorf("slot %q want %q", got, wanted)
+			}
+			return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://cdn.example/four","https://cdn.example/three","https://cdn.example/two","https://cdn.example/one"],"episodes_titles":["EP04","EP03","EP02","EP01"]}`), nil
+		})
+		h.client.playbackSettings = &deviceStore{dir: t.TempDir()}
+		other := recoveryItem("b")
+		if !lazy {
+			other.Episodes = []string{"4", "3", "2", "1"}
+			other.EpisodeTitles = []string{"4", "3", "2", "1"}
+		}
+		h.seed = []searchResult{other}
+		h.start(false)
+		h.until(t, time.Second, func() bool { return h.view.detail != nil })
+		from := *h.view.detail
+		h.failed(from, "error")
+		h.until(t, time.Second, func() bool { return h.view.detail != nil || h.view.failed })
+		if h.view.media != "https://cdn.example/two" || h.position != 76 || h.index != 2 || h.identity.Source != "b" {
+			t.Fatal(lazy, h.view, h.position, h.index, h.identity)
+		}
+		to := *h.view.detail
+		if len(androidManualSources(from, 1, []searchResult{to})) != 1 || sourceEpisodeIndex(to, from, 2) != 1 {
+			t.Fatal("manual switch back")
+		}
+		h.client.rememberSwitch(from, to, 1)
+		if h.client.pendingSwitch == nil || h.client.pendingSwitch.index != 2 {
+			t.Fatal("wrong rollback slot")
+		}
+		h.quiet()
+	}
+}
+func TestRecoveryWinningSlot(t *testing.T) {
+	h := newRecoveryHarness(t, nil)
+	h.tried, h.media = map[string]bool{}, map[string]bool{}
+	// A later primary detail update must not change the slot that was
+	// actually resolved by the winning request.
+	h.identity.EpisodeTitles = []string{"1", "3", "2"}
+	d := recoveryItem("b")
+	d.EpisodeTitles = []string{"3", "2", "1"}
+	d.Episodes = []string{"three", "two", "one"}
+	h.mount(androidResolved{detail: d, media: "https://cdn.example/one", providerEpisode: 3}, true, time.Now())
+	if h.index != 2 || h.identity.Source != "b" || h.position != 76 {
+		t.Fatal(h.index, h.identity, h.position)
+	}
+}
+
+func TestRecoverySkipsPreviewAfterDrive(t *testing.T) {
+	h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/api/source-detail" {
+			t.Error(req.URL.Path)
+		}
+		switch req.URL.Query().Get("source") {
+		case "a":
+			return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://pan.quark.cn/s/demo"],"episodes_titles":["正片"]}`), nil
+		case "b":
+			return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://cdn.example/preview.mp4"],"episodes_titles":["预告片（国语）"]}`), nil
+		default:
+			return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://cdn.example/movie.mp4"],"episodes_titles":["HD"]}`), nil
+		}
+	})
+	h.index = 0
+	h.client.playbackSettings = &deviceStore{dir: t.TempDir()}
+	h.seed = []searchResult{recoveryItem("b"), recoveryItem("c")}
+	h.start(false)
+	h.until(t, time.Second, func() bool { return h.view.detail != nil || h.view.failed })
+	if h.view.detail == nil || h.view.detail.Source != "c" || h.view.media != "https://cdn.example/movie.mp4" || h.position != 76 || h.index != 0 {
+		t.Fatal(h.view, h.position, h.index, h.failures)
+	}
+	h.quiet()
+}
+
+func TestRecoveryRejectsShiftedUnnamedSlot(t *testing.T) {
+	from, to := recoveryItem("a"), recoveryItem("b")
+	from.Episodes = []string{"https://cdn.example/one", "https://cdn.example/two"}
+	to.Episodes = []string{"https://cdn.example/preview", "https://cdn.example/one", "https://cdn.example/two"}
+	to.EpisodeTitles = []string{"预告", "", ""}
+	for _, titles := range [][]string{nil, {"1", "2"}} {
+		from.EpisodeTitles = titles
+		if sourceEpisodeIndex(from, to, 1) >= 0 || sourceEpisodeIndex(to, from, 1) >= 0 || len(androidManualSources(from, 1, []searchResult{to})) != 0 {
+			t.Errorf("episode two and one treated as equivalent: %v", titles)
+		}
+	}
+	to.EpisodeTitles = []string{"预告", "1", "2"}
+	if got := sourceEpisodeIndex(from, to, 1); got != 2 {
+		t.Errorf("explicit number lost: %d", got)
+	}
+	to.EpisodeTitles = []string{"", "", "花絮"}
+	if got := sourceEpisodeIndex(from, to, 1); got != 1 {
+		t.Errorf("trailing extra changed an earlier slot: %d", got)
+	}
+	from.EpisodeTitles, to.EpisodeTitles = []string{"预告", ""}, []string{"花絮", "", ""}
+	if got := sourceEpisodeIndex(from, to, 1); got != 1 {
+		t.Errorf("aligned unnamed slots: %d", got)
+	}
+}
+
+func TestRecoveryRejectsBonusFallback(t *testing.T) {
+	c := newAPIClient("https://site.example", "tok")
+	from, to := recoveryItem("a"), recoveryItem("b")
+	from.Episodes = []string{"https://pan.quark.cn/s/demo"}
+	to.Episodes = []string{"https://cdn.example/preview.mp4"}
+	for _, pair := range [][2]string{
+		{"正片", "预告片"}, {"", "花絮"}, {"HD", "EP01 预告"},
+		{"预告", "高清"}, {"预告", "花絮"},
+		{"正片", "01 预告"}, {"正片", "０２【花絮】"}, {"", "预告片（国语）"},
+		{"正片", "Trailer [HD]"}, {"HD", "预告片【中字】"},
+	} {
+		from.EpisodeTitles, to.EpisodeTitles = []string{pair[0]}, []string{pair[1]}
+		result := c.resolvePlayback(t.Context(), to, from, 0, true, false, &watchDetail{detail: to})
+		if result.media != "" || result.problem == "" || len(androidManualSources(from, 0, []searchResult{to})) != 0 {
+			t.Errorf("%q switched to %q: %q", pair[0], pair[1], result.media)
+		}
+	}
+	for _, pair := range [][2]string{{"正片", "HD"}, {"预告", "预告"}, {"", "高清"}} {
+		from.EpisodeTitles, to.EpisodeTitles = []string{pair[0]}, []string{pair[1]}
+		result := c.resolvePlayback(t.Context(), to, from, 0, true, false, &watchDetail{detail: to})
+		if result.media != to.Episodes[0] {
+			t.Errorf("lost %q to %q: %s", pair[0], pair[1], result.problem)
+		}
+	}
+	from.Episodes = append(from.Episodes, "https://cdn.example/two.mp4")
+	to.Episodes = append(to.Episodes, "https://cdn.example/one.mp4")
+	from.EpisodeTitles, to.EpisodeTitles = nil, []string{"预告", "第1集"}
+	if got := sourceEpisodeIndex(from, to, 0); got != -1 {
+		t.Errorf("unnamed episode matched preview at %d", got)
+	}
+	from.EpisodeTitles = []string{"EP01", "EP02"}
+	if got := sourceEpisodeIndex(from, to, 0); got != 1 {
+		t.Errorf("explicit episode should relocate, got %d", got)
+	}
+}
+
+func TestRecoveryRejectsAmbiguousEpisode(t *testing.T) {
+	from := recoveryItem("a")
+	from.routeEpisode = "S02E03"
+	to := recoveryItem("b")
+	to.Episodes = []string{"1", "2"}
+	to.EpisodeTitles = []string{"S02E03", "S01E03"}
+	if sourceEpisodeIndex(from, to, 1) != 0 {
+		t.Fatal("season mapping")
+	}
+	for _, titles := range [][]string{{"S01E03", "S01E04"}, {"S02E03", "S2E3"}, {"3", "2"}} {
+		to.EpisodeTitles = titles
+		if sourceEpisodeIndex(from, to, 1) >= 0 || len(androidManualSources(from, 1, []searchResult{to})) != 0 {
+			t.Fatal(titles)
+		}
+	}
+}
+
+func TestHistoryRouteAfterNewRelease(t *testing.T) {
+	calls := 0
+	h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.URL.Path != "/api/source-detail" || req.URL.Query().Has("episodeIndex") {
+			t.Error("stale slot sent to provider", req.URL)
+		}
+		return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://cdn.example/four","https://cdn.example/three","https://cdn.example/two","https://cdn.example/one"],"episodes_titles":["第4集","第3集","第2集","第1集"]}`), nil
+	})
+	h.client.playbackSettings = &deviceStore{dir: t.TempDir()}
+	h.original.historyRoute = true
+	h.original.routeEpisode = "EP02"
+	h.identity = h.original
+	h.start(false)
+	h.until(t, time.Second, func() bool { return h.view.detail != nil || h.view.failed })
+	if calls != 1 || h.index != 2 || h.position != 76 || h.view.media != "https://cdn.example/two" {
+		t.Fatal(calls, h.index, h.position, h.view)
+	}
+	for _, titles := range [][]string{{"EP02", "EP02"}, {"EP03", "EP01"}, {"S02E02", "S01E02"}} {
+		d := h.original
+		d.Episodes = []string{"https://cdn.example/wrong", "https://cdn.example/wrong2"}
+		d.EpisodeTitles = titles
+		got := h.client.resolvePlayback(t.Context(), h.original, h.original, 1, false, false, &watchDetail{detail: d})
+		if got.problem == "" || got.media != "" {
+			t.Fatal("matched ambiguous episode", titles)
+		}
+	}
+}
+
+func TestSelectedEpisodeAfterRefresh(t *testing.T) {
+	for _, proxy := range []bool{false, true} {
+		calls := 0
+		h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+			calls++
+			if req.URL.Path != "/api/source-detail" || calls > 2 {
+				t.Error("unexpected request", req.URL)
+			}
+			q := req.URL.Query()
+			if calls == 1 && q.Get("episodeIndex") != "1" || calls == 2 && q.Has("episodeIndex") {
+				t.Error(q)
+			}
+			paths := ""
+			if proxy {
+				paths = `,"playbackUrls":["","/api/proxy-m3u8?url=https://cdn.example/three","",""]`
+				if calls == 2 {
+					paths = `,"playbackUrls":["","","/api/proxy-m3u8?url=https://cdn.example/two",""]`
+				}
+			}
+			return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://cdn.example/four","https://cdn.example/three","https://cdn.example/two","https://cdn.example/one"],"episodes_titles":["第4集","第3集","第2集","第1集"]`+paths+"}"), nil
+		})
+		h.client.playbackSettings = &deviceStore{dir: t.TempDir()}
+		h.original.routeEpisode = "EP02"
+		h.identity = h.original
+		h.start(false)
+		h.until(t, time.Second, func() bool { return h.view.detail != nil || h.view.failed })
+		want, n := "https://cdn.example/two", 1
+		if proxy {
+			want = "https://site.example/api/proxy-m3u8?url=" + want
+			n = 2
+		}
+		if calls != n || h.index != 2 || h.position != 76 || h.view.media != want {
+			t.Fatal(calls, h.index, h.position, h.view)
+		}
+		h.quiet()
+	}
+}
+
+func TestPreloadTVBoxEpisodeMedia(t *testing.T) {
+	identity := ""
+	h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/api/source-detail":
+			return updateResponse(200, `{`+identity+`"title":"剧","year":"2026","episodes":["https://cdn.example/one.m3u8","/api/tvbox/play?key=tvbox%3Aa&sourceId=1&episodeIndex=1"],"episodes_titles":["EP01","EP02"],"playbackUrls":["/api/proxy-m3u8?url=https://cdn.example/one.m3u8",""]}`), nil
+		case "/api/tvbox/play":
+			if req.URL.Query().Get("episodeIndex") != "1" {
+				t.Error("unexpected episode", req.URL)
+			}
+			return updateResponse(200, `{"url":"https://cdn.example/two.m3u8","playbackUrl":"/api/proxy-m3u8?url=https://cdn.example/two.m3u8","qualities":[{"name":"高清","url":"https://cdn.example/two-hd.mp4"}]}`), nil
+		default:
+			t.Error("unexpected request", req.URL)
+			return updateResponse(404, ""), nil
+		}
+	})
+	item := h.original
+	item.Episodes = []string{"one", "two"}
+	item.EpisodeTitles = []string{"EP01", "EP02"}
+	d, ok := h.client.preloadDetail(t.Context(), item, 1)
+	if !ok || len(d.qualities[0]) != 0 || len(d.qualities[1]) != 1 || d.qualities[1][0].URL != "https://cdn.example/two-hd.mp4" {
+		t.Fatal("preloaded quality mismatch", ok, d.qualities)
+	}
+	for i, name := range []string{"one", "two"} {
+		if h.client.vodURL(&d, i) != h.client.base+"/api/proxy-m3u8?url=https://cdn.example/"+name+".m3u8" {
+			t.Errorf("preload replaced the proxy for %s", name)
+		}
+	}
+	for _, conflict := range []string{`"source":"other",`, `"id":"2",`} {
+		identity = conflict
+		if _, ok := h.client.preloadDetail(t.Context(), item, 1); ok {
+			t.Fatal("preload accepted conflicting identity", conflict)
+		}
+	}
+}
+
+func TestPreloadRejectsShiftedSlot(t *testing.T) {
+	h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/api/source-detail" {
+			t.Error("resolved wrong episode", req.URL)
+		}
+		return updateResponse(200, `{"title":"剧","year":"2026","episodes":["https://cdn.example/four","/api/tvbox/play?key=tvbox%3Aa&sourceId=1&episodeIndex=1","https://cdn.example/two","https://cdn.example/one"],"episodes_titles":["EP04","EP03","EP02","EP01"]}`), nil
+	})
+	d := h.original
+	d.EpisodeTitles = []string{"3", "2", "1"}
+	d.Episodes = []string{"three", "two", "one"}
+	if _, ok := h.client.preloadDetail(t.Context(), d, 1); ok {
+		t.Fatal("staged wrong episode")
+	}
+}
+
+func TestPartialEpisodeRecoveryKeepsIdentity(t *testing.T) {
+	c := newAPIClient("https://site.example", "test")
+	item := recoveryItem("a")
+	item.routeEpisode, item.routeEpisodeSlot = "EP02", 2
+	item.historyRoute = true
+	fresh := recoveryItem("a")
+	fresh.Episodes = []string{"https://cdn.example/two", "https://cdn.example/one", "https://cdn.example/three"}
+	for _, titles := range [][]string{{"第２集"}, {"第２集", ""}, {"EP02", "第２話"}} {
+		fresh.EpisodeTitles = titles
+		got := c.resolvePlayback(t.Context(), item, item, 1, false, false, &watchDetail{detail: fresh})
+		if got.problem == "" || got.media != "" {
+			t.Errorf("stale route accepted for %q: %s", titles, got.media)
+		}
+		other := fresh
+		other.Source = "b"
+		got = c.resolvePlayback(t.Context(), other, item, 1, true, false, &watchDetail{detail: other})
+		if rawEpisode(&other, 1) == "" {
+			if got.media != other.Episodes[0] || got.providerEpisode != 1 {
+				t.Errorf("unique fallback for %q: %s / %s", titles, got.media, got.problem)
+			}
+		} else if got.problem == "" || got.media != "" {
+			t.Error("duplicate fallback accepted")
+		}
+	}
+}
+
+func TestPartialEpisodeLabelsDoNotRepeat(t *testing.T) {
+	item := recoveryItem("a")
+	item.routeEpisode = "EP02"
+	item.routeEpisodeSlot = 2
+	item.Episodes = []string{"one", "two", "three"}
+	item.EpisodeTitles = []string{"EP01"}
+	if episodeKey(item, 1) != "2" || !strings.Contains(playbackIdentityQuery(item, 1), "episodeLabel=EP02") {
+		t.Fatal("lost current episode")
+	}
+	if strings.Contains(playbackIdentityQuery(item, -1), "episodeLabel") {
+		t.Fatal("whole-series resume inherited a single episode")
+	}
+	client := newAPIClient("https://site.example", "test")
+	fresh := recoveryItem("a")
+	fresh.Episodes = []string{"https://cdn.example/one", "https://cdn.example/two", "https://cdn.example/three"}
+	fresh.EpisodeTitles = []string{"第1集", "第2集", "第3集"}
+	for _, titles := range [][]string{{"EP01"}, {"EP01", "EP02", ""}} {
+		item.EpisodeTitles = titles
+		if strings.Contains(playbackIdentityQuery(item, 2), "EP02") || episodeKey(item, 2) != "" || sourceEpisodeIndex(item, fresh, 2) != 2 {
+			t.Fatal("stale label reused for next episode", titles)
+		}
+		got := client.resolvePlayback(t.Context(), item, item, 2, false, false, &watchDetail{detail: fresh})
+		if got.media != fresh.Episodes[2] || got.providerEpisode != 3 {
+			t.Fatal(got)
+		}
 	}
 }

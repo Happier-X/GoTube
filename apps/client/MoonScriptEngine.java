@@ -297,11 +297,18 @@ final class MoonScriptEngine {
             if (p.op === 'detail' && result && result.vod_id != null && result.vod_play_url && !result.list)
                 result = {list:[result]};
             if (p.op === 'play' && result) {
+                // Keep both layers for the host, which combines parser requirements
+                // and filters playback headers. Never replace a top-level URL.
+                var nestedPlay = !('url' in Object(result)) && result.data && result.data.url;
+                if (nestedPlay) {
+                    if (result.data.parse === false) result.data.parse = 0;
+                    if (result.data.jx === false) result.data.jx = 0;
+                }
                 if (result.parse === false) result.parse = 0;
                 if (result.jx === false) result.jx = 0;
             }
             if (Array.isArray(result)) result = {list:result};
-            if (p.op === 'play' ? !(result && result.url) : !Array.isArray(result.list)) throw Error('result');
+            if (p.op === 'play' ? !(result && (result.url || nestedPlay)) : !Array.isArray(result.list)) throw Error('result');
             return JSON.stringify(result);
         }
         """;

@@ -16,7 +16,27 @@ type cinemaActions struct {
 	more              *ui.Signal[bool]
 }
 
+type episodeQuality struct {
+	play     *ui.Signal[bool]
+	position time.Duration
+}
+
+func (q *episodeQuality) remember(positionMS int64) {
+	q.position = time.Duration(max(0, positionMS)) * time.Millisecond
+}
+
+func (chrome androidPlayback) playIntent() *ui.Signal[bool] {
+	if chrome.follow != nil {
+		return ui.NewSignal(chrome.follow.Peek().Playing)
+	}
+	if chrome.quality != nil {
+		return chrome.quality.play
+	}
+	return ui.NewSignal(true)
+}
+
 type androidPlayback struct {
+	quality            *episodeQuality
 	cinema             *cinemaActions
 	render             *phoneRender
 	subtitleDelay      *ui.Signal[int64]
@@ -27,6 +47,7 @@ type androidPlayback struct {
 	level              func(string, float64)
 	onBackground       func(func())
 	readOnly           bool
+	offline            bool
 	commentStyle       *ui.Signal[commentOptions]
 	swipe              func(ui.Touch)
 	subtitles          *ui.Signal[[]subtitleCue]
@@ -243,8 +264,8 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 			}
 			return "显示播放控件"
 		})
-		a.pictureGestures(frame, surface, chrome, live, state, problem, progress, playing.Get, func() bool {
-			return a.pipVisible() || locked.Get() || rateOpen.Get() || scrubbing.Get() || (chrome.cinema != nil && chrome.cinema.more.Get())
+		a.pictureGestures(frame, surface, chrome, live, state, problem, progress, scrubbing, playing.Get, func() bool {
+			return a.pipVisible() || locked.Get() || rateOpen.Get() || (chrome.cinema != nil && chrome.cinema.more.Get())
 		}, func() {
 			if visible.Peek() {
 				visible.Set(false)
@@ -401,6 +422,44 @@ func playbackToggleButton(state *ui.Signal[platformVideoState], wantPlay *ui.Sig
 	})
 }
 
+// A completion during a drag belongs to the old position. A committed seek
+// consumes it, while cancellation must still finish the episode exactly once.
+func watchAndroidScrubEnd(scrubbing *ui.Signal[bool], receive func(platformVideoState), seek func(time.Duration), applyPlay func()) (func(platformVideoState), func(time.Duration)) {
+	var pending platformVideoState
+	ui.Watch(scrubbing.Get, func(dragging, _ bool) {
+		if !dragging && pending.Ended {
+			end := pending
+			pending = platformVideoState{}
+			receive(end)
+		}
+	})
+	onState := func(current platformVideoState) {
+		if current.Ended && current.Error == "" && scrubbing.Peek() {
+			pending = current
+			return
+		}
+		if current.Error != "" || current.Playing || current.Ended {
+			pending = platformVideoState{}
+		}
+		receive(current)
+	}
+	commit := func(to time.Duration) {
+		if pending.Ended && pending.Duration > 0 && to >= pending.Duration {
+			// Releasing at the end accepts the existing completion.
+			return
+		}
+		ended := pending.Ended
+		pending = platformVideoState{}
+		seek(to)
+		if ended {
+			// Android clears its play intent at completion. Recheck the
+			// viewer's intent and foreground state after seeking back.
+			applyPlay()
+		}
+	}
+	return onState, commit
+}
+
 func androidProgressSlider(progress *ui.Signal[float64], scrubbing *ui.Signal[bool], seek func(), buffered *ui.Signal[int], height float32) {
 	var start float64
 	slider := ui.SliderBase(progress, 0, 1).Label("播放进度").Style(s.Width(s.Fill), s.Height(height), s.Padding(0, 6))
@@ -413,8 +472,8 @@ func androidProgressSlider(progress *ui.Signal[float64], scrubbing *ui.Signal[bo
 			}
 		case ui.PointerRelease:
 			if scrubbing.Peek() {
-				scrubbing.Set(false)
 				seek()
+				scrubbing.Set(false)
 			}
 		case ui.PointerCancel:
 			if scrubbing.Peek() {

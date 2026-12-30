@@ -7,6 +7,16 @@ import (
 	"testing"
 )
 
+func TestColdStartSearchQuery(t *testing.T) {
+	saved := settings{LastQuery: "近期剧集"}
+	if got := initialSearchQuery(saved, "android"); got != "" {
+		t.Fatalf("restored unsubmitted query hides history: %q", got)
+	}
+	if got := initialSearchQuery(saved, "windows"); got != saved.LastQuery {
+		t.Fatalf("desktop query lost: %q", got)
+	}
+}
+
 func TestSearchStreamTruncatedEvent(t *testing.T) {
 	for _, partial := range []bool{false, true} {
 		c := newAPIClient("https://site.example", "test")

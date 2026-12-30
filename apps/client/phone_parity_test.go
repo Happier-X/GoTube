@@ -172,6 +172,243 @@ func TestPhoneMetadata(t *testing.T) {
 	if len(v.groups) != 3 || v.groups[0].label != "S01" || v.group.Peek() != 1 || v.groups[2].label != "其他" || compactEpisode(d, 2) != "OVA 1.5" || compactEpisode(d, 1) != "03" {
 		t.Fatal(v.groups)
 	}
+	d.EpisodeTitles = []string{"第３話", "第２話", "第１話"}
+	cache := episodeNameKey(d, settings{}, phoneCorrection{}, true)
+	_, n = c.episodeMetadata(t.Context(), d, settings{}, phoneCorrection{}, true, true)
+	if n[2] != "夜晚" || n[1] != "晨光" || n[0] != "" {
+		t.Errorf("reversed anime names: %v", n)
+	}
+	d.EpisodeTitles = []string{"第１話", "第２話", "第３話"}
+	if cache == episodeNameKey(d, settings{}, phoneCorrection{}, true) {
+		t.Error("episode cache persisted across provider reorder")
+	}
+	d.TypeName = ""
+	for _, titles := range [][]string{{"第3集", "第2集", "第1集"}, {"Ｓ０２Ｅ０３", "ｓ２ｅ０２", "S02E01"}, {"EP03", "EP02"}} {
+		d.EpisodeTitles, d.Episodes = titles, d.Episodes[:len(titles)]
+		_, n = c.episodeMetadata(t.Context(), d, settings{}, phoneCorrection{}, false, true)
+		if n[0] != "重逢" || len(n) != 1 {
+			t.Errorf("reversed TMDB names: %v %v", titles, n)
+		}
+		if titles[0] == "Ｓ０２Ｅ０３" && (groupEpisodes(d)[0].label != "S02" || compactEpisode(d, 0) != "03") {
+			t.Error("full-width season group or number")
+		}
+	}
+	d.EpisodeTitles = []string{"EP02", "EP01"}
+	_, n = c.episodeMetadata(t.Context(), d, settings{}, phoneCorrection{ID: 5, Start: 3}, false, false)
+	if n[1] != "重逢" || len(n) != 1 {
+		t.Errorf("reversed manual offset: %v", n)
+	}
+}
+
+func TestPhoneMetadataSeasonSlots(t *testing.T) {
+	c := newAPIClient("https://site.example", "")
+	var calls []string
+	c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		season := r.URL.Query().Get("season")
+		calls = append(calls, season)
+		if r.URL.Path != "/api/tmdb/episodes" {
+			t.Fatal(r.URL)
+		}
+		return updateResponse(200, fmt.Sprintf(`{"episodes":[{"episode_number":1,"name":"%[1]s-A"},{"episode_number":2,"name":"%[1]s-B"},{"episode_number":3,"name":"%[1]s-C"},{"episode_number":9,"name":"%[1]s-I"}]}`, season)), nil
+	})
+	for _, tc := range []struct {
+		labels []string
+		season int
+		want   map[int]string
+	}{
+		{[]string{"第3集", "第1集"}, 1, map[int]string{0: "1-C", 1: "1-A"}},
+		{[]string{"EP02", "EP09"}, 1, map[int]string{0: "1-B", 1: "1-I"}},
+		{[]string{"预告", "第3集", "EP01"}, 1, map[int]string{1: "1-C", 2: "1-A"}},
+		{[]string{"预告", "开篇", "花絮", "终章"}, 1, map[int]string{1: "1-A", 3: "1-B"}},
+		{[]string{"EP2", "第２話", "第1集"}, 1, map[int]string{2: "1-A"}},
+		{[]string{"Ｓ０２Ｅ０３", "S2E1"}, 0, map[int]string{0: "2-C", 1: "2-A"}},
+		{[]string{"Ｓ０２Ｅ０３ 重逢", "S2E1：开场"}, 0, map[int]string{0: "2-C", 1: "2-A"}},
+		{[]string{"第３話 重逢", "EP01 - 开场"}, 1, map[int]string{0: "1-C", 1: "1-A"}},
+		{[]string{"EP2.5 特别篇", "EP3 正片"}, 1, map[int]string{1: "1-C"}},
+		{[]string{"S01E01", "S02E01", "S01E02", "S02E03"}, 2, map[int]string{1: "2-A", 3: "2-C"}},
+	} {
+		calls = nil
+		d := &searchResult{Title: "剧", Episodes: make([]string, len(tc.labels)), EpisodeTitles: tc.labels}
+		_, names := c.episodeMetadata(t.Context(), d, settings{DisableBackdrop: true}, phoneCorrection{ID: 42, Season: tc.season}, false, false)
+		if len(calls) != 1 || len(names) != len(tc.want) {
+			t.Errorf("%v calls=%v names=%v", tc.labels, calls, names)
+		}
+		for i, name := range tc.want {
+			if names[i] != name {
+				t.Errorf("%v slot %d: got %q want %q", tc.labels, i, names[i], name)
+			}
+		}
+	}
+}
+
+func TestPhoneCommentMatchEpisode(t *testing.T) {
+	c := newAPIClient("https://site.example", "")
+	var requested string
+	var calls int
+	c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Path != "/api/danmaku/match" || r.Method != http.MethodPost {
+			t.Fatal(r.URL)
+		}
+		var body struct{ FileName string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		requested = body.FileName
+		return updateResponse(200, `{"matches":[]}`), nil
+	})
+	for _, tc := range []struct {
+		labels []string
+		index  int
+		want   string
+	}{
+		{[]string{"EP3", "EP2", "EP1"}, 0, "剧 第3集"},
+		{[]string{"预告", "第１集：开场", "第２集"}, 1, "剧 第1集"},
+		{[]string{"S01E03", "第二季第三集"}, 1, "剧 S02E03"},
+		{[]string{"剧.2026.S03E04.1080p.mkv"}, 0, "剧 S03E04"},
+		{[]string{"", ""}, 1, "剧 第2集"},
+		{[]string{"高清"}, 0, "剧 第1集"},
+		{[]string{"预告", "", "花絮", ""}, 3, "剧 第2集"},
+		{[]string{"预告", "开篇", "花絮", "终章"}, 1, "剧 第1集"},
+		{[]string{"第２集 预告", "第２集"}, 0, ""},
+		{[]string{"EP02 上", "EP02 下"}, 1, ""},
+		{[]string{"02 上.mp4", "02 下.mp4"}, 0, ""},
+		{[]string{"02 至 03.mkv", "04 至 05.mkv"}, 1, ""},
+		{[]string{"第１集－第２集", "第３集"}, 0, ""},
+		{[]string{"1080P"}, 0, "剧 第1集"},
+		{[]string{"上班日记", "下雨了"}, 1, "剧 第2集"},
+		{[]string{"上", "下"}, 0, ""},
+		{[]string{"剧.S02E01.Part1.mkv", "剧.S02E01.Part2.mkv"}, 1, ""},
+		{[]string{"第1集-第2集", "第3集-第4集"}, 0, ""},
+		{[]string{"EP3", "", "EP2"}, 1, ""},
+		{[]string{"S01E02", "EP02", "S02E02"}, 1, ""},
+		{[]string{"EP1", "第1集"}, 0, ""},
+		{[]string{"花絮"}, 0, ""},
+	} {
+		d := &searchResult{Title: "剧", Episodes: make([]string, len(tc.labels)), EpisodeTitles: tc.labels}
+		requested = ""
+		calls = 0
+		_, err := c.comments(t.Context(), commentMatchName(d, tc.index))
+		if requested != tc.want || (tc.want == "" && (calls != 0 || err == nil)) {
+			t.Errorf("%v slot %d sent %q in %d calls, want %q", tc.labels, tc.index, requested, calls, tc.want)
+		}
+	}
+}
+
+func TestPhoneCommentMatchResponse(t *testing.T) {
+	for _, tc := range []struct {
+		flags string
+		want  bool
+	}{
+		{`"success":true,"isMatched":true,`, true},
+		{"", true},
+		{`"success":true,"isMatched":false,`, false},
+		{`"success":false,"isMatched":true,`, false},
+		{`"errorCode":-1,`, false},
+	} {
+		c := newAPIClient("https://site.example", "")
+		fetched := false
+		c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/api/danmaku/match":
+				return updateResponse(200, `{`+tc.flags+`"matches":[{"episodeId":42}]}`), nil
+			case "/api/danmaku/comment":
+				fetched = true
+				if r.URL.Query().Get("episodeId") != "42" {
+					t.Fatal(r.URL)
+				}
+				return updateResponse(200, `{"comments":[{"p":"2.5,1","m":"后"},{"p":"1,1","m":"前"}]}`), nil
+			case commentFilterPath:
+				return updateResponse(200, `{"rules":[]}`), nil
+			}
+			t.Fatal(r.URL)
+			return nil, nil
+		})
+		batch, err := c.comments(t.Context(), "剧 S02E03")
+		if fetched != tc.want || (err == nil) != tc.want || tc.want && (len(batch.items) != 2 || batch.items[0].Text != "前") {
+			t.Errorf("%s fetched=%t batch=%v err=%v", tc.flags, fetched, batch.items, err)
+		}
+	}
+}
+
+func TestPhoneMetadataTitleSeason(t *testing.T) {
+	c := newAPIClient("https://site.example", "")
+	c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/api/tmdb/episodes":
+			return updateResponse(200, fmt.Sprintf(`{"episodes":[{"episode_number":2,"name":"季%s"}]}`, r.URL.Query().Get("season"))), nil
+		case "/api/danmaku/search":
+			return updateResponse(200, `{"animes":[{"animeId":18,"animeTitle":"剧 第二季"}]}`), nil
+		case "/api/danmaku/episodes":
+			return updateResponse(200, `{"bangumi":{"episodes":[{"episodeTitle":"S01E02 旧季"},{"episodeTitle":"S02E02 新季"}]}}`), nil
+		}
+		t.Fatal(r.URL)
+		return nil, nil
+	})
+	d := &searchResult{Title: "剧 第二季", Episodes: []string{"a", "b"}, EpisodeTitles: []string{"EP2", "EP1"}}
+	for _, tc := range []struct {
+		cor  phoneCorrection
+		want string
+	}{
+		{phoneCorrection{ID: 42}, "季2"},
+		{phoneCorrection{ID: 42, Season: 3}, "季3"},
+		{phoneCorrection{PreferDanmaku: true}, "S02E02 新季"},
+	} {
+		_, names := c.episodeMetadata(t.Context(), d, settings{DisableBackdrop: true}, tc.cor, true, false)
+		if len(names) != 1 || names[0] != tc.want {
+			t.Errorf("%+v got %v, want %q in first slot", tc.cor, names, tc.want)
+		}
+	}
+	d.EpisodeTitles = []string{"S04E02", "S04E01"}
+	if got := providerSeason(d); got != 4 {
+		t.Fatalf("explicit episode season lost: %d", got)
+	}
+}
+
+func TestPhoneMetadataDanmakuSeasons(t *testing.T) {
+	c := newAPIClient("https://site.example", "")
+	var titles []string
+	c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/danmaku/search" {
+			return updateResponse(200, `{"animes":[{"animeId":18,"animeTitle":"剧"}]}`), nil
+		}
+		if r.URL.Path != "/api/danmaku/episodes" {
+			t.Fatal(r.URL)
+		}
+		var items []map[string]string
+		for _, title := range titles {
+			items = append(items, map[string]string{"episodeTitle": title})
+		}
+		body, _ := json.Marshal(items)
+		return updateResponse(200, `{"bangumi":{"episodes":`+string(body)+`}}`), nil
+	})
+	for _, tc := range []struct {
+		labels, names []string
+		want          map[int]string
+	}{
+		{[]string{"S01E01", "S02E01"}, []string{"S02E01 第二季", "S01E01 第一季"}, map[int]string{0: "S01E01 第一季", 1: "S02E01 第二季"}},
+		{[]string{"S01E01", "S02E01"}, []string{"第1集 无季度"}, map[int]string{}},
+		{[]string{"EP2", "EP1"}, []string{"开场", "结尾"}, map[int]string{0: "结尾", 1: "开场"}},
+		{[]string{"第1集", "第2集"}, []string{"第1话 正片", "第1话 特别篇", "第2话 结束"}, map[int]string{1: "结束"}},
+		{[]string{"预告", "EP2", "EP1"}, []string{"第１話 开场", "第２話 结尾"}, map[int]string{1: "结尾", 2: "开场"}},
+		{[]string{"EP2", "EP1"}, []string{"预告", "开场", "花絮", "结尾"}, map[int]string{0: "结尾", 1: "开场"}},
+		{[]string{"预告", "开场", "花絮", "结尾"}, []string{"第1话 正片", "第2话 结束"}, map[int]string{1: "正片", 3: "结束"}},
+		{[]string{"EP1", "EP2"}, []string{"第1集 预告", "第1集 开场", "第2集 结尾"}, map[int]string{0: "开场", 1: "结尾"}},
+		{[]string{"EP1", "EP2"}, []string{"EP1.5 花絮", "第2集 结尾"}, map[int]string{1: "结尾"}},
+		{[]string{"EP1", "EP2"}, []string{"第1集 上", "第2集 结尾"}, map[int]string{1: "结尾"}},
+	} {
+		titles = tc.names
+		d := &searchResult{Title: "剧", Episodes: make([]string, len(tc.labels)), EpisodeTitles: tc.labels}
+		_, names := c.episodeMetadata(t.Context(), d, settings{}, phoneCorrection{PreferDanmaku: true}, true, false)
+		if len(names) != len(tc.want) {
+			t.Errorf("%v: names %v, want %v", tc.labels, names, tc.want)
+		}
+		for i, want := range tc.want {
+			if names[i] != want {
+				t.Errorf("%v: slot %d got %q want %q", tc.labels, i, names[i], want)
+			}
+		}
+	}
 }
 
 func TestPhoneCategoryTree(t *testing.T) {
@@ -472,11 +709,14 @@ func TestFavoriteCardProgressAndHold(t *testing.T) {
 	a := &app{router: ui.NewRouter("/favorites"), mobileConfig: ui.NewSignal(androidHomeConfig{})}
 	e := libraryEntry{Source: "site", ID: "42"}
 	e.Title, e.TotalEpisodes, e.Year = longFixture, 112, "2025"
+	old, latest := e, e
+	old.Index, old.SaveTime = 12, 10
+	latest.Source, latest.Index, latest.SaveTime = "other", 103, 20
 	opened := false
 	tt := newTestUI(t, func() {
 		a.cardActions()
 		ui.Column().Style(s.Width(90)).Children(func() {
-			a.favoriteCard(e, ui.NewSignalFunc(map[string]int{"other+42": 12, "site+42": 103}, nil), func() { opened = true }, func(close func()) { ui.Button("取消收藏").OnClick(close) })
+			a.favoriteCard(e, ui.NewSignal(indexProgress([]libraryEntry{latest, old})), func() { opened = true }, func(close func()) { ui.Button("取消收藏").OnClick(close) })
 		})
 	}, 320, 700)
 	defer tt.Close()

@@ -32,6 +32,32 @@ func TestOfficialPlayerMediaURL(t *testing.T) {
 	}
 }
 
+func TestPreviewLoopbackMediaOrigin(t *testing.T) {
+	const site = "http://127.0.0.1:17857"
+	old := previewLANHTTP
+	t.Cleanup(func() { previewLANHTTP = old })
+	for _, flag := range []string{"", "1"} {
+		previewLANHTTP = flag
+		for _, file := range []string{"/demo.mp4", "/demo.m3u8?sig=a%2Bb"} {
+			if got := mediaURLProblem(site+file, site); (got == "") != (flag == "1") {
+				t.Errorf("preview=%q file=%s: %s", flag, file, got)
+			}
+		}
+		for _, pair := range [][2]string{
+			{site + "/demo.mp4", "https://127.0.0.1:17857"},
+			{site + "/demo.mp4", "http://127.0.0.1:17858"},
+			{site + "/demo.mp4", "https://site.example"},
+			{site + "/api/proxy/vod/m3u8", site},
+			{"http://192.168.1.2/demo.mp4", "http://192.168.1.2"},
+			{"http://user@127.0.0.1:17857/demo.mp4", site},
+		} {
+			if mediaURLProblem(pair[0], pair[1]) == "" {
+				t.Errorf("unexpected media origin: %v", pair)
+			}
+		}
+	}
+}
+
 func TestAndroidDirectVODFallback(t *testing.T) {
 	client := &apiClient{base: "https://site.example/base"}
 	const hls = "https://devstreaming-cdn.apple.com/videos/streaming/examples/adv_dv_atmos/main.m3u8"

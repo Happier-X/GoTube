@@ -79,7 +79,7 @@ func (a *app) cardActions() {
 						})
 					}
 					act("查看详情", func() { a.openDetail(item.Source, item.ID) })
-					if a.cards.remove == nil {
+					if a.cards.remove == nil || a.cards.history {
 						a.favoriteButton(&item)
 					}
 				}
@@ -100,9 +100,6 @@ func (a *app) cardActions() {
 					act("复制片名", func() { mygo.Clipboard.WriteText(item.Title) })
 					a.aiButton(&item, 0)
 				}
-				if a.cards.history && item.Source != "" && item.ID != "" {
-					a.removeLibraryEntries("移除观看记录", "移除「"+item.Title+"」的观看记录？", []string{item.Source + "+" + item.ID}, playRecordsPath, ui.NewSignal(0), ui.NewSignal(false), close)
-				}
 				ui.Button("取消").Style(touchStyle, s.Width(s.Fill)).OnClick(close)
 			})
 		})
@@ -116,7 +113,7 @@ func visibleSelection(entries []libraryEntry, selected map[string]bool) []string
 		}
 		key := e.Source + "+" + e.ID
 		if selected == nil || selected[key] {
-			keys = append(keys, key)
+			keys = append(keys, e.removalKeys()...)
 		}
 	}
 	return keys
@@ -135,15 +132,15 @@ func (a *app) libraryManagement(entries []libraryEntry, path, title string, relo
 		}).Style(touchStyle).Disabled(busy).OnClick(func() { editing.Set(!editing.Peek()); selected.Set(map[string]bool{}) })
 		ui.Show(editing, func() {
 			ui.Button(func() string {
-				if len(selected.Get()) == len(keys) {
+				if len(selected.Get()) == len(entries) {
 					return "取消全选"
 				}
 				return "全选"
 			}).Style(touchStyle).Disabled(busy).OnClick(func() {
 				next := map[string]bool{}
-				if len(selected.Peek()) != len(keys) {
-					for _, k := range keys {
-						next[k] = true
+				if len(selected.Peek()) != len(entries) {
+					for _, e := range entries {
+						next[e.Source+"+"+e.ID] = true
 					}
 				}
 				selected.Set(next)
@@ -154,13 +151,13 @@ func (a *app) libraryManagement(entries []libraryEntry, path, title string, relo
 					ui.Text("请选择记录").Style(mutedStyle)
 					return
 				}
-				a.removeLibraryEntries(fmt.Sprintf("移除 (%d)", len(chosen)), fmt.Sprintf("确定从%s中移除选中的 %d 条记录？", title, len(chosen)), chosen, path, reload, busy)
+				a.removeLibraryEntries(fmt.Sprintf("移除 (%d)", len(selected.Get())), fmt.Sprintf("确定从%s中移除选中的 %d 条记录？", title, len(selected.Get())), chosen, path, reload, busy)
 			})
 		}, func() {
 			if all {
 				a.removeLibraryEntries("清空", "确定清空"+title+"？此操作不可恢复。", keys, path, reload, busy)
 			} else {
-				ui.Textf("匹配 %d 条", len(keys)).Style(mutedStyle)
+				ui.Textf("匹配 %d 条", len(entries)).Style(mutedStyle)
 			}
 		})
 	})
@@ -185,28 +182,26 @@ func (a *app) libraryManagement(entries []libraryEntry, path, title string, relo
 				selected.Set(next)
 			})
 		}, func() {
-			a.removeLibraryEntries("移除", "确定移除「"+e.Title+"」？", []string{key}, path, reload, busy)
+			a.removeLibraryEntries("移除", "确定移除「"+e.Title+"」？", e.removalKeys(), path, reload, busy)
 		})
 	}
 }
 
-// FavoritesPanel joins history by the full source+id key. Missing history
-// should never delay the covers or replace a favorite's own episode count.
-func (a *app) favoriteProgress(special bool) *ui.Signal[map[string]int] {
-	positions := ui.NewSignalFunc(map[string]int{}, nil)
+// History should never delay the covers or replace a favorite’s own episode count.
+func (a *app) favoriteProgress(special bool) *ui.Signal[*historyProgress] {
+	positions := ui.NewSignal[*historyProgress](nil)
 	ui.Dynamic(func() {
 		a.historyRevision.Get()
+		var pending historyOverlay
+		if !special {
+			pending = a.episodeHistory.historyOverlay()
+		}
 		a.load(func(ctx context.Context, c *apiClient) func() {
 			entries, err := readScopedLibrary(ctx, c, playRecordsPath, false, special)
+			snapshot := indexProgress(pending.merge(c, entries))
 			return func() {
 				if err == nil {
-					latest := map[string]int{}
-					for _, entry := range entries {
-						if entry.Index > 0 {
-							latest[entry.Source+"+"+entry.ID] = entry.Index
-						}
-					}
-					positions.Set(latest)
+					positions.Set(snapshot)
 				}
 			}
 		})
@@ -214,14 +209,14 @@ func (a *app) favoriteProgress(special bool) *ui.Signal[map[string]int] {
 	return positions
 }
 
-func (a *app) favoriteCard(e libraryEntry, positions *ui.Signal[map[string]int], open func(), remove func(func())) {
+func (a *app) favoriteCard(e libraryEntry, positions *ui.Signal[*historyProgress], open func(), remove func(func())) {
 	item := searchResult{Title: e.Title, Poster: e.Cover, ID: e.ID, Source: e.Source, SourceName: e.SourceName, Year: e.Year, Remarks: e.Remarks, live: e.Origin == "live"}
 	ui.Dynamic(func() {
 		b := phoneBadges{source: e.SourceName, year: e.Year, episodes: e.TotalEpisodes}
 		if item.live {
 			b.source = "直播 · " + b.source
 		} else {
-			b.current = positions.Get()[e.Source+"+"+e.ID]
+			b.current = positions.Get().favoriteIndex(e)
 		}
 		b.card(e.Title, e.Remarks, e.Cover, 2.0/3, -1, open, a.showCard(item, false, open, remove))
 	})

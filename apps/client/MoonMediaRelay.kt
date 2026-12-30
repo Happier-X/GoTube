@@ -1,6 +1,7 @@
 package dev.mygo
 
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -15,6 +16,7 @@ import java.nio.charset.StandardCharsets
 import java.util.Collections
 import java.util.LinkedHashMap
 import java.util.UUID
+import java.util.zip.GZIPInputStream
 import java.util.concurrent.Executors
 import javax.net.ssl.SSLSocket
 
@@ -26,7 +28,9 @@ import javax.net.ssl.SSLSocket
  * fetched with raw sockets because Android's cleartext policy only grants loopback.
  */
 object MoonMediaRelay {
-    private data class Entry(val url: String, val headers: Map<String, String>)
+    private data class Entry(
+        val url: String, val headers: Map<String, String>, val adBlock: Boolean, val synced: Boolean = false
+    )
 
     private const val MAX_ENTRIES = 256
     private const val MAX_PLAYLIST = 4 * 1024 * 1024
@@ -42,12 +46,17 @@ object MoonMediaRelay {
     private val safeHeaderNames = setOf("referer", "user-agent", "cookie", "origin", "accept", "accept-language")
 
     @Synchronized
-    fun register(rawUrl: String, headers: Map<String, String>?): String? {
+    fun register(rawUrl: String, headers: Map<String, String>?, adBlock: Boolean = false): String? {
         val target = normalizeTarget(rawUrl) ?: return null
+        if (!isPublicHostName(URL(target).host.lowercase())) return null
         val clean = cleanHeaders(headers)
         val s = ensureServer() ?: return null
-        val id = UUID.randomUUID().toString() + if (URL(target).path.endsWith(".m3u8", true)) ".m3u8" else ""
-        entries[id] = Entry(target, clean)
+        // Header-free HTTPS is relayed only for filtered HLS, including variants
+        // whose signed URLs have no extension.
+        val playlist = isManifestPath(URL(target).path) ||
+            (adBlock && clean.isEmpty() && target.startsWith("https://", true))
+        val id = UUID.randomUUID().toString() + if (playlist) ".m3u8" else ""
+        entries[id] = Entry(target, clean, adBlock)
         return "$baseUrl/m/$id"
     }
 
@@ -141,24 +150,44 @@ object MoonMediaRelay {
                     writeSimple(out, 404, "Expired")
                     return
                 }
+                val declaredPlaylist = query.endsWith("&playlist=1")
+                val keepTimeline = query.endsWith("&sync=1&playlist=1")
                 val target = if (subUrl != null) {
                     val resolved = normalizeTarget(subUrl)
-                    if (resolved == null || query != childQuery(id, resolved)) {
+                    if (resolved == null || query != childQuery(id, resolved, declaredPlaylist, keepTimeline)) {
                         writeSimple(out, 403, "Forbidden")
                         return
                     }
                     resolved
                 } else entry.url
-                relay(id, out, target, entry.headers, range, method == "HEAD", 0)
+                val playlist = if (subUrl == null) id.endsWith(".m3u8") else declaredPlaylist
+                val playback = if (keepTimeline) entry.copy(adBlock = false, synced = true) else entry
+                relay(id, out, target, playback, range, method == "HEAD", 0, playlist)
             } catch (_: Exception) {
                 // Client disconnected or upstream timed out; close quietly.
             }
         }
     }
 
-    private fun relay(id: String, out: OutputStream, rawUrl: String, headers: Map<String, String>, range: String?, head: Boolean, depth: Int) {
+    internal fun requestTarget(u: URL): String {
+        val target = u.path.ifEmpty { "/" } + (if (u.query != null) "?" + u.query else "")
+        // The HTTP header writer uses Latin-1. Escape only raw non-ASCII
+        // bytes so existing escapes, '+' and signed query order survive.
+        if (target.all { it.code < 128 }) return target
+        val hex = "0123456789ABCDEF"
+        return buildString(target.length) {
+            for (byte in target.toByteArray(StandardCharsets.UTF_8)) {
+                val n = byte.toInt() and 255
+                if (n < 128) append(n.toChar())
+                else append('%').append(hex[n shr 4]).append(hex[n and 15])
+            }
+        }
+    }
+
+    private fun relay(id: String, out: OutputStream, rawUrl: String, entry: Entry, range: String?, head: Boolean, depth: Int, playlist: Boolean, retryIncomplete: Boolean = true) {
         if (depth > 3) throw IOException("too many redirects")
         val u = URL(rawUrl)
+        val manifestRequest = playlist || isManifestPath(u.path)
         if (!isPublicHostName(u.host.lowercase()) || isLoopback(u.host.lowercase())) throw IOException("forbidden upstream")
         val port = if (u.port > 0) u.port else (if (u.protocol.equals("https", true)) 443 else 80)
         val rawSocket = Socket()
@@ -174,23 +203,23 @@ object MoonMediaRelay {
                 ssl.startHandshake()
                 socket = ssl
             }
-            val targetPath = (u.path.ifEmpty { "/" }) + (if (u.query != null) "?" + u.query else "")
+            val targetPath = requestTarget(u)
             val headerLines = StringBuilder("GET ").append(targetPath).append(" HTTP/1.1\r\nHost: ").append(u.host)
             if (u.port > 0 && port != (if (u.protocol.equals("https", true)) 443 else 80)) headerLines.append(":$port")
             headerLines.append("\r\n")
             var wroteUA = false
-            headers.forEach { (k, v) ->
+            entry.headers.forEach { (k, v) ->
                 headerLines.append(k).append(": ").append(v).append("\r\n")
                 if (k.equals("user-agent", true)) wroteUA = true
             }
             if (!wroteUA) headerLines.append("User-Agent: ").append(DEFAULT_UA).append("\r\n")
             headerLines.append("Accept-Encoding: identity\r\nConnection: close\r\n")
-            if (range != null && range.matches(Regex("bytes=[0-9]+-[0-9]*"))) headerLines.append("Range: ").append(range).append("\r\n")
+            if (!manifestRequest && range != null && range.matches(Regex("bytes=[0-9]+-[0-9]*"))) headerLines.append("Range: ").append(range).append("\r\n")
             headerLines.append("\r\n")
             val output = socket.getOutputStream()
             output.write(headerLines.toString().toByteArray(StandardCharsets.ISO_8859_1))
             output.flush()
-            val input = socket.getInputStream()
+            val input = socket.getInputStream().buffered()
             val statusLine = input.readLine()
             val status = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 502
             val respHeaders = LinkedHashMap<String, String>()
@@ -204,19 +233,31 @@ object MoonMediaRelay {
                 val loc = respHeaders["location"] ?: throw IOException("redirect without location")
                 socket.close()
                 val next = URL(u, loc).toString()
-                relay(id, out, normalizeTarget(next) ?: throw IOException("invalid redirect"), headers, range, head, depth + 1)
+                relay(id, out, normalizeTarget(next) ?: throw IOException("invalid redirect"), entry, range, head, depth + 1, manifestRequest, retryIncomplete)
                 return
             }
             val contentType = (respHeaders["content-type"] ?: "").lowercase()
-            val finalPath = (u.path).lowercase()
             val chunked = respHeaders["transfer-encoding"]?.lowercase()?.contains("chunked") == true
-            val isPlaylist = contentType.contains("mpegurl") || finalPath.endsWith(".m3u8")
+            val isPlaylist = manifestRequest || contentType.contains("mpegurl")
             if (isPlaylist && status in 200..299) {
-                val bytes = if (chunked) readChunked(input, MAX_PLAYLIST) else input.readBytesLimited(MAX_PLAYLIST)
+                val bytes = try {
+                    readManifest(input, status, respHeaders)
+                } catch (e: IOException) {
+                    socket.close()
+                    // No player bytes have been sent yet. Retry only a truncated
+                    // manifest, once, without forwarding the original byte range.
+                    if (retryIncomplete && e is EOFException) {
+                        relay(id, out, rawUrl, entry, null, head, depth, true, false)
+                    } else {
+                        writeSimple(out, 502, "Invalid playlist response")
+                    }
+                    return
+                }
                 socket.close()
                 val text = String(bytes, StandardCharsets.UTF_8)
-                if (text.trimStart().startsWith("#EXTM3U")) {
-                    val rewritten = rewritePlaylist(text, rawUrl, id)
+                val manifest = text.removePrefix("\uFEFF")
+                if (manifest.trimStart().startsWith("#EXTM3U")) {
+                    val rewritten = rewritePlaylist(manifest, rawUrl, id, entry.adBlock, entry.synced)
                     val body = rewritten.toByteArray(StandardCharsets.UTF_8)
                     val h = StringBuilder("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: ")
                         .append(body.size).append("\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
@@ -225,6 +266,8 @@ object MoonMediaRelay {
                     out.flush()
                     return
                 }
+                writeSimple(out, 502, "Invalid playlist")
+                return
             }
             val headerBlock = StringBuilder("HTTP/1.1 ").append(status).append(" Relay\r\n")
             for (k in listOf("content-type", "content-length", "content-range", "accept-ranges")) {
@@ -249,40 +292,251 @@ object MoonMediaRelay {
         val factory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
     }
 
-    private fun rewritePlaylist(text: String, base: String, id: String): String {
-        val out = StringBuilder()
-        val lines = text.split(Regex("\r?\n"))
-        for (line in lines) {
-            val trimmed = line.trim()
+    // Require a boundary after the entire optional number. A normal segment
+    // or CDN shard named ad2fb08e... is not a numbered ad like ad2.ts.
+    private val adPath = Regex("""(?:^|/)(?:ads?|advert(?:isement)?|sponsor|preroll|midroll|postroll|adjump|redtraffic)[0-9]*(?:/|[._-]|$)""", RegexOption.IGNORE_CASE)
+    private val escapedByte = Regex("%[0-9A-Fa-f]{2}")
+
+    // Compare path components only. Decode unreserved ASCII once, never
+    // encoded separators, query parameters or the signed URL sent upstream.
+    private fun decodeUnreserved(path: String): String =
+        if ('%' !in path) path else escapedByte.replace(path) {
+            val c = it.value.substring(1).toInt(16).toChar()
+            if (c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "-._~") c.toString() else it.value
+        }
+
+    private fun isManifestPath(path: String): Boolean = decodeUnreserved(path).endsWith(".m3u8", true)
+
+    private fun isAdPath(path: String): Boolean {
+        val decoded = decodeUnreserved(path)
+        if (!adPath.containsMatchIn(decoded)) return false
+        if ("/../" !in decoded && !decoded.endsWith("/..")) return true
+        // A relative reference such as ads/../episode.ts resolves outside ads.
+        return try {
+            adPath.containsMatchIn(java.net.URI(decoded).normalize().rawPath ?: return false)
+        } catch (_: java.net.URISyntaxException) {
+            false
+        }
+    }
+
+    // Only edit complete VOD playlists. Removing segments changes sequence numbers
+    // (implicit IVs) and may invalidate byte offsets or initialization sections.
+    private fun rewriteVodBreaks(lines: List<String>, skipAds: Boolean): List<String> {
+        if (!skipAds && lines.none { it.trimStart().startsWith("#EXT-X-CUE-OUT") }) return lines
+        if (lines.none { it.trim() == "#EXT-X-ENDLIST" }) return lines
+        val result = ArrayList<String>()
+        var cue = false
+        val segmentTags = ArrayList<String>()
+        var durationIndex = -1
+        var splice = false
+        var kept = 0
+        var removed = 0
+        var boundary = false
+        var copied = 0
+        for ((index, raw) in lines.withIndex()) {
+            val line = raw.trim()
+            if (!skipAds && line.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE:")) return lines
             when {
-                trimmed.isEmpty() -> { out.append('\n') }
-                !trimmed.startsWith("#") -> {
-                    out.append(playlistChild(base, trimmed, id)).append('\n')
+                // METHOD=NONE explicitly signals clear segments. Any other key
+                // declaration anywhere still keeps the entire playlist intact.
+                (line.startsWith("#EXT-X-KEY:") && line != "#EXT-X-KEY:METHOD=NONE") ||
+                    line.startsWith("#EXT-X-MAP:") ||
+                    line.startsWith("#EXT-X-BYTERANGE:") || line.startsWith("#EXT-X-STREAM-INF:") ||
+                    line.startsWith("#EXT-X-PART:") || line.startsWith("#EXT-X-SKIP:") -> return lines
+                line == "#EXT-X-CUE-OUT" || line.startsWith("#EXT-X-CUE-OUT:") -> {
+                    if (cue || (!skipAds && boundary)) return lines
+                    cue = true
+                    boundary = true
                 }
-                trimmed.startsWith("#EXT-X-KEY:") || trimmed.startsWith("#EXT-X-MAP:") || trimmed.startsWith("#EXT-X-MEDIA:") -> {
-                    val m = Regex("URI=\"([^\"]+)\"").find(trimmed)
-                    if (m != null) {
-                        out.append(trimmed.replace(m.value, "URI=\"" + playlistChild(base, m.groupValues[1], id) + "\"")).append('\n')
-                    } else out.append(line).append('\n')
+                line == "#EXT-X-CUE-IN" || line.startsWith("#EXT-X-CUE-IN:") -> {
+                    if (!cue || (!skipAds && boundary)) return lines
+                    cue = false
+                    boundary = true
                 }
-                else -> out.append(line).append('\n')
+                line.startsWith("#EXT-X-CUE-OUT-CONT:") && cue -> continue
+                line == "#EXT-X-DISCONTINUITY" -> splice = true
+                line == "#EXT-X-GAP" || line.startsWith("#EXT-X-PROGRAM-DATE-TIME:") ||
+                    line.startsWith("#EXT-X-BITRATE:") -> if (skipAds) segmentTags.add(raw)
+                line.startsWith("#EXTINF:") -> {
+                    if (durationIndex >= 0) return lines
+                    // Cues and discontinuities can appear on either side of
+                    // EXTINF. Commit this segment only when its URI arrives.
+                    durationIndex = index
+                    if (skipAds) segmentTags.add(raw)
+                }
+                line.isEmpty() || line.startsWith("#") -> if (skipAds) {
+                    if (durationIndex >= 0) segmentTags.add(raw) else result.add(raw)
+                }
+                else -> {
+                    if (durationIndex < 0) return lines
+                    val uri = line.substringBefore('?').substringBefore('#')
+                    val path = when {
+                        uri.startsWith("//") -> uri.drop(2).substringAfter('/', "")
+                        "://" in uri -> uri.substringAfter("://").substringAfter('/', "")
+                        else -> uri
+                    }
+                    if (!skipAds) {
+                        // MediaPlayer can finish early when TS timestamps restart at
+                        // a cue. Keep every original line and add only missing splits.
+                        if (!decodeUnreserved(path).endsWith(".ts", ignoreCase = true)) return lines
+                        if (boundary && !splice && kept > 0) {
+                            result.addAll(lines.subList(copied, durationIndex))
+                            result.add("#EXT-X-DISCONTINUITY")
+                            copied = durationIndex
+                        }
+                        kept++
+                        splice = false
+                    } else if (cue || isAdPath(path)) {
+                        removed++
+                        splice = true
+                    } else {
+                        if (splice && kept > 0) result.add("#EXT-X-DISCONTINUITY")
+                        result.addAll(segmentTags)
+                        result.add(raw)
+                        kept++
+                        splice = false
+                    }
+                    segmentTags.clear()
+                    boundary = false
+                    durationIndex = -1
+                }
             }
+        }
+        if (cue || durationIndex >= 0 || kept == 0) return lines
+        if (skipAds) return if (removed == 0) lines else result
+        if (boundary || copied == 0) return lines
+        result.addAll(lines.subList(copied, lines.size))
+        return result
+    }
+
+    private val uriAttribute = Regex("""(?:^|[:,])URI="([^"]+)"""")
+
+    // External renditions can have different segment boundaries and ad markers.
+    // A unilateral cut would put audio or subtitles ahead of the picture.
+    private val trackTypes = setOf("AUDIO", "VIDEO", "SUBTITLES")
+
+    // Consume complete attributes, including quoted fields we don't use.
+    // A comma followed by TYPE= in a display name or URL is still data.
+    private val attribute = Regex("""[:,]([A-Za-z0-9-]+)=("[^"]*"|[^",]*)(?=,|$)""")
+
+    private fun trackAttributes(line: String): Map<String, String> = buildMap {
+        for (field in attribute.findAll(line)) {
+            val key = field.groupValues[1].uppercase()
+            if (key in trackTypes || key == "TYPE" || key == "GROUP-ID" || key == "URI") {
+                put(key, field.groupValues[2].removeSurrounding("\""))
+            }
+        }
+    }
+
+    // Some providers add spaces around HLS attribute separators. Normalize
+    // declarations before both track matching and forwarding to MediaPlayer.
+    // Quoted names, group IDs and signed URLs must remain byte-for-byte intact.
+    private fun normalizeDeclaration(raw: String): String {
+        val line = raw.trim()
+        if (!line.startsWith("#EXT") || (' ' !in line && '\t' !in line)) return raw
+        val colon = line.indexOf(':')
+        if (colon < 0) return raw
+        val tag = line.substring(0, colon).trimEnd()
+        when (tag) {
+            // Only normalize the tag separator here. Titles and cue payloads
+            // can contain arbitrary commas, equals signs and other colons.
+            "#EXTINF", "#EXT-X-BYTERANGE", "#EXT-X-PART", "#EXT-X-SKIP",
+            "#EXT-X-CUE-OUT", "#EXT-X-CUE-OUT-CONT", "#EXT-X-CUE-IN",
+            "#EXT-X-PROGRAM-DATE-TIME", "#EXT-X-BITRATE", "#EXT-X-MEDIA-SEQUENCE",
+            "#EXT-X-DISCONTINUITY-SEQUENCE" ->
+                return tag + ":" + line.substring(colon + 1).trimStart()
+            "#EXT-X-MEDIA", "#EXT-X-STREAM-INF", "#EXT-X-I-FRAME-STREAM-INF",
+            "#EXT-X-KEY", "#EXT-X-MAP" -> Unit
+            else -> return raw
+        }
+        return buildString(line.length) {
+            var quoted = false
+            var start = 0
+            for ((i, ch) in line.withIndex()) {
+                if (ch == '"') quoted = !quoted
+                if (!quoted && ch in ":,=") {
+                    append(line.subSequence(start, i).trim()).append(ch)
+                    start = i + 1
+                }
+            }
+            append(line.subSequence(start, line.length).trim())
+        }
+    }
+
+    private fun externalTracks(lines: List<String>): Set<Pair<String, String>> = buildSet {
+        for (raw in lines) {
+            val line = raw.trim()
+            if (!line.startsWith("#EXT-X-MEDIA:")) continue
+            val attrs = trackAttributes(line)
+            if (attrs["URI"].isNullOrEmpty()) continue
+            val type = attrs["TYPE"]?.uppercase() ?: continue
+            if (type !in trackTypes) continue
+            val group = attrs["GROUP-ID"] ?: continue
+            add(type to group)
+        }
+    }
+
+    internal fun rewritePlaylist(text: String, base: String, id: String, adBlock: Boolean, synced: Boolean = false): String {
+        val out = StringBuilder(text.length)
+        val lines = text.lineSequence().map(::normalizeDeclaration).toList()
+        val tracks = externalTracks(lines)
+        var keepTimeline = false
+        var variant = false
+        for (line in if (synced) lines else rewriteVodBreaks(lines, adBlock)) {
+            val trimmed = line.trim()
+            val rewritten = when {
+                trimmed.startsWith("#EXT-X-STREAM-INF:") -> {
+                    // The following URI is a playlist even without an extension or a correct MIME type.
+                    variant = true
+                    // Independent TS variants still need splice markers when
+                    // retaining ads. Inherit timeline protection from a parent.
+                    keepTimeline = synced || (tracks.isNotEmpty() &&
+                        trackAttributes(trimmed).any { (key, value) -> (key to value) in tracks })
+                    line
+                }
+                trimmed.isNotEmpty() && !trimmed.startsWith("#") -> {
+                    val child = playlistChild(base, trimmed, id, variant, keepTimeline)
+                    variant = false
+                    keepTimeline = false
+                    child
+                }
+                trimmed.startsWith("#EXT-X-MEDIA:") || trimmed.startsWith("#EXT-X-I-FRAME-STREAM-INF:") ->
+                    rewriteAttribute(trimmed, base, id, true)
+                trimmed.startsWith("#EXT-X-KEY:") || trimmed.startsWith("#EXT-X-MAP:") -> rewriteAttribute(trimmed, base, id, false)
+                else -> line
+            }
+            out.append(rewritten).append('\n')
         }
         return out.toString()
     }
 
-    // A child URL is valid only for the playlist that supplied it.
-    private val key = javax.crypto.spec.SecretKeySpec(java.security.SecureRandom().generateSeed(32), "HmacSHA256")
-    private fun childQuery(id: String, target: String): String {
-        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
-        mac.init(key)
-        val tag = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal("$id\n$target".toByteArray()))
-        return "u=" + URLEncoder.encode(target, "UTF-8") + "&tag=" + tag
+    private fun rewriteAttribute(line: String, base: String, id: String, playlist: Boolean): String {
+        val uri = uriAttribute.find(line)?.groups?.get(1) ?: return line
+        val file = line.startsWith("#EXT-X-MEDIA:") &&
+            decodeUnreserved(uri.value.substringBefore('?').substringBefore('#')).substringAfterLast('.', "").lowercase() in standaloneMedia
+        return line.replaceRange(uri.range, playlistChild(base, uri.value, id, playlist && !file, line.startsWith("#EXT-X-MEDIA:")))
     }
 
-    private fun playlistChild(base: String, uri: String, id: String): String {
+    // A child URL is valid only for the playlist that supplied it.
+    private val key = javax.crypto.spec.SecretKeySpec(java.security.SecureRandom().generateSeed(32), "HmacSHA256")
+    private fun childQuery(id: String, target: String, playlist: Boolean, keepTimeline: Boolean): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(key)
+        val tag = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal("$id\n$playlist\n$keepTimeline\n$target".toByteArray()))
+        val flags = when {
+            keepTimeline -> "&sync=1&playlist=1"
+            playlist -> "&playlist=1"
+            else -> ""
+        }
+        return "u=" + URLEncoder.encode(target, "UTF-8") + "&tag=" + tag + flags
+    }
+
+    // Some providers reference a standalone subtitle or audio file in EXT-X-MEDIA.
+    private val standaloneMedia = setOf("vtt", "srt", "ttml", "aac", "ac3", "m4a", "mp3", "mp4", "ts", "m4s")
+
+    private fun playlistChild(base: String, uri: String, id: String, playlist: Boolean, keepTimeline: Boolean): String {
         val abs = normalizeTarget(URL(URL(base), uri).toString()) ?: throw IOException("invalid playlist URI")
-        return "$baseUrl/m/$id?" + childQuery(id, abs)
+        return "$baseUrl/m/$id?" + childQuery(id, abs, playlist, playlist && keepTimeline)
     }
 
     private fun InputStream.readLine(): String {
@@ -292,7 +546,37 @@ object MoonMediaRelay {
             if (b < 0 || b == '\n'.code) break
             if (b != '\r'.code) buf.write(b)
         }
-        return buf.toString(StandardCharsets.ISO_8859_1)
+        return buf.toString("ISO-8859-1")
+    }
+
+    // A partial playlist can still start with #EXTM3U. Never publish that
+    // prefix as a successful, complete manifest to the native player.
+    internal fun readManifest(input: InputStream, status: Int, headers: Map<String, String>): ByteArray {
+        val rangeLength = if (status == 206) {
+            val fields = Regex("""bytes 0-([0-9]+)/([0-9]+)""", RegexOption.IGNORE_CASE)
+                .matchEntire(headers["content-range"].orEmpty()) ?: throw EOFException("partial playlist")
+            val total = fields.groupValues[2].toIntOrNull() ?: throw IOException("invalid playlist size")
+            if (total !in 1..MAX_PLAYLIST) throw IOException("invalid playlist size")
+            if (fields.groupValues[1].toIntOrNull() != total - 1) throw EOFException("partial playlist")
+            total
+        } else null
+        val bytes = when (headers["transfer-encoding"]?.lowercase()) {
+            "chunked" -> readChunked(input, MAX_PLAYLIST)
+            null, "identity" -> {
+                val length = headers["content-length"]?.let {
+                    it.toIntOrNull()?.takeIf { size -> size in 0..MAX_PLAYLIST }
+                        ?: throw IOException("invalid playlist size")
+                } ?: rangeLength
+                if (length == null) input.readBytesLimited(MAX_PLAYLIST) else input.readChunk(length)
+            }
+            else -> throw IOException("unsupported transfer encoding")
+        }
+        if (rangeLength != null && rangeLength != bytes.size) throw EOFException("partial playlist")
+        return when (headers["content-encoding"]?.lowercase()) {
+            null, "identity" -> bytes
+            "gzip", "x-gzip" -> GZIPInputStream(bytes.inputStream()).use { it.readBytesLimited(MAX_PLAYLIST) }
+            else -> throw IOException("unsupported content encoding")
+        }
     }
 
     private fun InputStream.readBytesLimited(max: Int): ByteArray {
@@ -307,24 +591,32 @@ object MoonMediaRelay {
         return buf.toByteArray()
     }
 
+    private fun InputStream.readChunk(size: Int): ByteArray {
+        val data = ByteArray(size)
+        java.io.DataInputStream(this).readFully(data)
+        return data
+    }
+
     private fun readChunked(input: InputStream, max: Int): ByteArray {
         val out = ByteArrayOutputStream()
         while (true) {
             val line = input.readLine()
+            if (line.isEmpty()) throw EOFException("missing chunk size")
             val size = line.substringBefore(';').trim().toIntOrNull(16) ?: throw IOException("bad chunk")
             if (size == 0) {
                 while (input.readLine().isNotEmpty()) { }
                 break
             }
-            if (out.size() + size > max) throw IOException("too large")
-            val data = input.readNBytes(size)
+            if (size < 0 || size > max - out.size()) throw IOException("too large")
+            val data = input.readChunk(size)
             out.write(data)
-            input.readLine()
+            if (input.read() != '\r'.code || input.read() != '\n'.code) throw EOFException("missing chunk boundary")
         }
         return out.toByteArray()
     }
 
     private fun copyChunked(input: InputStream, out: OutputStream) {
+        val buffer = ByteArray(16384)
         while (true) {
             val line = input.readLine()
             val size = line.substringBefore(';').trim().toIntOrNull(16) ?: return
@@ -332,8 +624,14 @@ object MoonMediaRelay {
                 while (input.readLine().isNotEmpty()) { }
                 break
             }
-            val data = input.readNBytes(size)
-            out.write(data)
+            var left = size
+            if (left < 0) throw IOException("bad chunk")
+            while (left > 0) {
+                val n = input.read(buffer, 0, minOf(left, buffer.size))
+                if (n < 0) throw IOException("incomplete chunk")
+                out.write(buffer, 0, n)
+                left -= n
+            }
             out.flush()
             input.readLine()
         }

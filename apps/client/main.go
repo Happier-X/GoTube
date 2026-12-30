@@ -137,7 +137,7 @@ func newApp() *app {
 		signedIn:       ui.NewSignal(token != "" && siteErr == nil),
 		notice:         ui.NewSignal(startNotice),
 		busy:           ui.NewSignal(false),
-		query:          ui.NewSignal(saved.LastQuery),
+		query:          ui.NewSignal(initialSearchQuery(saved, runtime.GOOS)),
 		submittedQuery: ui.NewSignal(""),
 		results:        ui.NewSignalFunc[[]searchResult](nil, nil),
 		searched:       ui.NewSignal(false),
@@ -322,6 +322,8 @@ func (a *app) signedInRoutes() {
 			a.subpage("用户设备", func() { a.securityPage(r.Query("username")) })
 		case runtime.GOOS == "android" && r.Match("/phone-play/{key}"):
 			a.androidPlaybackWhileVisible(r.Path(), func() { a.subpage("本机播放", func() { a.phoneDownloads(r.Param("key")) }) })
+		case runtime.GOOS == "android" && r.Match("/drive-video"):
+			a.androidPlaybackWhileVisible(r.Path(), func() { a.subpage("网盘与本机视频", a.driveVideos) })
 		case runtime.GOOS == "android" && r.Match("/phone-downloads"):
 			a.androidPlaybackWhileVisible(r.Path(), func() { a.subpage("本机下载", func() { a.phoneDownloads("") }) })
 		case runtime.GOOS == "android" && r.Match("/downloads"):
@@ -738,6 +740,8 @@ func (a *app) playPage(route *ui.Route) {
 				douban, _ := strconv.ParseInt(route.Query("douban"), 10, 64)
 				item := searchResult{Source: source, ID: id, Title: route.Query("title"), Year: route.Query("year"), DoubanID: douban, short: route.Query("short") == "1"}
 				item.routeEpisode = route.Query("episodeLabel")
+				item.routeEpisodeSlot = index + 1
+				item.historyRoute = route.Query("history") == "1" && !item.short && numberedEpisode(item.routeEpisode) != ""
 				a.androidPlayPage(item, index, position, route.Query("manualSource") == "1", route.Param("index") == "")
 			})
 		})
@@ -751,8 +755,20 @@ func (a *app) playPage(route *ui.Route) {
 	})
 }
 
+func (chrome androidPlayback) rememberProgress(last int64, current videoState) int64 {
+	// A durationless completion can advance the playlist, but it does
+	// not tell us where to resume if the viewer stays on this episode.
+	if !current.Ready || current.Live || current.Ended && current.DurationMS <= 0 {
+		return last
+	}
+	if chrome.quality != nil {
+		chrome.quality.remember(current.PositionMS)
+	}
+	return max(0, current.PositionMS/1000)
+}
+
 func (a *app) playBody(detail *searchResult, index int, position int64, media string,
-	recovery *androidRecoveryHooks, observe func(videoState)) {
+	recovery *androidRecoveryHooks, observe func(videoState) bool) {
 	if index < 0 || index >= len(detail.Episodes) {
 		if runtime.GOOS == "android" {
 			a.androidPlaybackLoadingHeader(nil)
@@ -796,9 +812,10 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 		if episodes == nil {
 			return index + 1
 		}
-		return nextVisible(index, len(detail.Episodes), episodes.hidden.Peek())
+		return episodes.next(index, len(detail.Episodes), episodes.hidden.Peek())
 	}
-	if episodes != nil && prefs.NextEpisodePreCache && !client.scope.special(detail.Source) && index+1 < len(detail.Episodes) {
+	hasNext := episodes.next(index, len(detail.Episodes), nil) < len(detail.Episodes)
+	if episodes != nil && prefs.NextEpisodePreCache && !client.scope.special(detail.Source) && hasNext {
 		chrome.buffer = &episodeBuffer{view: ui.Current(), current: *detail, target: -1, client: client, staged: ui.NewSignal[*preparedEpisode](nil)}
 		chrome.buffer.watchNetwork(a.preloadWifi)
 		// Initialize once per episode. Changing picture quality remounts
@@ -897,15 +914,13 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 		}
 	}
 	save := func(current videoState) {
-		if observe != nil {
-			observe(current)
-		}
 		if current.Ready && !current.Live && current.Ended && current.DurationMS > 0 {
 			current.PositionMS = current.DurationMS
 		}
-		if current.Ready && !current.Live {
-			lastPosition = max(0, current.PositionMS/1000)
+		if observe != nil && !observe(current) {
+			return
 		}
+		lastPosition = chrome.rememberProgress(lastPosition, current)
 		if saveNow, upload := clock.due(current); saveNow {
 			a.saveProgress(client, detail, index, current, upload)
 		}
@@ -928,7 +943,13 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 		if recovery != nil && recovery.started == nil && !prefs.DisableAutoSource {
 			client.rememberSwitch(*detail, item, index)
 		}
-		a.router.Replace(manualSourcePath(item, index, lastPosition))
+		target := index
+		if recovery != nil {
+			target = sourceEpisodeIndex(*detail, item, index)
+		}
+		if target >= 0 {
+			a.router.Replace(manualSourcePath(item, target, recovery.switchPosition(lastPosition)))
+		}
 	}
 	if runtime.GOOS == "android" {
 		if detail.Source == "directplay" {
@@ -944,6 +965,9 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 			})
 		}
 		choice := androidWatchChoices{episodes: episodes, sources: sources, status: sourceStatus, searching: searching, findSources: findSources, selectEpisode: selectEpisode, chooseSource: chooseSource}
+		if recovery != nil && !detail.short && !client.scope.special(detail.Source) {
+			choice.autoSwitch = recovery.manual
+		}
 		openChoices := func(showSources bool) {
 			pickerTab.Set(showSources)
 			picking.Set(true)
@@ -952,10 +976,10 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 			}
 		}
 		chrome.openFailureSources = func() { openChoices(true) }
-		if index+1 < len(detail.Episodes) {
+		if hasNext {
 			chrome.nextEpisode = next
 			chrome.canAdvance = func() bool {
-				return nextVisible(index, len(detail.Episodes), episodes.hidden.Get()) < len(detail.Episodes)
+				return episodes.next(index, len(detail.Episodes), episodes.hidden.Get()) < len(detail.Episodes)
 			}
 		}
 		chrome.short = detail.short && !prefs.NoVertical
@@ -985,8 +1009,9 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 					return
 				}
 				ctx, cancel := context.WithTimeout(page, 25*time.Second)
+				item := *detail
 				a.runRequest(ctx, cancel, func(ctx context.Context, c *apiClient) func() {
-					items, err := c.comments(ctx, detail.Title, index)
+					items, err := c.comments(ctx, commentMatchName(&item, index))
 					return func() {
 						track.autoLoading.Set(false)
 						if err == nil && chrome.comments.Peek() == nil {
@@ -997,18 +1022,21 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 			}
 		}
 		selected := ui.NewSignal(media)
+		// Keep pause intent across player replacements within this episode.
+		chrome.quality = &episodeQuality{play: ui.NewSignal(true)}
 		ui.Dynamic(func() {
 			url := selected.Get()
 			a.playVideoWithSettings(url, lastPosition, prefs, false, func() { openChoices(len(detail.Episodes) <= 1) }, chrome, save)
 		})
 		tools := func() {
-			if len(detail.qualities) == 0 {
+			qualities := detail.qualities[index]
+			if len(qualities) == 0 {
 				a.hlsPicker(media, selected)
 			}
-			if len(detail.qualities) > 0 {
+			if len(qualities) > 0 {
 				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 					ui.Text("画质")
-					for _, q := range detail.qualities {
+					for _, q := range qualities {
 						copyDetail := *detail
 						copyDetail.Episodes = []string{q.URL}
 						copyDetail.PlaybackURLs = nil
@@ -1127,7 +1155,11 @@ func (a *app) playVideo(episode string, live bool, title string) {
 }
 
 func (a *app) saveProgress(client *apiClient, detail *searchResult, index int, current videoState, upload bool) {
+	if a.episodeHistory != nil && supplementalEpisode(detail, index) {
+		return
+	}
 	record := playRecord{
+		EpisodeLabel:  historyEpisodeLabel(detail, index),
 		Title:         detail.Title,
 		SourceName:    detail.SourceName,
 		Cover:         detail.Poster,
@@ -1148,7 +1180,7 @@ func (a *app) saveProgress(client *apiClient, detail *searchResult, index int, c
 	var key string
 	var revision uint64
 	if history != nil && a.api == client && !client.scope.special(source) {
-		key = progressIdentity(detail)
+		key = progressStorageKey(detail, index)
 		history.persist(history.record(detail, record, true))
 		revision = history.revision
 	}
@@ -1164,13 +1196,16 @@ func (a *app) saveProgress(client *apiClient, detail *searchResult, index int, c
 		return client.savePlayRecord(ctx, source, id, record)
 	})
 	go func() {
-		if err := write(); err != nil {
+		err := write()
+		if err != nil {
 			log.Print("保存播放进度失败")
-			return
+			if key == "" {
+				return
+			}
 		}
 		a.win.Update(func() {
 			if a.api == client {
-				if key != "" && a.episodeHistory == history {
+				if err == nil && key != "" && a.episodeHistory == history {
 					history.confirm(key, index, revision)
 				}
 				a.historyRevision.Set(a.historyRevision.Get() + 1)

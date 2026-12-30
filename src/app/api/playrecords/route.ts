@@ -8,6 +8,14 @@ import { PlayRecord } from '@/lib/types';
 
 export const runtime = 'nodejs';
 
+// Only the first '+' separates the source from the provider's opaque ID.
+function recordKey(value: unknown) {
+  if (typeof value !== 'string') return null;
+  const split = value.indexOf('+');
+  if (split <= 0 || split === value.length - 1) return null;
+  return { source: value.slice(0, split), id: value.slice(split + 1) };
+}
+
 export async function GET(request: NextRequest) {
   try {
     // 从 cookie 获取用户信息
@@ -48,8 +56,8 @@ export async function GET(request: NextRequest) {
     const headers = { 'Cache-Control': 'private, no-store' };
     const key = new URL(request.url).searchParams.get('key');
     if (key !== null) {
-      const split = key.indexOf('+');
-      if (split <= 0 || split === key.length - 1) {
+      const parsed = recordKey(key);
+      if (!parsed) {
         return NextResponse.json(
           { error: 'Invalid key format' },
           { status: 400, headers }
@@ -57,8 +65,8 @@ export async function GET(request: NextRequest) {
       }
       const record = await db.getPlayRecord(
         authInfo.username,
-        key.slice(0, split),
-        key.slice(split + 1)
+        parsed.source,
+        parsed.id
       );
       // Keep the same shape as the full history for older clients.
       return NextResponse.json(record ? { [key]: record } : {}, { headers });
@@ -112,8 +120,8 @@ export async function POST(request: NextRequest) {
     }
 
     // 从key中解析source和id
-    const [source, id] = key.split('+');
-    if (!source || !id) {
+    const parsed = recordKey(key);
+    if (!parsed) {
       return NextResponse.json(
         { error: 'Invalid key format' },
         { status: 400 }
@@ -125,7 +133,12 @@ export async function POST(request: NextRequest) {
       save_time: record.save_time ?? Date.now(),
     } as PlayRecord;
 
-    await db.savePlayRecord(authInfo.username, source, id, finalRecord);
+    await db.savePlayRecord(
+      authInfo.username,
+      parsed.source,
+      parsed.id,
+      finalRecord
+    );
 
     // 异步清理旧的播放记录（不阻塞响应）
     (db as any).storage
@@ -166,57 +179,31 @@ export async function DELETE(request: NextRequest) {
     const username = authInfo.username;
     const { searchParams } = new URL(request.url);
     const key = searchParams.get('key');
-    let keys: string[] | undefined;
-
-    try {
-      const text = await request.text();
-      if (text) {
-        const body = JSON.parse(text);
-        if (Array.isArray(body?.keys)) {
-          keys = Array.from(
-            new Set(
-              body.keys.filter((item: unknown) => typeof item === 'string')
-            )
-          );
-        }
-      }
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-
-    if (key) {
-      // 如果提供了 key，删除单条播放记录
-      const [source, id] = key.split('+');
-      if (!source || !id) {
+    if (key !== null) {
+      const parsed = recordKey(key);
+      if (!parsed) {
         return NextResponse.json(
           { error: 'Invalid key format' },
           { status: 400 }
         );
       }
-
-      await db.deletePlayRecord(username, source, id);
-    } else if (keys && keys.length > 0) {
-      for (const item of keys) {
-        const [source, id] = item.split('+');
-        if (!source || !id) {
-          return NextResponse.json(
-            { error: 'Invalid key format' },
-            { status: 400 }
-          );
-        }
-      }
-
-      await db.deletePlayRecords(username, keys);
+      await db.deletePlayRecord(username, parsed.source, parsed.id);
     } else {
-      // 未提供 key，则清空全部播放记录
-      // 目前 DbManager 没有对应方法，这里直接遍历删除
-      const all = await db.getAllPlayRecords(username);
-      await Promise.all(
-        Object.keys(all).map(async (k) => {
-          const [s, i] = k.split('+');
-          if (s && i) await db.deletePlayRecord(username, s, i);
-        })
-      );
+      // Clearing a library also sends its visible keys. Never expand an
+      // empty or malformed selection to the entire account.
+      let keys: unknown;
+      try {
+        keys = JSON.parse(await request.text())?.keys;
+      } catch {
+        return NextResponse.json(
+          { error: 'Invalid JSON body' },
+          { status: 400 }
+        );
+      }
+      if (!Array.isArray(keys) || !keys.length || !keys.every(recordKey)) {
+        return NextResponse.json({ error: 'Invalid keys' }, { status: 400 });
+      }
+      await db.deletePlayRecords(username, Array.from(new Set(keys)));
     }
 
     return NextResponse.json({ success: true }, { status: 200 });
