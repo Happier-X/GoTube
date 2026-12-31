@@ -36,6 +36,7 @@ type Store struct {
 	state     State
 	history   []HistoryEntry
 	favorites []FavoriteEntry
+	changes   map[string]time.Time
 
 	historyWriteMu sync.Mutex
 	historyTimer   *time.Timer
@@ -46,12 +47,13 @@ type Store struct {
 // NewStore loads any existing files from profileDir; missing or corrupt files
 // start empty.
 func NewStore(profileDir string) *Store {
-	s := &Store{dir: profileDir}
+	s := &Store{dir: profileDir, changes: make(map[string]time.Time)}
 	if profileDir != "" {
 		s.baseDir = existingAncestorDir(profileDir)
 		readJSON(filepath.Join(profileDir, stateFile), &s.state)
 		readJSON(filepath.Join(profileDir, historyFile), &s.history)
 		readJSON(filepath.Join(profileDir, favoritesFile), &s.favorites)
+		readJSON(filepath.Join(profileDir, changesFile), &s.changes)
 	}
 	return s
 }
@@ -325,15 +327,12 @@ func (s *Store) SetDanmakuSource(raw string) (State, error) {
 	if source != "" && !ValidDanmakuSource(source) {
 		return State{}, errors.New("弹幕源地址无效")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := s.state
-	next.DanmakuSource = source
-	if err := s.write(stateFile, next); err != nil {
-		return State{}, err
-	}
-	s.state = next
-	return cloneState(next), nil
+	err := s.UpdateWatch(func(d *WatchData) error {
+		d.State.DanmakuSource = source
+		d.Changes["danmaku"] = time.Now()
+		return nil
+	})
+	return s.LoadState(), err
 }
 
 // SetPanCookie persists (or deletes when empty) a unified netdisk cookie so
@@ -437,18 +436,20 @@ func (s *Store) SetSkipRule(siteKey, vodID string, rule SkipRule) (State, error)
 	if rule.OutroSec < 0 {
 		rule.OutroSec = 0
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	key := skipRuleKey(siteKey, vodID)
-	if rule.IntroSec == 0 && rule.OutroSec == 0 {
-		delete(s.state.SkipRules, key)
-	} else {
-		if s.state.SkipRules == nil {
-			s.state.SkipRules = map[string]SkipRule{}
+	err := s.UpdateWatch(func(d *WatchData) error {
+		d.Changes["s:"+key] = time.Now()
+		if rule.IntroSec == 0 && rule.OutroSec == 0 {
+			delete(d.State.SkipRules, key)
+		} else {
+			if d.State.SkipRules == nil {
+				d.State.SkipRules = map[string]SkipRule{}
+			}
+			d.State.SkipRules[key] = rule
 		}
-		s.state.SkipRules[key] = rule
-	}
-	return cloneState(s.state), s.write(stateFile, s.state)
+		return nil
+	})
+	return s.LoadState(), err
 }
 
 func skipRuleKey(siteKey, vodID string) string { return siteKey + ":" + vodID }
@@ -471,6 +472,10 @@ func (s *Store) SaveHistory(e HistoryEntry) error {
 	i := slices.IndexFunc(s.history, func(h HistoryEntry) bool {
 		return h.SiteKey == e.SiteKey && h.VodID == e.VodID
 	})
+	removed := s.changes[WatchRemovalKey("h", e.SiteKey, e.VodID)]
+	if !e.UpdatedAt.After(removed) || i >= 0 && e.UpdatedAt.Before(s.history[i].UpdatedAt) {
+		return nil
+	}
 	if i < 0 {
 		if len(s.history) < maxHistory {
 			s.history = append(s.history, HistoryEntry{})
@@ -494,21 +499,24 @@ func (s *Store) SaveHistory(e HistoryEntry) error {
 }
 
 func (s *Store) RemoveHistory(siteKey, vodID string) error {
-	s.mu.Lock()
-	s.history = slices.DeleteFunc(s.history, func(h HistoryEntry) bool {
-		return h.SiteKey == siteKey && h.VodID == vodID
+	return s.UpdateWatch(func(d *WatchData) error {
+		d.Changes[WatchRemovalKey("h", siteKey, vodID)] = time.Now()
+		d.History = slices.DeleteFunc(d.History, func(h HistoryEntry) bool {
+			return h.SiteKey == siteKey && h.VodID == vodID
+		})
+		return nil
 	})
-	s.historyDirty = true
-	s.mu.Unlock()
-	return s.writeHistory(0)
 }
 
 func (s *Store) ClearHistory() error {
-	s.mu.Lock()
-	s.history = []HistoryEntry{}
-	s.historyDirty = true
-	s.mu.Unlock()
-	return s.writeHistory(0)
+	return s.UpdateWatch(func(d *WatchData) error {
+		now := time.Now()
+		for _, h := range d.History {
+			d.Changes[WatchRemovalKey("h", h.SiteKey, h.VodID)] = now
+		}
+		d.History = []HistoryEntry{}
+		return nil
+	})
 }
 
 func (s *Store) writeHistory(timerGen uint64) error {
@@ -567,28 +575,48 @@ func (s *Store) Favorites() []FavoriteEntry {
 // ToggleFavorite removes e when present, otherwise adds it to the front. It
 // reports whether e is a favorite afterwards.
 func (s *Store) ToggleFavorite(e FavoriteEntry) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	return s.changeFavorite(e, nil)
+}
+
+// SetFavorite applies a paired device's explicit choice atomically with
+// desktop toggles and WebDAV restores.
+func (s *Store) SetFavorite(e FavoriteEntry, enabled bool) error {
+	_, err := s.changeFavorite(e, &enabled)
+	return err
+}
+
+func (s *Store) changeFavorite(e FavoriteEntry, desired *bool) (bool, error) {
 	key := itemKey(e.SiteKey, e.VodID)
-	out := s.favorites[:0:0]
 	removed := false
-	for _, f := range s.favorites {
-		if itemKey(f.SiteKey, f.VodID) == key {
-			removed = true
-			continue
+	err := s.UpdateWatch(func(d *WatchData) error {
+		if desired != nil {
+			present := slices.ContainsFunc(d.Favorites, func(f FavoriteEntry) bool { return itemKey(f.SiteKey, f.VodID) == key })
+			if present == *desired {
+				removed = !present
+				return nil
+			}
 		}
-		out = append(out, f)
-	}
-	if !removed {
-		if e.AddedAt.IsZero() {
-			e.AddedAt = time.Now()
+		out := d.Favorites[:0]
+		for _, f := range d.Favorites {
+			if itemKey(f.SiteKey, f.VodID) == key {
+				d.Changes[WatchRemovalKey("f", f.SiteKey, f.VodID)] = time.Now()
+				removed = true
+				continue
+			}
+			out = append(out, f)
 		}
-		out = append([]FavoriteEntry{e}, out...)
-	}
-	if err := s.write(favoritesFile, out); err != nil {
+		if !removed {
+			if e.AddedAt.IsZero() {
+				e.AddedAt = time.Now()
+			}
+			out = append([]FavoriteEntry{e}, out...)
+		}
+		d.Favorites = out
+		return nil
+	})
+	if err != nil {
 		return removed, err
 	}
-	s.favorites = out
 	return !removed, nil
 }
 

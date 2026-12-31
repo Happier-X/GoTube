@@ -237,7 +237,13 @@ func (a *app) vodSettings() {
 		return
 	}
 	m.feedback()
-	ui.Show(func() bool { return m.state.Get() != nil }, func() { m.discoverSettings(); m.commentSource(); m.backupPanel() })
+	ui.Show(func() bool { return m.state.Get() != nil }, func() {
+		m.discoverSettings()
+		m.commentSource()
+		m.backupPanel()
+		m.syncPanel()
+		m.loungePanel()
+	})
 }
 func localMatches(q string, ref tvbox.FavoriteEntry) bool {
 	return strings.Contains(strings.ToLower(ref.Title+" "+ref.SiteName), strings.ToLower(strings.TrimSpace(q)))

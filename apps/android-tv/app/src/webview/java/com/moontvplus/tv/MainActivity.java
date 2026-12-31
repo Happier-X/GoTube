@@ -1,7 +1,6 @@
 package com.moontvplus.tv;
 
 import android.annotation.SuppressLint;
-import android.app.Activity;
 import android.graphics.Bitmap;
 import android.net.http.SslError;
 import android.os.Bundle;
@@ -24,7 +23,7 @@ import android.widget.FrameLayout;
 
 import java.net.URLEncoder;
 
-public class MainActivity extends Activity implements RemoteCommandHandler {
+public class MainActivity extends CompanionLauncher implements RemoteCommandHandler {
     private FrameLayout root;
     private WebView webView;
     private View customView;

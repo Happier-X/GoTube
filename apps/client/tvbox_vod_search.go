@@ -34,9 +34,10 @@ type vodHit struct {
 }
 
 type vodFilm struct {
-	hit          vodHit
-	detail       *tvbox.VodDetail
-	alternatives []vodHit
+	hit           vodHit
+	detail        *tvbox.VodDetail
+	alternatives  []vodHit
+	legacySiteKey string
 }
 
 func vodIdentity(v tvbox.Vod) searchResult {

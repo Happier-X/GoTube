@@ -1,0 +1,48 @@
+package com.moontvplus.tv;
+
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.net.InetAddress;
+
+/** Standalone JVM smoke checks, no Android device or running companion needed. */
+public final class CompanionClientTest {
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+
+    public static void main(String[] args) throws Exception {
+        check(CompanionClient.address(" 192.168.1.10 ").equals("192.168.1.10:9979"), "default port");
+        check(CompanionClient.address("https://10.0.2.2:1234").equals("10.0.2.2:1234"), "custom port");
+        check(CompanionClient.address("172.31.0.1").equals("172.31.0.1:9979"), "private address");
+        for (String invalid : new String[]{"127.0.0.1", "10.0.0.01", "192.168.1.256", "172.32.0.1",
+                "169.254.169.254", "8.8.8.8", "192.168.1.1:0", "192.168.1.1:65536",
+                "user@10.0.0.1", "http://10.0.0.1", "10.0.0.1/a", "10.0.0.1?query", "10.0.0.1#frag"}) {
+            try {
+                CompanionClient.address(invalid);
+                throw new AssertionError(invalid);
+            } catch (IllegalArgumentException expected) {}
+        }
+        check(CompanionClient.videoAddress("https://video.example.com/stream.m3u8?x=1"), "media URL");
+        check(CompanionClient.publicAddress(InetAddress.getByName("8.8.8.8")), "public address");
+        for (String ip : new String[]{"127.0.0.1", "192.168.1.1", "169.254.169.254", "100.64.1.1",
+                "0.0.0.0", "224.0.0.1", "::1", "fc00::1", "fe80::1"}) {
+            check(!CompanionClient.publicAddress(InetAddress.getByName(ip)), ip);
+        }
+        for (String invalid : new String[]{"http://video.example.com/path", "https://10.0.0.1",
+                "https://localhost", "https://tv.local", "file:///video", "javascript:dummy",
+                "https://u:p@site.test/path", "https://example.com:9979/"}) {
+            check(!CompanionClient.videoAddress(invalid), invalid);
+        }
+        String pin = "01234567".repeat(8);
+        check(CompanionClient.displayFingerprint(pin).equals(("01234567 ".repeat(8)).trim()), "full fingerprint");
+        CompanionClient unauthenticated = new CompanionClient("10.0.0.1", pin, null);
+        try {
+            unauthenticated.post("state", new JSONObject());
+            throw new AssertionError("missing token");
+        } catch (IOException localRejection) {
+            check(localRejection.getClass() == IOException.class, "request reached transport");
+        }
+        System.out.println("Companion client checks passed");
+    }
+}

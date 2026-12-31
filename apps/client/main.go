@@ -30,6 +30,7 @@ var (
 )
 
 type app struct {
+	lounge          loungeHost
 	featured        homeBanner
 	prepared        *preparedEpisode
 	preloadWifi     *ui.Signal[bool]
@@ -225,6 +226,7 @@ func (a *app) signedInRoutes() {
 		a.engineDialogs()
 	}
 	ui.OnCleanup(func() {
+		a.lounge.stop()
 		a.vodNav = vodNavigation{}
 		a.searchShelf = nil
 		if a.vodQueue != nil {

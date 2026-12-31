@@ -1,0 +1,191 @@
+package com.moontvplus.tv;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.Socket;
+import java.net.URI;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
+import java.util.Locale;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+
+/** No browser callbacks, redirect handling or global TLS configuration. */
+final class CompanionClient {
+    static final class Rejected extends IOException {}
+    static final int MAX_BYTES = 2 * 1024 * 1024;
+    final String endpoint;
+    final String pin;
+    private final String token;
+    private volatile HttpsURLConnection active;
+
+    CompanionClient(String address, String pin, String token) {
+        this.endpoint = address(address);
+        this.pin = pin;
+        this.token = token;
+    }
+
+    static String address(String raw) {
+        String host = raw.trim().replaceFirst("^https://", "");
+        if (!host.matches("[0-9.]+(:[0-9]{1,5})?")) throw new IllegalArgumentException();
+        String[] parts = host.split(":");
+        String[] octets = parts[0].split("\\.", -1);
+        if (octets.length != 4) throw new IllegalArgumentException();
+        for (String octet : octets) {
+            if (!octet.matches("0|[1-9][0-9]{0,2}") || Integer.parseInt(octet) > 255)
+                throw new IllegalArgumentException();
+        }
+        int a = Integer.parseInt(octets[0]), b = Integer.parseInt(octets[1]);
+        if (!(a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)))
+            throw new IllegalArgumentException();
+        int port = parts.length == 1 ? 9979 : Integer.parseInt(parts[1]);
+        if (port < 1 || port > 65535) throw new IllegalArgumentException();
+        return parts[0] + ":" + port;
+    }
+
+    static boolean videoAddress(String value) {
+        try {
+            URI u = URI.create(value);
+            String host = u.getHost();
+            return value.length() <= 8192 && "https".equalsIgnoreCase(u.getScheme())
+                    && u.getUserInfo() == null && u.getFragment() == null
+                    && host != null && host.matches("(?i)[a-z0-9.-]+\\.[a-z]{2,}")
+                    && !host.toLowerCase(Locale.ROOT).endsWith(".local")
+                    && !host.toLowerCase(Locale.ROOT).endsWith(".localhost")
+                    && (u.getPort() == -1 || u.getPort() == 443);
+        } catch (IllegalArgumentException e) { return false; }
+    }
+
+    static boolean publicAddress(InetAddress address) {
+        if (address.isLoopbackAddress() || address.isLinkLocalAddress() || address.isSiteLocalAddress()
+                || address.isAnyLocalAddress() || address.isMulticastAddress()) return false;
+        byte[] bytes = address.getAddress();
+        if (bytes.length == 16) return (bytes[0] & 0xe0) == 0x20;
+        int first = bytes[0] & 255, second = bytes[1] & 255;
+        return first > 0 && first < 224 && !(first == 100 && second >= 64 && second <= 127);
+    }
+
+    JSONObject resolveVideo(JSONObject episode) throws Exception {
+        JSONObject result = post("play", episode);
+        String url = result.optString("url");
+        if (!videoAddress(url)) return new JSONObject();
+        for (InetAddress address : InetAddress.getAllByName(URI.create(url).getHost())) {
+            if (!publicAddress(address)) return new JSONObject();
+        }
+        return result;
+    }
+
+    private static String fingerprint(X509Certificate cert) throws CertificateException {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(cert.getEncoded());
+            StringBuilder hex = new StringBuilder();
+            for (byte b : hash) hex.append(String.format(Locale.ROOT, "%02X", b & 255));
+            return hex.toString();
+        } catch (Exception e) { throw new CertificateException(e); }
+    }
+
+    static String displayFingerprint(String pin) {
+        return pin.replaceAll("(.{8})(?!$)", "$1 ");
+    }
+
+    private static final class Identity implements X509TrustManager {
+        final String expected;
+        String seen;
+        Identity(String expected) { this.expected = expected; }
+        public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+        public void checkClientTrusted(X509Certificate[] chain, String type) throws CertificateException {
+            throw new CertificateException();
+        }
+        public void checkServerTrusted(X509Certificate[] chain, String type) throws CertificateException {
+            if (chain == null || chain.length == 0) throw new CertificateException();
+            chain[0].checkValidity();
+            seen = fingerprint(chain[0]);
+            if (!seen.equals(expected)) throw new CertificateException();
+        }
+        SSLContext context() throws Exception {
+            SSLContext tls = SSLContext.getInstance("TLS");
+            tls.init(null, new TrustManager[]{this}, null);
+            return tls;
+        }
+    }
+
+    // First use only reads the peer certificate. Deliberately fail the TLS handshake.
+    static String probe(String address) throws Exception {
+        URL target = new URL("https://" + address(address));
+        Identity probe = new Identity(null);
+        try (Socket raw = new Socket(Proxy.NO_PROXY)) {
+            raw.connect(new InetSocketAddress(target.getHost(), target.getPort()), 5000);
+            raw.setSoTimeout(5000);
+            try (SSLSocket socket = (SSLSocket) probe.context().getSocketFactory().createSocket(
+                    raw, target.getHost(), target.getPort(), true)) {
+                socket.startHandshake();
+            } catch (IOException ignored) {
+                if (probe.seen != null) return probe.seen;
+            }
+        }
+        throw new IOException();
+    }
+
+    void cancel() {
+        HttpsURLConnection conn = active;
+        if (conn != null) conn.disconnect();
+    }
+
+    JSONObject post(String operation, JSONObject payload) throws Exception {
+        boolean pairing = operation.equals("pair");
+        if (pin == null || !pin.matches("[A-F0-9]{64}") || !operation.matches("[a-z]+")
+                || (!pairing && (token == null || token.isEmpty()))) throw new IOException();
+        URL url = new URL("https://" + endpoint + "/v1/" + operation);
+        HttpsURLConnection conn = (HttpsURLConnection) url.openConnection(Proxy.NO_PROXY);
+        active = conn;
+        try {
+            conn.setSSLSocketFactory(new Identity(pin).context().getSocketFactory());
+            conn.setHostnameVerifier((host, session) -> {
+                try {
+                    return url.getHost().equals(host) &&
+                            pin.equals(fingerprint((X509Certificate) session.getPeerCertificates()[0]));
+                } catch (Exception e) { return false; }
+            });
+            conn.setConnectTimeout(6500);
+            conn.setReadTimeout(operation.matches("play|search|detail") ? 95000 : 12000);
+            conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            if (!pairing) conn.setRequestProperty("Authorization", "Bearer " + token);
+            conn.setDoOutput(true);
+            byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(body.length);
+            try (OutputStream out = conn.getOutputStream()) { out.write(body); }
+            int status = conn.getResponseCode();
+            if (status == 401 || status == 403) throw new Rejected();
+            if (status < 200 || status >= 300) throw new IOException();
+            try (InputStream in = conn.getInputStream()) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int count;
+                while ((count = in.read(buf)) != -1) {
+                    if (count + out.size() > MAX_BYTES) throw new IOException();
+                    out.write(buf, 0, count);
+                }
+                return new JSONObject(out.toString("UTF-8"));
+            }
+        } finally {
+            active = null;
+            conn.disconnect();
+        }
+    }
+}

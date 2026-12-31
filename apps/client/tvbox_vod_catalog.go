@@ -320,6 +320,9 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 			}
 			d, err := m.profile.film(ctx, h)
 			if err == nil {
+				if key := h.source.savedKey(m.watch, d.hit.item.ID); key != h.source.watchKey() {
+					d.legacySiteKey = key
+				}
 				d.alternatives = activeVODHits(st, entry.alternatives)
 			}
 			return d, err

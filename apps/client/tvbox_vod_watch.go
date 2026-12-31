@@ -38,7 +38,52 @@ func (c *vodWatchCache) open(dir string) *tvbox.Store {
 
 func (s vodSource) watchKey() string {
 	site := s.page.site
-	return phoneKey(s.sel.sub.ID, s.sel.sub.URL, s.sel.cfg.ActiveDepot, site.Key, site.Type, site.API, site.Ext, site.Jar)
+	// Keep the device-local subscription ID separate so a sync can rebind
+	// records by URL without disclosing the site's API or plugin configuration.
+	return phoneKey(s.sel.sub.ID)[:16] + phoneKey(s.sel.sub.URL, s.sel.cfg.ActiveDepot, site.Key, site.Type, site.API, site.Ext, site.Jar)[:48]
+}
+
+func (s vodSource) matchesWatchKey(key string) bool {
+	if key == s.watchKey() {
+		return true
+	}
+	id := s.sel.sub.ID
+	if original, hash, ok := strings.Cut(key, "."); ok {
+		id, key = original, hash
+	}
+	return key == s.previousWatchKey(id)
+}
+
+func (s vodSource) previousWatchKey(id string) string {
+	site := s.page.site
+	return phoneKey(id, s.sel.sub.URL, s.sel.cfg.ActiveDepot, site.Key, site.Type, site.API, site.Ext, site.Jar)
+}
+
+// A new search can reach a movie before its pre-sync bookmarks have been
+// reopened. Keep using the existing record, including after an ID rebind.
+func (s vodSource) savedKey(w *tvbox.Store, id string) string {
+	current := s.watchKey()
+	if w == nil || !watchID(id) {
+		return current
+	}
+	matches := func(sub, film, site string) bool {
+		return film == id && sub == s.sel.sub.ID && s.matchesWatchKey(site)
+	}
+	for _, h := range w.History() {
+		if matches(h.SubscriptionID, h.VodID, h.SiteKey) {
+			return h.SiteKey
+		}
+	}
+	for _, f := range w.Favorites() {
+		if matches(f.SubscriptionID, f.VodID, f.SiteKey) {
+			return f.SiteKey
+		}
+	}
+	old := s.previousWatchKey(s.sel.sub.ID)
+	if rule := w.GetSkipRule(old, id); rule.IntroSec > 0 || rule.OutroSec > 0 {
+		return old
+	}
+	return current
 }
 
 // Save a stable catalog identifier, never an episode URL, inline headers,
@@ -58,7 +103,7 @@ func (d *vodFilm) bookmark() tvbox.FavoriteEntry {
 	if !watchID(id) {
 		return tvbox.FavoriteEntry{}
 	}
-	return tvbox.FavoriteEntry{SubscriptionID: src.sel.sub.ID, Depot: src.sel.cfg.ActiveDepot, SiteKey: src.watchKey(), SiteName: watchText(src.sel.sub.Name + " · " + src.page.site.Name), VodID: id, Title: firstNonempty(watchText(d.hit.item.Title), "未命名影片")}
+	return tvbox.FavoriteEntry{SubscriptionID: src.sel.sub.ID, Depot: src.sel.cfg.ActiveDepot, SiteKey: firstNonempty(d.legacySiteKey, src.watchKey()), SiteName: watchText(src.sel.sub.Name + " · " + src.page.site.Name), VodID: id, Title: firstNonempty(watchText(d.hit.item.Title), "未命名影片")}
 }
 func vodBookmark(h tvbox.HistoryEntry) tvbox.FavoriteEntry {
 	return tvbox.FavoriteEntry{SubscriptionID: h.SubscriptionID, Depot: h.Depot, SiteKey: h.SiteKey, SiteName: h.SiteName, VodID: h.VodID, Title: h.Title}
@@ -85,12 +130,15 @@ func (p vodProfile) reopen(ctx context.Context, st tvbox.State, ref tvbox.Favori
 	sel := &vodSelection{sub: sub, cfg: cfg}
 	for _, site := range cfg.Sites {
 		src := vodSource{sel: sel, page: vodPage{site: site}}
-		if src.watchKey() != ref.SiteKey {
+		if !src.matchesWatchKey(ref.SiteKey) {
 			continue
 		}
 		film, err := p.film(ctx, vodHit{source: src, item: searchResult{ID: ref.VodID, Title: ref.Title}})
 		if err != nil {
 			return nil, err
+		}
+		if ref.SiteKey != src.watchKey() {
+			film.legacySiteKey = ref.SiteKey
 		}
 		if film.bookmark().Title != ref.Title {
 			return nil, errors.New("原影片信息已变化，请重新搜索并确认片名")
@@ -204,7 +252,7 @@ func (m *vodManager) changeWatch(work func() error) {
 }
 func (m *vodManager) watchRows(kind string, filter *ui.Signal[string], open func(tvbox.FavoriteEntry, bool)) {
 	t := m.task
-	ui.Text("仅保存在本机当前账号下，打开时重新读取原订阅和影片详情。").Style(mutedStyle)
+	ui.Text("按当前账号保存，可通过备份与同步迁移。打开时重新读取原订阅和影片详情。").Style(mutedStyle)
 	if kind == vodFollowing {
 		m.followList(open)
 		return

@@ -1,6 +1,23 @@
 # GoTube Android TV
 
-这是一个极简 Android TV WebView 壳工程，用于打开 GoTube Web TV 页面。
+Android TV 端使用 WebView 或 GeckoView 打开 GoTube Web TV 页面，也可通过原生客厅伴侣连接 Windows 或 Docker。
+
+## 客厅伴侣
+
+1. 在同一局域网内启动伴侣，查看它的地址、证书 SHA-256 指纹和 8 位配对码。
+2. 在电视首页长按遥控器菜单键，或按蓝色键、键盘 F9。短按菜单键保留原有播放器操作。
+3. 输入局域网 IPv4 地址，默认端口 9979，例如 192.168.1.10:9979。逐组核对指纹，完全一致后输入配对码并确认。证书变更时需重新核对和配对。
+4. 进入伴侣会自动刷新，也可手动刷新订阅、收藏和历史。进入“可用片源”选择站点查看推荐，或输入片名搜索。打开详情可以收藏、选集和续播。没有可用站点的条目只展示信息。
+5. 播放器支持可由系统解码的公开 HTTPS 域名直链，使用默认 HTTPS 端口。播放时每 30 秒以及退出播放时向伴侣上报进度。按返回键退出播放。
+
+Android 6 及以上使用 Android Keystore 加密保存配对凭据和上一次同步的数据。Android 5 或无法使用密钥库的设备仅在当前会话保留配对。断开连接会返回电视首页，已保存的配对可在下次进入时复用。选择“解除配对”会通知伴侣撤销授权并清除本机数据。伴侣离线时可选“仅忘记本机配对”，随后在伴侣上撤销该设备。
+
+本机验证可用 JDK 17 和 org.json 的 JAR 运行以下命令，Windows 下将运行命令的类路径分隔符改为分号。
+
+~~~bash
+javac -d build/check -cp "$JSON_JAR" app/src/main/java/com/moontvplus/tv/CompanionClient.java tests/CompanionClientTest.java
+java -cp "build/check:$JSON_JAR" com.moontvplus.tv.CompanionClientTest
+~~~
 
 ## 构建参数
 

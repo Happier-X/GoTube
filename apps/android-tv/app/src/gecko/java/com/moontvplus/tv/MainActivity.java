@@ -1,6 +1,5 @@
 package com.moontvplus.tv;
 
-import android.app.Activity;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -18,7 +17,7 @@ import org.mozilla.geckoview.GeckoView;
 
 import java.net.URLEncoder;
 
-public class MainActivity extends Activity implements RemoteCommandHandler {
+public class MainActivity extends CompanionLauncher implements RemoteCommandHandler {
     private static GeckoRuntime runtime;
 
     private GeckoSession session;
