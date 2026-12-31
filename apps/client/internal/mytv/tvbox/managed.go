@@ -83,16 +83,88 @@ func ParseHeaders(data json.RawMessage) map[string]string { return parseHeaderVa
 // NewLibraryReader uses the host application's restricted public HTTP transport.
 // It has no stored account, companion or subscription state.
 func NewLibraryReader(api *http.Client) *Client {
-	return &Client{api: api}
+	return &Client{api: api, managedSpider: func(context.Context, string, string, string) (string, error) { return "", ErrUnsupportedType3 }}
+}
+
+// ManagedSpider binds the upstream catalog operations to one authorized engine.
+type ManagedSpider func(ctx context.Context, op, value, flag string) (string, error)
+
+func NewSpiderReader(invoke ManagedSpider) *Client {
+	c := NewLibraryReader(nil)
+	if invoke != nil {
+		c.managedSpider = invoke
+	}
+	return c
+}
+
+func (invoke ManagedSpider) call(ctx context.Context, method string, f map[string]string) ([]byte, error) {
+	var op, value, flag string
+	switch method {
+	case "homeContent":
+		op = "home"
+	case "homeVideoContent":
+		op = "homeVod"
+	case "categoryContent":
+		op, value, flag = "category", f["tid"], f["pg"]+"\n"+firstNonEmpty(f["extend"], "{}")
+	case "searchContent":
+		op, value, flag = "search", f["wd"], f["pg"]
+	case "detailContent":
+		op, value = "detail", f["id"]
+	case "playerContent":
+		op, value, flag = "play", f["id"], f["flag"]
+	default:
+		return nil, errEnvelope
+	}
+	data, err := invoke(ctx, op, value, flag)
+	return []byte(data), err
+}
+
+// PlayerResponse stops before Play's automatic parser and media requests.
+func (c *Client) PlayerResponse(ctx context.Context, site Site, flag, epURL string) ([]byte, error) {
+	switch site.Type {
+	case SiteT4:
+		return c.t4Call(ctx, site, url.Values{"play": {epURL}, "flag": {flag}})
+	case SiteSpider:
+		return c.spiderCall(ctx, site, "playerContent", map[string]string{"flag": flag, "id": epURL})
+	}
+	return nil, unsupported(site)
+}
+
+// Accept the array and single-detail replies used by script modules while
+// preserving home classes, filters and opaque IDs in the TVBox decoder.
+func normalizeSiteResult(data []byte) []byte {
+	data = bytes.TrimPrefix(bytes.TrimSpace(data), []byte("\ufeff"))
+	type video struct {
+		List json.RawMessage `json:"list"`
+		ID   json.RawMessage `json:"vod_id"`
+	}
+	var envelope struct {
+		video
+		Data json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(data, &envelope) == nil && envelope.List == nil && len(envelope.Data) > 0 {
+		var nested video
+		if envelope.Data[0] == '[' || json.Unmarshal(envelope.Data, &nested) == nil && (nested.List != nil || nested.ID != nil) {
+			data = envelope.Data
+			envelope.video = nested
+		}
+	}
+	if len(data) > 0 && data[0] == '[' {
+		return append(append([]byte(`{"list":`), data...), '}')
+	}
+	if envelope.List == nil && envelope.ID != nil {
+		return append(append([]byte(`{"list":[`), data...), ']', '}')
+	}
+	return data
 }
 
 // LoadVODSubscription keeps local VOD imports isolated from saved account,
 // script and companion state. Inline text never enables local file resolution.
-func (c *Client) LoadVODSubscription(ctx context.Context, sub Subscription, depot, inline string, allow func(string) bool) (*LoadedConfig, error) {
-	if allow == nil {
+func (c *Client) LoadVODSubscription(ctx context.Context, sub Subscription, depot, inline string, allow func(string) bool, site func(*Site) bool) (*LoadedConfig, error) {
+	if allow == nil || site == nil {
 		return nil, ErrEmptySubscription
 	}
-	loader := configLoader{Client: c, vodAllowed: allow}
+	loader := configLoader{Client: c, vodAllowed: allow, vodSite: site}
 	if inline != "" {
 		text := strings.TrimSpace(decodeConfigText(inline))
 		return loader.parseConfig(ctx, text, "", "", depot, "", 0, false)
@@ -233,7 +305,7 @@ func (m *ManagedJS) Invoke(ctx context.Context, client *http.Client, op, value, 
 		fields["pg"], fields["extend"], _ = strings.Cut(flag, "\n")
 	case "search":
 		method = "searchContent"
-		fields["wd"] = value
+		fields["wd"], fields["pg"] = value, flag
 	case "detail":
 		method = "detailContent"
 	case "play":
@@ -272,7 +344,7 @@ func (l *LocalEngine) Invoke(ctx context.Context, site Site, op, value, flag str
 	switch op {
 	case "search":
 		method = "searchContent"
-		f["wd"], f["quick"], f["pg"] = value, "false", "1"
+		f["wd"], f["quick"], f["pg"] = value, "false", firstNonEmpty(flag, "1")
 	case "home":
 		method, f["filter"] = "homeContent", "true"
 	case "homeVod":

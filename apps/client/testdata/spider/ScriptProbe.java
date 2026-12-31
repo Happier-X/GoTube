@@ -7,7 +7,7 @@ import org.json.JSONObject;
 public final class ScriptProbe {
     private static JSONObject run(String engine, String code, String op, String value) throws Exception {
         JSONObject plugin = new JSONObject().put("engine",engine).put("ext","fixture");
-        String flag = op.equals("category") ? "1\n{}" : "hls";
+        String flag = op.equals("category") ? "1\n{}" : op.equals("search") && value.equals("page2") ? "2" : "hls";
         JSONObject args = new JSONObject().put("plugin",plugin).put("op",op).put("flag",flag).put("value",value);
         String json = MoonScriptEngine.run(code.getBytes(StandardCharsets.UTF_8),args,url -> {
             switch (url) {
@@ -53,6 +53,8 @@ public final class ScriptProbe {
         driveProbe();
         String home = "module.exports={home:function(){return {class:[{type_id:7,type_name:'剧集'}]}}}";
         check(run("js",home,"home","").getJSONArray("class").length()==1);
+        String paged = "module.exports={search:function(w,q,p){return [{vod_id:p,vod_name:w}]}}";
+        check(first(run("js", paged, "search", "page2")).getInt("vod_id")==2);
         String drpyHome = "var rule={host:'https://demo.example',class_name:'电影&剧集',class_url:'5&7',searchUrl:'/long',url:'/long',一级:'li;span&&Text;;;a&&href'}";
         check(run("drpy",drpyHome,"home","").getJSONArray("class").length()==2);
         StringBuilder calls = new StringBuilder();

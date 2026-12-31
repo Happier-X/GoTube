@@ -46,6 +46,7 @@ const (
 // Client is the pure-Go TVBox protocol client.
 type Client struct {
 	localEngineOnly bool
+	managedSpider   ManagedSpider
 	managed         ManagedFetch
 	cfg             Config
 	ua              string
@@ -1232,13 +1233,7 @@ func (c *Client) Play(ctx context.Context, site Site, flag, epURL string) (*Play
 	var res *PlayResult
 	switch site.Type {
 	case SiteT4, SiteSpider:
-		var data []byte
-		var err error
-		if site.Type == SiteT4 {
-			data, err = c.t4Call(ctx, site, url.Values{"play": {epURL}, "flag": {flag}})
-		} else {
-			data, err = c.spiderCall(ctx, site, "playerContent", map[string]string{"flag": flag, "id": epURL})
-		}
+		data, err := c.PlayerResponse(ctx, site, flag, epURL)
 		if err != nil {
 			return nil, err
 		}
@@ -1969,6 +1964,9 @@ type rawVod struct {
 }
 
 func parseJSONResult(site Site, data []byte) (*result, error) {
+	if site.Type == SiteSpider || site.Type == SiteT4 {
+		data = normalizeSiteResult(data)
+	}
 	return parseJSONCatalog(site, data, false)
 }
 func parseJSONCatalog(site Site, data []byte, managed bool) (*result, error) {

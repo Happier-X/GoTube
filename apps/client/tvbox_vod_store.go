@@ -60,6 +60,7 @@ func readVODText(file string) (string, error) {
 type vodProfile struct {
 	dir  string
 	http *http.Client
+	api  *apiClient
 }
 type vodSelection struct {
 	sub      tvbox.Subscription
@@ -88,9 +89,9 @@ func (p vodProfile) load(ctx context.Context, sub tvbox.Subscription, depot, inl
 	}
 	scoped := *p.http
 	scoped.Transport = liveConfigRequest{p.http.Transport}
-	cfg, err := tvbox.NewLibraryReader(&scoped).LoadVODSubscription(ctx, sub, depot, inline, allowedVOD)
+	cfg, err := tvbox.NewLibraryReader(&scoped).LoadVODSubscription(ctx, sub, depot, inline, allowedVOD, prepareVODSite)
 	if errors.Is(err, tvbox.ErrEmptySubscription) || errors.Is(err, tvbox.ErrNotSubscription) {
-		return nil, errors.New("未找到可用的公网 HTTPS 点播站点（CMS JSON / XML）")
+		return nil, errors.New("未找到可用的点播站点，请检查接口地址和插件配置")
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -98,11 +99,15 @@ func (p vodProfile) load(ctx context.Context, sub tvbox.Subscription, depot, inl
 		}
 		return nil, errors.New(tvbox.SubscriptionErrorMessage(err))
 	}
-	for i := range cfg.Sites {
-		s := &cfg.Sites[i]
-		s.Headers = mergeHeaderMaps(nil, s.Headers)
-		s.Ext, s.Jar, s.PlayURL, s.LocalDir = "", "", "", ""
+	parses := cfg.Parses[:0]
+	for _, rule := range cfg.Parses {
+		rule.URL = strings.TrimSpace(strings.TrimPrefix(rule.URL, "json:"))
+		if rule.Type == 1 && validVODParser(rule.URL) {
+			rule.Headers = mergeHeaderMaps(nil, rule.Headers)
+			parses = append(parses, rule)
+		}
 	}
+	cfg.Parses = parses
 	return cfg, nil
 }
 
@@ -219,10 +224,12 @@ func (p vodProfile) importText(ctx context.Context, text, name string) (vodRepor
 		if err = ctx.Err(); err != nil {
 			return out, err
 		}
-		// Keep only usable CMS entries. Never persist raw plugin, login or parser fields.
+		// Store normalized rules only. Plugin permissions always come from the account.
 		data, err := json.Marshal(struct {
-			Sites []tvbox.Site `json:"sites"`
-		}{cfg.Sites})
+			Sites  []tvbox.Site      `json:"sites"`
+			Parses []tvbox.ParseRule `json:"parses,omitempty"`
+			Flags  []string          `json:"flags,omitempty"`
+		}{cfg.Sites, cfg.Parses, cfg.Flags})
 		if err != nil || len(data) > vodTextLimit {
 			return out, errors.New("配置内容过大")
 		}

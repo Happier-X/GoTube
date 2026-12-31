@@ -52,6 +52,7 @@ type configLoader struct {
 	anonymous  bool
 	live       *LivePolicy
 	vodAllowed func(string) bool
+	vodSite    func(*Site) bool
 }
 
 // LoadConfig retains the anonymous source client's HTTP fallback for legacy
@@ -216,14 +217,18 @@ func (c configLoader) parseConfig(ctx context.Context, text, subURL, finalURL, d
 	}
 	// Reject unusable leaves inside the depot loop, before choosing a warehouse.
 	if len(cfg.Depots) == 0 {
-		cfg.Sites = slices.DeleteFunc(cfg.Sites, func(site Site) bool {
-			return (site.Type != SiteCMSJSON && site.Type != SiteCMSXML) || !c.vodAllowed(site.API)
-		})
+		usable := cfg.Sites[:0]
+		for _, site := range cfg.Sites {
+			if c.vodSite(&site) {
+				usable = append(usable, site)
+			}
+		}
+		cfg.Sites = usable
 		if len(cfg.Sites) == 0 {
 			return nil, ErrEmptySubscription
 		}
 		cfg.Diag.SupportedSites = len(cfg.Sites)
-		cfg.Lives, cfg.Parses = nil, nil
+		cfg.Lives = nil
 	}
 	return cfg, nil
 }
@@ -305,7 +310,8 @@ func (c configLoader) decodeConfig(ctx context.Context, text, subURL, finalURL, 
 		return cfg, nil
 	}
 
-	spiders := c.vodAllowed == nil && c.companionReady()
+	// Managed imports only inspect descriptors. Never probe or start an engine here.
+	spiders := c.vodSite != nil || c.companionReady()
 	localDir := ""
 	if allowLocal && finalURL != "" {
 		localDir = filepath.Dir(localPath(finalURL))
@@ -357,6 +363,9 @@ func (c configLoader) decodeConfig(ctx context.Context, text, subURL, finalURL, 
 		}
 		if t == SiteSpider {
 			s.Jar = firstNonEmpty(resolveSpiderRef(finalURL, string(rs.Jar)), resolveSpiderRef(finalURL, string(rc.Spider)))
+			if c.vodSite != nil && jsModuleRe.MatchString(s.API) && jsModuleRe.MatchString(s.Ext) && !strings.HasPrefix(s.Ext, "{") {
+				s.Ext = resolveSpiderRef(finalURL, s.Ext)
+			}
 		}
 		if s.Key == "" {
 			s.Key = s.API
@@ -374,14 +383,18 @@ func (c configLoader) decodeConfig(ctx context.Context, text, subURL, finalURL, 
 		if u == "" {
 			continue
 		}
-		rule := ParseRule{Name: strings.TrimSpace(string(p.Name)), Type: p.Type.v, URL: u}
+		rule := ParseRule{Name: strings.TrimSpace(string(p.Name)), Type: p.Type.v, URL: resolveRef(finalURL, u), Flags: p.Flags, Headers: parseSiteHeaders(p.Header, p.Headers)}
 		var ext struct {
 			Flag   []string        `json:"flag"`
 			Header json.RawMessage `json:"header"`
 		}
 		if len(p.Ext) > 0 && json.Unmarshal(p.Ext, &ext) == nil {
-			rule.Flags = ext.Flag
-			rule.Headers = parseHeaderValue(ext.Header)
+			if ext.Flag != nil {
+				rule.Flags = ext.Flag
+			}
+			if len(ext.Header) > 0 {
+				rule.Headers = parseHeaderValue(ext.Header)
+			}
 		}
 		cfg.Parses = append(cfg.Parses, rule)
 	}
@@ -492,6 +505,8 @@ func inferSiteTypes(sites []rawSite) {
 func inferSiteType(api string) SiteType {
 	l := strings.ToLower(api)
 	switch {
+	case strings.HasPrefix(l, "csp_"), strings.HasPrefix(l, "com.github.catvod.spider."), jsModuleRe.MatchString(l):
+		return SiteSpider
 	case strings.Contains(l, "/t4/"):
 		return SiteT4
 	case strings.Contains(l, "/xml"):
@@ -573,10 +588,13 @@ func parseSiteHeaders(primary, fallback json.RawMessage) map[string]string {
 }
 
 type rawParse struct {
-	Name flexString      `json:"name"`
-	Type flexInt         `json:"type"`
-	URL  flexString      `json:"url"`
-	Ext  json.RawMessage `json:"ext"`
+	Header  json.RawMessage `json:"header"`
+	Flags   []string        `json:"flags"`
+	Headers json.RawMessage `json:"headers"`
+	Name    flexString      `json:"name"`
+	Type    flexInt         `json:"type"`
+	URL     flexString      `json:"url"`
+	Ext     json.RawMessage `json:"ext"`
 }
 
 // flexInt accepts 1, 1.0, true, "1", "true" and null.
@@ -946,7 +964,7 @@ func resolveRef(base, ref string) string {
 	return filepath.Join(filepath.Dir(localPath(base)), filepath.FromSlash(ref))
 }
 
-var scriptPathRe = regexp.MustCompile(`(?i)\.(js|py|php)(\?|;|#|$)`)
+var scriptPathRe = regexp.MustCompile(`(?i)\.(m?js|py|php)(\?|;|#|$)`)
 
 // resolveSpiderAPI resolves a type-3 site's api when it is a path ("./x.js",
 // "/lib/x.py", "drpy/x.js"); a Java class name such as "csp_Wogg" and URLs

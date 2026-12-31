@@ -66,6 +66,10 @@ var mediaRelayWrap = defaultMediaRelayWrap
 var jsonParseGet = defaultJSONParseGet
 
 func defaultJSONParseGet(ctx context.Context, endpoint string, headers map[string]string) ([]byte, error) {
+	return fetchJSONParse(ctx, &http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{Proxy: nil, MaxConnsPerHost: 2}}, endpoint, headers)
+}
+
+func fetchJSONParse(ctx context.Context, client *http.Client, endpoint string, headers map[string]string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -74,7 +78,7 @@ func defaultJSONParseGet(ctx context.Context, endpoint string, headers map[strin
 	for k, v := range mergeHeaderMaps(headers, nil) {
 		req.Header.Set(k, v)
 	}
-	resp, err := (&http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{Proxy: nil, MaxConnsPerHost: 2}}).Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

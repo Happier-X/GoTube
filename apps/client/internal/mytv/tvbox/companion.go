@@ -1057,6 +1057,9 @@ type spiderReply struct {
 // no engine, and returns the method's JSON payload (TVBox's
 // homeContent/categoryContent/... shape).
 func (c *Client) spiderCall(ctx context.Context, site Site, method string, fields map[string]string) ([]byte, error) {
+	if c.managedSpider != nil {
+		return c.managedSpider.call(ctx, method, fields)
+	}
 	if site.IsJSSpider() {
 		return c.jsSpiders().call(ctx, site, method, fields)
 	}

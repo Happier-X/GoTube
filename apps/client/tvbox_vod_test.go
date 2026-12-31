@@ -29,7 +29,7 @@ func testVOD(t *testing.T, respond func(*http.Request) string) vodProfile {
 		res.Request = r
 		return res, nil
 	})
-	return vodProfile{t.TempDir(), c}
+	return vodProfile{dir: t.TempDir(), http: c}
 }
 
 const vodDoc = `{"sites":[{"key":"one","name":"电影","type":1,"api":"https://cms.example/api.php/provide/vod","header":{"User-Agent":"Player","Cookie":"bad","Authorization":"bad","Host":"other.example"}},{"name":"私有","type":1,"api":"https://127.0.0.1/path"},{"type":3,"api":"https://other.example/main.js"},{"type":4,"api":"https://other.example/t4"}],"spider":"https://plugins.example/bad.jar"}`
@@ -95,7 +95,7 @@ func TestVODInline(t *testing.T) {
 		sub := st.Subscriptions[0]
 		file := filepath.Join(p.dir, sub.URL)
 		data, err := readVODText(file)
-		if err != nil || strings.Contains(data, "bad") || strings.Contains(data, "main.js") || strings.Contains(data, "127.0.0.1") {
+		if err != nil || strings.Contains(data, "bad") || (raw == vodDoc && !strings.Contains(data, "main.js")) || strings.Contains(data, "127.0.0.1") {
 			t.Fatal(err, data)
 		}
 		sel, err := p.selectSub(ctx, sub, "")
@@ -153,7 +153,7 @@ func TestVODSelectAndBrowse(t *testing.T) {
 		return ""
 	})
 	sel, err := p.selectSub(ctx, tvbox.Subscription{URL: "https://lists.example/root", Name: "我的", UserAgent: "Box"}, "")
-	if err != nil || !sel.switched || len(sel.cfg.Sites) != 1 || sel.cfg.ActiveDepot != "https://lists.example/good" {
+	if err != nil || !sel.switched || len(sel.cfg.Sites) != 3 || sel.cfg.ActiveDepot != "https://lists.example/good" {
 		t.Fatal(sel, err)
 	}
 	site := sel.cfg.Sites[0]
@@ -172,15 +172,18 @@ func TestVODSelectAndBrowse(t *testing.T) {
 		t.Fatal(detail, err)
 	}
 	var selected tvbox.Episode
+	var selectedFlag string
 	tt := newTestUI(t, func() {
-		ui.Column().Children(func() { vodEpisodes(detail, ui.NewSignal(false), func(ep tvbox.Episode) { selected = ep }) })
+		ui.Column().Children(func() {
+			vodEpisodes(detail, ui.NewSignal(false), func(flag string, ep tvbox.Episode) { selectedFlag, selected = flag, ep })
+		})
 	}, 390, 844)
 	defer tt.Close()
-	if tt.Click("第一集") != nil || selected.URL != "https://cdn.example/b.m3u8" || tt.Click("线路一") != nil {
+	if tt.Click("第一集") != nil || selectedFlag != "m3u8" || selected.URL != "https://cdn.example/b.m3u8" || tt.Click("线路一") != nil {
 		t.Fatal(tt.Texts(), selected)
 	}
 	tt.Advance(time.Second)
-	if tt.Click("正片") != nil || selected.URL != "https://cdn.example/a.mp4" {
+	if tt.Click("正片") != nil || selectedFlag != "线路一" || selected.URL != "https://cdn.example/a.mp4" {
 		t.Fatal(tt.Texts())
 	}
 	video, err := vodEpisode(ctx, site, selected, "https://site.example")

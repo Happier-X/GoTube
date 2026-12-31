@@ -161,8 +161,10 @@ final class MoonScriptEngine {
             .replaceAll("(?m)^[ \\t]*import\\s*\\{\\s*net\\s*\\}\\s*from\\s*(['\"])catvod\\1[ \\t]*;?", "")
             .replaceFirst("(?m)^\\s*export\\s+default\\s+", "module.exports = ")
             .replaceAll("(?m)^\\s*export\\s+(?=(?:function|const|let|var)\\s+)", "");
+        String flag = args.optString("flag", "");
+        if ("search".equals(args.getString("op")) && !flag.matches("[1-9][0-9]*")) flag = "1";
         JSONObject input = new JSONObject().put("op", args.getString("op"))
-            .put("value", args.getString("value")).put("flag", args.optString("flag", ""))
+            .put("value", args.getString("value")).put("flag", flag)
             .put("ext", plugin.optString("ext", "")).put("siteKey", plugin.optString("siteKey", ""));
         try (Context cx = new Budget().enterContext()) {
             cx.setLanguageVersion(Context.VERSION_ES6);
@@ -213,8 +215,8 @@ final class MoonScriptEngine {
         function pdfh(html,css) { return css ? __bridge('one',html,css) : ''; }
         function pd(html,css,base) { return urljoin(base || rule.host,pdfh(html,css)); }
         var jsp = {pdfa:pdfa,pdfh:pdfh,pd:pd};
-        function __search(r,word,path,selector) {
-            if (path === undefined) path = r.searchUrl.split('**').join(encodeURIComponent(word)).split('fypage').join('1');
+        function __search(r,word,path,selector,page) {
+            if (path === undefined) path = r.searchUrl.split('**').join(encodeURIComponent(word)).split('fypage').join(page || '1');
             var base = urljoin(r.host,path), html = fetch(base);
             var fields = (selector || (!r.搜索 || r.搜索 === '*' ? r.一级 : r.搜索)).split(';');
             var json = fields[0].indexOf('json:') === 0;
@@ -303,7 +305,7 @@ final class MoonScriptEngine {
                     return (api.category || api.categoryContent).call(api,v,Number(parts[0]),true,JSON.parse(parts[1]));
                 }
                 if (p.op === 'search') return typeof api.search === 'function' ?
-                    api.search(v,false,1) : api.searchContent(v,false,'1');
+                    api.search(v,false,Number(p.flag) || 1) : api.searchContent(v,false,p.flag || '1');
                 if (p.op === 'detail') return typeof api.detail === 'function' ?
                     api.detail(v) : api.detailContent([v]);
                 if (p.op === 'play') return (typeof api.play === 'function' ?
@@ -348,7 +350,7 @@ final class MoonScriptEngine {
                         .split('fyclass').join(encodeURIComponent(value));
                     result = __search(rule,'',path,rule.一级);
                 }
-                if (p.op === 'search') result = __search(rule,value);
+                if (p.op === 'search') result = __search(rule,value,undefined,undefined,p.flag);
                 if (p.op === 'detail') result = __detail(rule,value);
                 if (p.op === 'play') result = __lazy(rule,value,p.flag);
             } else {
