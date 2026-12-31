@@ -165,7 +165,8 @@ func (a *app) bindSession(client *apiClient) {
 		client.direct = newDirectCatalog()
 	} else if runtime.GOOS == "windows" && strings.HasPrefix(client.base, "https://") {
 		client.direct = newDesktopCatalog()
-		client.direct.engine = desktopEngineForSite(client.base)
+		client.direct.desktopSite = client.base
+		client.direct.engineManager, client.direct.engine = newEngineManager(client)
 	}
 	client.onRenew = func(token string) {
 		a.win.Update(func() {
@@ -220,6 +221,9 @@ func (a *app) fullscreenBackShortcut(platform string) {
 }
 
 func (a *app) signedInRoutes() {
+	if runtime.GOOS == "windows" {
+		a.engineDialogs()
+	}
 	ui.OnCleanup(func() {
 		a.vodNav = vodNavigation{}
 		a.searchShelf = nil

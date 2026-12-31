@@ -7,7 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,6 +24,61 @@ import (
 type managedScript struct {
 	identity string
 	module   *tvbox.ManagedJS // nil for legacy scripts handled by the native adapter
+	post     []string
+}
+
+// A subscription or account alone cannot grant additional methods or modules.
+// Re-read local approvals before reusing the compiled code and its local store.
+type desktopJSGrant struct {
+	Site    string            `json:"site"`
+	SiteKey string            `json:"siteKey"`
+	Jar     string            `json:"jar"`
+	SHA256  string            `json:"sha256"`
+	Ext     string            `json:"ext"`
+	Post    []string          `json:"post"`
+	Modules map[string]string `json:"modules"`
+}
+
+func desktopJSApproval(dir, site string, p *phoneSpider) *desktopJSGrant {
+	if !filepath.IsAbs(dir) || !strings.HasPrefix(site, "https://") || p.SiteKey == "" || p.Engine != "js" || p.DevicePin || !spiderDigest.MatchString(p.SHA256) {
+		return nil
+	}
+	f, err := os.Open(filepath.Join(dir, "gotube-js.json"))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var grants []desktopJSGrant
+	raw, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
+	if err != nil || len(raw) > 1<<20 || json.Unmarshal(raw, &grants) != nil {
+		return nil
+	}
+	approved := func(raw string) bool {
+		u, err := url.Parse(raw)
+		return err == nil && u.Scheme == "https" && u.User == nil && u.Host == u.Hostname() &&
+			u.Fragment == "" && !u.ForceQuery && u.RawQuery == "" && u.String() == raw &&
+			slices.Contains(p.Hosts, u.Hostname())
+	}
+	for _, g := range grants {
+		if g.Site != site || g.SiteKey != p.SiteKey || g.Jar != p.Jar || g.SHA256 != p.SHA256 || g.Ext != p.Ext {
+			continue
+		}
+		if len(g.Modules) > 32 || len(g.Post) > 32 {
+			return nil
+		}
+		for raw, pin := range g.Modules {
+			if !approved(raw) || raw == p.Jar || !spiderDigest.MatchString(pin) {
+				return nil
+			}
+		}
+		for _, raw := range g.Post {
+			if !approved(raw) {
+				return nil
+			}
+		}
+		return &g
+	}
+	return nil
 }
 
 func managedScriptEngine(engine string) bool {
@@ -52,15 +111,24 @@ func newDesktopCatalog() *directCatalog {
 	return d
 }
 
-var moduleExport = regexp.MustCompile(`\bexport\s+default\b`)
+var moduleExport = regexp.MustCompile(`\bexport\s+(?:default\b|\{[^}]*\bas\s+default\b)`)
 
 // Desktop has no Android bridge. Give classic sources the same method
 // aliases without handing script code a filesystem or a Node module loader.
 func desktopModule(source string) string {
-	return `const module={exports:{}},exports=module.exports;
+	return `import __gotubeCatvod from "catvod";
+const module={exports:{}},exports=module.exports;
+function require(name) {
+ if(name==="catvod") return __gotubeCatvod;
+ throw Error("unsupported module");
+}
 ` + source + `
-const api=typeof __jsEvalReturn==="function"?__jsEvalReturn():module.exports;
-export default typeof api==="function"||Object.keys(api).length?api:{
+export default (() => {
+ if(typeof __jsEvalReturn==="function") return __jsEvalReturn();
+ const api=module.exports;
+ if(api && api.default) return api.default;
+ if(api!==exports || Object.keys(api).length) return api;
+ return {
  init:typeof init==="function"?init:undefined,
  home:typeof home==="function"?home:undefined,
  homeContent:typeof homeContent==="function"?homeContent:undefined,
@@ -75,11 +143,19 @@ export default typeof api==="function"||Object.keys(api).length?api:{
  action:typeof action==="function"?action:undefined,
  play:typeof play==="function"?play:undefined,
  playerContent:typeof playerContent==="function"?playerContent:undefined
-};`
+ };
+})();`
 }
 
 func (d *directCatalog) loadScript(ctx context.Context, p *cmsPlan, s cmsSite) (*managedScript, error) {
 	identity := s.cacheIdentity()
+	var grant *desktopJSGrant
+	if d.desktop && d.desktopSite != "" {
+		grant = desktopJSApproval(desktopGrantDir(), d.desktopSite, s.Plugin)
+		if grant != nil {
+			identity = phoneKey(identity, grant)
+		}
+	}
 	d.mu.Lock()
 	cached := d.scripts[s.Key]
 	current := p != nil && d.plan == p
@@ -108,7 +184,11 @@ func (d *directCatalog) loadScript(ctx context.Context, p *cmsPlan, s cmsSite) (
 		source = desktopModule(source)
 	}
 	if d.desktop || moduleExport.MatchString(source) {
-		entry.module, err = tvbox.CompileManagedJS(tvbox.Site{Type: tvbox.SiteSpider, Key: s.Key, Name: s.Name, API: plugin.Jar, Ext: plugin.Ext}, strings.TrimPrefix(source, "\ufeff"))
+		var imports map[string]string
+		if grant != nil {
+			entry.post, imports = grant.Post, grant.Modules
+		}
+		entry.module, err = tvbox.CompileManagedJSWithImports(tvbox.Site{Type: tvbox.SiteSpider, Key: s.Key, Name: s.Name, API: plugin.Jar, Ext: plugin.Ext}, strings.TrimPrefix(source, "\ufeff"), imports)
 		if err != nil {
 			return nil, spiderIssue("script")
 		}
@@ -143,6 +223,7 @@ type scriptTransport struct {
 	d      *directCatalog
 	plan   *cmsPlan
 	hosts  []string
+	post   []string
 	calls  atomic.Int32
 	denied atomic.Bool
 }
@@ -155,13 +236,34 @@ func (t *scriptTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	t.d.mu.Lock()
 	current := t.plan != nil && t.d.plan == t.plan
 	t.d.mu.Unlock()
-	if !current || r.Method != "GET" || u.Scheme != "https" || u.User != nil || u.Port() != "" || !slices.Contains(t.hosts, strings.ToLower(u.Hostname())) || t.calls.Add(1) > 5 {
+	if !current || u.Scheme != "https" || u.User != nil || u.Port() != "" || !slices.Contains(t.hosts, strings.ToLower(u.Hostname())) || t.calls.Add(1) > 5 {
 		t.denied.Store(true)
 		return nil, spiderIssue("denied")
 	}
-	clean, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+	var body io.Reader
+	var contentType string
+	if r.Method != http.MethodGet {
+		var err error
+		contentType, _, err = mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || r.Method != http.MethodPost || !slices.Contains(t.post, u.String()) || r.Body == nil ||
+			(contentType != "application/json" && contentType != "application/x-www-form-urlencoded") {
+			t.denied.Store(true)
+			return nil, spiderIssue("denied")
+		}
+		const limit = 64 << 10
+		data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+		if err != nil || len(data) > limit || (contentType == "application/json" && !json.Valid(data)) {
+			t.denied.Store(true)
+			return nil, spiderIssue("denied")
+		}
+		body = bytes.NewReader(data)
+	}
+	clean, err := http.NewRequestWithContext(r.Context(), r.Method, u.String(), body)
 	if err != nil {
 		return nil, err
+	}
+	if contentType != "" {
+		clean.Header.Set("Content-Type", contentType)
 	}
 	res, err := t.d.http.Do(clean)
 	if err != nil {
@@ -190,7 +292,7 @@ func (d *directCatalog) runManagedScript(ctx context.Context, p *cmsPlan, s cmsS
 	if entry.module == nil {
 		return d.runSpider(ctx, *s.Plugin, op, value, flag)
 	}
-	tr := &scriptTransport{d: d, plan: p, hosts: s.Plugin.Hosts}
+	tr := &scriptTransport{d: d, plan: p, hosts: s.Plugin.Hosts, post: entry.post}
 	ctx, cancel := context.WithTimeout(ctx, 5500*time.Millisecond)
 	defer cancel()
 	result, err := entry.module.Invoke(ctx, &http.Client{Transport: tr}, op, value, flag)

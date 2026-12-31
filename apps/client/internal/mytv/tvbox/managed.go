@@ -345,14 +345,22 @@ func OpenLocalEngine(dir string) *LocalEngine {
 	if strings.TrimSpace(dir) == "" {
 		return nil
 	}
-	c := New(Config{})
-	c.localEngineOnly = true
-	c.companionHTTP().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	status := c.ConfigureCompanion(dir, "", "")
+	l, c := NewManagedEngine(dir)
+	status := c.CompanionStatus()
 	if !status.Installed || status.JavaPath == "" {
 		return nil
 	}
-	return &LocalEngine{client: c}
+	return l
+}
+
+// NewManagedEngine binds management and playback to the same local process,
+// including the first launch after installation.
+func NewManagedEngine(dir string) (*LocalEngine, *Client) {
+	c := New(Config{})
+	c.localEngineOnly = true
+	c.companionHTTP().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	c.ConfigureCompanion(dir, "", "")
+	return &LocalEngine{client: c}, c
 }
 func (l *LocalEngine) Close() error { return l.client.Close() }
 func (l *LocalEngine) Invoke(ctx context.Context, site Site, op, value, flag string) (string, error) {
@@ -378,8 +386,10 @@ func (l *LocalEngine) Invoke(ctx context.Context, site Site, op, value, flag str
 	default:
 		return "", errEnvelope
 	}
-	u, parseErr := url.Parse(site.Jar)
-	if site.Type != SiteSpider || !strings.HasPrefix(site.API, "csp_") || parseErr != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	jar := strings.HasPrefix(site.API, "csp_") && engineAsset(site.Jar)
+	drpy := site.Jar == "" && engineAsset(site.API) && strings.HasSuffix(site.API, "/drpy2.js") &&
+		site.Ext == strings.TrimSuffix(site.API, "drpy2.js")+"rule.js"
+	if site.Type != SiteSpider || !(jar || drpy) {
 		return "", errEnvelope
 	}
 	reply, err := l.client.spiderCall(ctx, site, method, f)
@@ -387,4 +397,10 @@ func (l *LocalEngine) Invoke(ctx context.Context, site Site, op, value, flag str
 		return "", errEnvelope
 	}
 	return string(reply), nil
+}
+
+func engineAsset(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != "" &&
+		u.User == nil && !u.ForceQuery && u.RawQuery == "" && u.Fragment == ""
 }

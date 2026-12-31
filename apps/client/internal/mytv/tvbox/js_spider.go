@@ -3,10 +3,12 @@ package tvbox
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -44,13 +46,25 @@ const (
 // runtime of its own that ends with the call, reads files only for a local
 // subscription and only in its folder, and reaches public addresses only.
 type jsSpiders struct {
-	pinned bool // GoTube: resolve only the reviewed entry and built-in catvod module
-	c      *Client
-	public *http.Transport // dials public addresses only
+	pinned  bool // GoTube: load only the reviewed entry, catvod and explicitly pinned imports
+	imports map[string]string
+	c       *Client
+	public  *http.Transport // dials public addresses only
 
 	mu      sync.Mutex
 	modules map[string]*moejs.Module     // compiled, until a config loads
 	stored  map[string]map[string]string // ENV and local, by site
+}
+
+// CompileManagedJSWithImports binds optional module digests to this entry only.
+// Imported text shares the caller's HTTPS transport, time and request budget.
+func CompileManagedJSWithImports(site Site, source string, imports map[string]string) (*ManagedJS, error) {
+	m, err := CompileManagedJS(site, source)
+	if err != nil {
+		return nil, err
+	}
+	m.engine.imports = maps.Clone(imports)
+	return m, nil
 }
 
 func (c *Client) jsSpiders() *jsSpiders {
@@ -235,12 +249,16 @@ func (j *jsSpiders) resolve(ctx context.Context, client *http.Client, site Site,
 	if module != nil {
 		return module, nil
 	}
-	if j.pinned {
+	digest := j.imports[key]
+	if j.pinned && (digest == "" || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery) {
 		return nil, errors.New("unapproved script module")
 	}
 	source, err := jsSource(ctx, client, site.LocalDir, u)
 	if err != nil {
 		return nil, fmt.Errorf("tvbox: 加载 JS 模块 %s 失败：%w", u, err)
+	}
+	if j.pinned && fmt.Sprintf("%x", sha256.Sum256([]byte(source))) != digest {
+		return nil, errors.New("script module digest mismatch")
 	}
 	if module, err = moejs.Compile(u.String(), source); err != nil {
 		return nil, err
@@ -492,7 +510,7 @@ var jsHost = sync.OnceValues(func() (*moejs.Script, error) {
   const localKey = (a, b) => "local:" + text(a) + (b === undefined ? "" : "\0" + text(b));
   const quiet = () => {};
   Object.assign(globalThis, {
-    http, pdfa, pdfh,
+    http, req:http, pdfa, pdfh,
     net: {http, req:http, getCookie: () => "", setCookie: () => false},
     console: {log: quiet, info: quiet, warn: quiet, error: quiet, debug: quiet},
     ENV: {
@@ -507,7 +525,7 @@ var jsHost = sync.OnceValues(func() (*moejs.Script, error) {
     },
   });
   (async () => {
-    let spider = (await import(entry)).default;
+    let spider = await (await import(entry)).default;
     if (typeof spider === "function") {
       spider = /^class[\s{]/.test(Function.prototype.toString.call(spider)) ? new spider() : await spider();
     }
@@ -526,5 +544,7 @@ var jsHost = sync.OnceValues(func() (*moejs.Script, error) {
 // jsCatvod is the module class-style spiders import their base from.
 var jsCatvod = sync.OnceValues(func() (*moejs.Module, error) {
 	return moejs.Compile("catvod", `export class Spider {}
-export const net = {req: (url, options) => globalThis.net.http(url, options)};`)
+export const net = globalThis.net;
+export const http = net.http, req = net.req;
+export default { Spider, net, http, req };`)
 })

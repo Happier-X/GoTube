@@ -32,14 +32,28 @@ type desktopEngine struct {
 	mu         sync.RWMutex
 	root, site string
 	grants     map[desktopGrant]bool
+	drpy       map[desktopGrant]map[string]string
 	urls       map[string]string
 	rpc        *tvbox.LocalEngine
+	manager    *engineManager
 	server     *http.Server
 	closed     bool
 }
 
 func desktopEngineForSite(site string) *desktopEngine {
 	root := os.Getenv("GOTUBE_T3_DIR")
+	engine := readDesktopGrants(site, root)
+	if engine == nil {
+		return nil
+	}
+	engine.rpc = tvbox.OpenLocalEngine(root)
+	if engine.rpc == nil {
+		return nil
+	}
+	return engine
+}
+
+func readDesktopGrants(site, root string) *desktopEngine {
 	if !filepath.IsAbs(root) || filepath.VolumeName(root) == "" || len(root) < 3 || root[1] != ':' {
 		return nil
 	}
@@ -62,15 +76,11 @@ func desktopEngineForSite(site string) *desktopEngine {
 	if len(engine.grants) == 0 {
 		return nil
 	}
-	engine.rpc = tvbox.OpenLocalEngine(root)
-	if engine.rpc == nil {
-		return nil
-	}
 	return engine
 }
 
 func (e *desktopEngine) allowed(p phoneSpider) bool {
-	return e != nil && p.Engine == "" && !p.DevicePin && spiderDigest.MatchString(p.SHA256) &&
+	return e != nil && (e.manager == nil || e.manager.ready()) && p.Engine == "" && !p.DevicePin && spiderDigest.MatchString(p.SHA256) &&
 		e.grants[desktopGrant{e.site, p.SiteKey, p.Spider, p.SHA256, p.Ext}]
 }
 
@@ -96,6 +106,18 @@ func (e *desktopEngine) archive(p phoneSpider) (string, error) {
 	if err != nil || len(data) == 0 || len(data) > 8<<20 || hex.EncodeToString(sum[:]) != p.SHA256 {
 		return "", spiderIssue("digest")
 	}
+	base, err := e.serveLocked()
+	if err != nil {
+		return "", err
+	}
+	route := "/" + rand.Text() + "/" + p.SHA256 + ".jar"
+	e.assetLocked(route, "application/java-archive", data)
+	uri := base + route
+	e.urls[p.SHA256] = uri
+	return uri, nil
+}
+
+func (e *desktopEngine) serveLocked() (string, error) {
 	if e.server == nil {
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
@@ -104,20 +126,20 @@ func (e *desktopEngine) archive(p phoneSpider) (string, error) {
 		e.server = &http.Server{Addr: ln.Addr().String(), Handler: http.NewServeMux(), ReadHeaderTimeout: 3 * time.Second, IdleTimeout: 20 * time.Second}
 		go func() { _ = e.server.Serve(ln) }()
 	}
-	route := "/" + rand.Text() + "/" + p.SHA256 + ".jar"
+	return "http://" + e.server.Addr, nil
+}
+
+func (e *desktopEngine) assetLocked(route, mime string, data []byte) {
 	host := e.server.Addr
 	e.server.Handler.(*http.ServeMux).HandleFunc("GET "+route, func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host || r.Header.Get("Origin") != "" {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "application/java-archive")
+		w.Header().Set("Content-Type", mime)
 		w.Header().Set("Cache-Control", "no-store")
-		http.ServeContent(w, r, "spider.jar", time.Time{}, bytes.NewReader(data))
+		http.ServeContent(w, r, route, time.Time{}, bytes.NewReader(data))
 	})
-	uri := "http://" + host + route
-	e.urls[p.SHA256] = uri
-	return uri, nil
 }
 
 func (e *desktopEngine) invoke(ctx context.Context, p phoneSpider, op, value, flag string) (string, error) {

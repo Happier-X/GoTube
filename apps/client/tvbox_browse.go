@@ -266,7 +266,9 @@ func (a *app) boxBrowse() {
 	}
 	load(boxQuery{})
 	content := func() {
-		if a.api.direct != nil && a.api.direct.engine != nil {
+		if a.api.direct != nil && a.api.direct.engineManager != nil {
+			a.engineControls(a.api.direct.engineManager)
+		} else if a.api.direct != nil && a.api.direct.engine != nil {
 			ui.Text("本机 T3 引擎已配置，仅加载本机授权的 JAR").Style(mutedStyle)
 		}
 		ui.Button("网盘登录与分享播放").Style(touchStyle).OnClick(func() { a.router.Push("/drive-companion") })

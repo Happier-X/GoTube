@@ -1424,7 +1424,7 @@ func (c *Client) spiderResult(ctx context.Context, site Site, method string, fie
 
 // officialEngine reads the manifest entry for this platform.
 func (c *Client) officialEngine(ctx context.Context) (enginePackage, error) {
-	data, _, err := c.do(ctx, http.MethodGet, engineManifestURL, nil, nil, DefaultUserAgent, 1<<20)
+	data, _, err := c.sendNoDowngrade(ctx, http.MethodGet, engineManifestURL, nil, "", nil, DefaultUserAgent, 1<<20)
 	if err != nil {
 		return enginePackage{}, fmt.Errorf("tvbox: 读取安卓源引擎下载信息失败：%w", err)
 	}
@@ -1492,12 +1492,20 @@ func (c *Client) InstallCompanion(ctx context.Context, source string, onProgress
 	}
 	source = strings.TrimSpace(source)
 	wantSum := ""
-	if source == "" {
+	if source == "" || c.localEngineOnly {
 		p, err := c.officialEngine(ctx)
 		if err != nil {
 			return c.CompanionStatus(), err
 		}
-		source, wantSum = p.URL, strings.ToLower(p.SHA256)
+		if source == "" {
+			source = p.URL
+			if c.localEngineOnly && !strings.HasPrefix(source, "https://") {
+				return c.CompanionStatus(), errors.New("引擎下载需要 HTTPS")
+			}
+		} else if !filepath.IsAbs(source) || !strings.EqualFold(filepath.Ext(source), ".zip") {
+			return c.CompanionStatus(), errors.New("请选择本机 zip 文件")
+		}
+		wantSum = strings.ToLower(p.SHA256)
 	}
 	parent := filepath.Dir(target)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
@@ -1505,7 +1513,7 @@ func (c *Client) InstallCompanion(ctx context.Context, source string, onProgress
 	}
 
 	zipPath := localPath(source)
-	if isHTTP(source) {
+	if isHTTP(source) || c.localEngineOnly {
 		f, err := os.CreateTemp(parent, ".engine-download-*.zip")
 		if err != nil {
 			return c.CompanionStatus(), err
@@ -1513,7 +1521,13 @@ func (c *Client) InstallCompanion(ctx context.Context, source string, onProgress
 		zipPath = f.Name()
 		defer os.Remove(zipPath)
 		sum := sha256.New()
-		err = c.downloadTo(ctx, source, io.MultiWriter(f, sum), onProgress)
+		dst := io.MultiWriter(f, sum)
+		if isHTTP(source) {
+			err = c.downloadTo(ctx, source, dst, onProgress)
+		} else {
+			// Extract the verified copy, never reopen a mutable user-selected path.
+			err = copyEngineArchive(ctx, source, dst, onProgress)
+		}
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}
@@ -1592,8 +1606,36 @@ func (c *Client) InstallCompanion(ctx context.Context, source string, onProgress
 	if !st.Installed {
 		return st, fmt.Errorf("tvbox: 安装后未在 %s 找到 %s", st.EngineDir, companionJar)
 	}
-	m.startUnidbgRepair(target)
+	if !c.localEngineOnly {
+		m.startUnidbgRepair(target)
+	}
 	return st, nil
+}
+
+func copyEngineArchive(ctx context.Context, source string, dst io.Writer, progress func(int64, int64)) error {
+	src, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	info, err := src.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxCompanionZipBytes {
+		return errors.New("无效的引擎安装包")
+	}
+	for done := int64(0); done < info.Size(); {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := io.CopyN(dst, src, min(1<<20, info.Size()-done))
+		if err != nil {
+			return err
+		}
+		done += n
+		if progress != nil {
+			progress(done, info.Size())
+		}
+	}
+	return nil
 }
 
 func (c *Client) downloadTo(ctx context.Context, src string, w io.Writer, onProgress func(done, total int64)) error {
@@ -1602,12 +1644,19 @@ func (c *Client) downloadTo(ctx context.Context, src string, w io.Writer, onProg
 		return fmt.Errorf("tvbox: 下载地址无效：%w", err)
 	}
 	req.Header.Set("User-Agent", DefaultUserAgent)
-	resp, err := (&http.Client{Transport: netproxy.WithReleaseMirror(c.tr)}).Do(req)
+	client := &http.Client{Transport: netproxy.WithReleaseMirror(c.tr)}
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 || via[0].URL.Scheme == "https" && next.URL.Scheme != "https" {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("tvbox: 下载 T3 引擎失败：%w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("tvbox: 下载 T3 引擎失败：%w", newStatusError(resp, req))
 	}
 	total := resp.ContentLength

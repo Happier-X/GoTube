@@ -260,7 +260,7 @@ T4 由 GoTube 服务端请求。首页使用 `filter=true`，搜片使用 `quick
 - DRPY 的 CSS 搜索直接在原文档中提取字段，支持表格行和单元格。JSON 搜索保留明确提供的四位年份和豆瓣编号，便于换源核对。手机直连和插件返回的 JSON 列表中，个别记录字段类型错误时仍会尝试读取其他记录。列表整体格式损坏时会报告解析失败。
 - DRPY 支持 searchUrl 关键词替换、基础 CSS 或 JSON 列表、二级星号单集和多线路列表。JSON 列表支持 $.data.items[*] 这样的嵌套路径，以及 images[0].src 这样的字段索引，不支持任意 JSONPath 表达式。支持 tabs、带 #id 的 lists、tab_text、list_text 和 list_url，最多读取 16 条线路，播放器使用有效分集最多的一条。搜索最多检查 100 条候选记录，跳过无效链接。分集列表单独解析，每条线路最多 1000 集，整份回复仍受 192 KiB 限制。lazy 支持 js: 字符串和同步函数。支持使用 class_name、class_url 的静态分类，一级列表和简单的分类模板，不提供完整 drpy2 环境。
 - Android 的传统脚本和 DRPY 使用 Rhino，每次调用重新初始化。使用 `export default` 的 JS 模块由 MyDouyin 的 moejs 引擎在客户端 Go 进程内执行，未使用 Android 进程隔离。只应授权可信脚本。编译结果和插件写入的 local 数据可在同一账号会话的同一片源内复用，退出账号或撤销配置后失效。
-- 脚本只允许向已授权域名发送 HTTPS GET，每次调用最多 5 次，每次响应上限 192 KiB。脚本指定的请求头不会转发。依赖登录、POST、自定义请求头、外部模块、定时器、外部事件循环或二次嗅探的规则需另配运行服务。
+- 内置脚本默认只向已授权域名发送 HTTPS GET，每次调用最多 5 次，每次响应上限 192 KiB。脚本指定的请求头不会转发。Windows 可额外授权 [固定模块和指定地址的 POST](./tvbox-js.md)，或配置[独立的本机引擎与完整 drpy2 宿主](../apps/client/WINDOWS.md)。Android 可通过站点绑定的独立服务使用其他运行环境。
 
 ### 服务器无法下载插件时
 
@@ -286,6 +286,8 @@ java -cp "build/js-check;build/js-check/*" dev.mygo.ScriptProbe
 手机端参考了 [MyDouyin 的 Android 插件加载](https://github.com/margbug01/MyDouyin/blob/main/tv/android/app/src/main/java/dev/margbug/mydouyin/tv/core/LocalSpider.kt) 和 [调用状态管理](https://github.com/margbug01/MyDouyin/blob/main/internal/tvbox/android_spider.go)。GoTube 在隔离进程中先调用可选的静态 `Init.init(Context/Application)`，再构造爬虫、设置原订阅的 `siteKey` 并调用实例初始化。插件需要原生库、长期持久化状态、额外联网方式时仍可能无法运行。 插件可以通过类加载器读取包内普通资源。缺少全局 Init 的插件可以使用客户端提供的上下文。自动添加订阅时，如果插件包同时带有 assets 下的 .guard 文件和原生库，会跳过以 Guard 结尾的入口，保留可用的普通入口。已导入的插件只有在全局初始化和构造函数都报告缺少原生库时，才会在当前配置中跳过同包的其他 Guard 入口。普通初始化错误只影响当前入口。
 
 ## 为网页端或不兼容的规则配置独立服务
+
+仓库提供 [Python、PHP、Node.js 与 drpy2 服务](../apps/tvbox-runtime/README.md)，兼容以下两种查询格式。绑定后的片源可通过 GoTube 站点在 Android、Windows 和网页端使用。手机无需安装脚本解释器。
 
 在隔离环境中部署并审核相应规则。为每个源准备一个固定接口，限制服务可访问的网络和文件，避免挂载主站配置、密钥或 Docker 套接字。不要将服务管理接口暴露到公网。
 

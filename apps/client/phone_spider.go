@@ -438,7 +438,9 @@ func (d *directCatalog) invokeSpider(ctx context.Context, p *cmsPlan, s cmsSite,
 	}
 	var data string
 	var err error
-	if s.Plugin.Engine == "js" || d.desktop && s.Plugin.Engine == "drpy" {
+	if d.desktop && d.engine.fullDrpy(*s.Plugin) {
+		data, err = d.engine.invokeDrpy(ctx, *s.Plugin, op, value, flag)
+	} else if s.Plugin.Engine == "js" || d.desktop && s.Plugin.Engine == "drpy" {
 		data, err = d.runManagedScript(ctx, p, s, op, value, flag)
 	} else if d.desktop {
 		data, err = d.engine.invoke(ctx, *s.Plugin, op, value, flag)
