@@ -270,6 +270,7 @@ func (a *app) boxBrowse() {
 			ui.Text("本机 T3 引擎已配置，仅加载本机授权的 JAR").Style(mutedStyle)
 		}
 		ui.Button("点播订阅与批量导入").Style(touchStyle).OnClick(func() { a.router.Push("/tvbox-vod") })
+		ui.Button("网盘登录与分享播放").Style(touchStyle).OnClick(func() { a.router.Push("/drive-companion") })
 		ui.Button("OpenList / WebDAV 媒体库").Style(touchStyle).OnClick(func() { a.router.Push("/tvbox-library") })
 		ui.Button("重新加载片源").Style(touchStyle).Disabled(t.busy).OnClick(func() { load(boxQuery{}) })
 		t.feedback()

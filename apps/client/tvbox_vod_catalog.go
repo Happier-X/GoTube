@@ -126,6 +126,9 @@ func (m *vodManager) catalog(sel *vodSelection) {
 	detail := ui.NewSignal[*vodFilm](nil)
 	search := vodSearchView{ui.NewSignal(""), ui.NewSignal[*vodSearchResult](nil), ui.NewSignal[*searchGroup](nil)}
 	video := ui.NewSignal[*libraryPlayback](nil)
+	share := ui.NewSignal(driveShare{})
+	driveFile := ui.NewSignal("")
+	route := ui.NewSignal(0)
 	var recovery *vodRecovery
 	var prefs settings
 	var resume int64
@@ -146,7 +149,12 @@ func (m *vodManager) catalog(sel *vodSelection) {
 		m.run(20*time.Second, func(ctx context.Context) (func(), error) {
 			settings := store.loadSettings()
 			d, err := m.profile.film(ctx, h)
-			return func() { prefs = settings; d.alternatives = alternatives; detail.Set(d) }, err
+			return func() {
+				prefs = settings
+				d.alternatives = alternatives
+				route.Set(tvbox.PickDefaultRoute(d.detail.Routes, ""))
+				detail.Set(d)
+			}, err
 		})
 	}
 	advance := func(start func() *vodRecovery) {
@@ -157,6 +165,15 @@ func (m *vodManager) catalog(sel *vodSelection) {
 				session = start()
 			}
 			v, err := session.next(ctx, m.profile, base)
+			var fallback driveShare
+			if errors.As(err, &fallback) {
+				return func() {
+					if ctx.Err() != context.Canceled {
+						share.Set(fallback)
+						t.status.Set("当前分集需要在网盘中打开")
+					}
+				}, nil
+			}
 			return func() {
 				if ctx.Err() == nil {
 					recovery = session
@@ -171,10 +188,15 @@ func (m *vodManager) catalog(sel *vodSelection) {
 			return
 		}
 		resume = 0
+		share.Set(driveShare{})
 		st, auto := *m.state.Peek(), !prefs.DisableAutoSource
 		advance(func() *vodRecovery { return newVODRecovery(st, d, flag, ep, auto) })
 	}
 	ui.Dynamic(func() {
+		if path := driveFile.Get(); path != "" {
+			t.a.selectedDrivePlayer(driveFile, path, "返回选集")
+			return
+		}
 		if v := video.Get(); v != nil {
 			chrome := androidPlayback{title: v.title, subtitles: ui.NewSignalFunc([]subtitleCue(nil), nil), subtitleDelay: ui.NewSignal(int64(0))}
 			line := recovery.current
@@ -220,12 +242,29 @@ func (m *vodManager) catalog(sel *vodSelection) {
 				if sel == nil {
 					back = "返回片源列表"
 				}
-				ui.Button(back).Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); detail.Set(nil) })
+				ui.Button(back).Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); share.Set(driveShare{}); recovery = nil; detail.Set(nil) })
 				ui.Text(d.hit.source.sel.sub.Name + " · " + d.hit.source.page.site.Name).Style(mutedStyle)
+				ui.Dynamic(func() {
+					target := share.Get()
+					if target.link == "" {
+						return
+					}
+					ui.Text(target.provider + "分享可能需要登录。打开时会一并发送链接内的提取码。").Style(mutedStyle)
+					t.a.driveTargetButtons(target, true, func() bool { return !t.busy.Peek() && share.Peek() == target && detail.Peek() == d }, driveFile)
+					if runtime.GOOS == "windows" {
+						t.a.pickDriveFileButton(driveFile)
+					}
+				})
 				if !prefs.DisableAutoSource {
 					ui.Text("自动换源已开启。播放失败时可按片名搜索本机其他订阅，匹配同一集继续播放。").Style(mutedStyle)
 				}
-				vodEpisodes(d.detail, t.busy, func(flag string, ep tvbox.Episode) { play(d, flag, ep) })
+				vodEpisodes(d.detail, t.busy, route, func() {
+					share.Set(driveShare{})
+					t.status.Set("")
+					recovery = nil
+				}, func(home driveShare) {
+					t.a.driveTargetButtons(home, false, func() bool { return !t.busy.Peek() && detail.Peek() == d }, driveFile)
+				}, func(flag string, ep tvbox.Episode) { play(d, flag, ep) })
 				return
 			}
 			if sel == nil {
@@ -339,7 +378,7 @@ func vodItems(p *vodPage, query *ui.Signal[string], busy *ui.Signal[bool], load 
 	})
 }
 
-func vodEpisodes(d *tvbox.VodDetail, busy *ui.Signal[bool], play func(string, tvbox.Episode)) {
+func vodEpisodes(d *tvbox.VodDetail, busy *ui.Signal[bool], route *ui.Signal[int], changed func(), login func(driveShare), play func(string, tvbox.Episode)) {
 	ui.Text(d.Vod.Title).Style(titleStyle)
 	if d.Vod.Content != "" {
 		ui.Text(truncateRunes(d.Vod.Content, 300)).Style(mutedStyle)
@@ -348,14 +387,25 @@ func vodEpisodes(d *tvbox.VodDetail, busy *ui.Signal[bool], play func(string, tv
 		ui.Text("此影片暂无可用线路").Style(mutedStyle)
 		return
 	}
-	route := ui.NewSignal(tvbox.PickDefaultRoute(d.Routes, ""))
 	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Overflow(s.ScrollX)).Children(func() {
 		for i, r := range d.Routes {
-			ui.Button(r.Flag).Style(touchStyle, s.When(func() bool { return route.Get() == i }, s.TextColor(s.Palette.Accent))).Disabled(busy).OnClick(func() { route.Set(i) })
+			ui.Button(r.Flag).Style(touchStyle, s.When(func() bool { return route.Get() == i }, s.TextColor(s.Palette.Accent))).Disabled(busy).OnClick(func() {
+				if route.Peek() != i {
+					changed()
+					route.Set(i)
+				}
+			})
 		}
 	})
 	ui.Dynamic(func() {
 		r := d.Routes[route.Get()]
+		if len(r.Episodes) == 0 {
+			ui.Text("该线路暂无分集，请尝试其他线路。").Style(mutedStyle)
+		}
+		if home, ok := driveHomeForLine(r.Flag); ok {
+			ui.Text("可登录网盘官网查看文件，登录状态仅用于官网。").Style(mutedStyle)
+			login(home)
+		}
 		vodRows(r.Episodes, func(ep tvbox.Episode) {
 			ui.Button(ep.Name).Style(touchStyle).Disabled(busy).OnClick(func() { play(r.Flag, ep) })
 		})

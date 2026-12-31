@@ -154,6 +154,7 @@ func (p vodProfile) resolveEpisode(ctx context.Context, cfg *tvbox.LoadedConfig,
 // Keep the untried qualities and parsers for this episode only. A player
 // failure can then advance without calling playerContent a second time.
 type vodResolver struct {
+	share   driveShare
 	page    vodPage
 	ep      tvbox.Episode
 	input   string
@@ -196,6 +197,7 @@ func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig
 		}
 	}
 	r := &vodResolver{page: q, ep: ep, headers: headers, reply: reply}
+	r.rememberShare(reply)
 	clean, extra := splitInlineHeaders(reply.urls[0])
 	// T4 and playerContent explicitly indicate when the returned URL needs
 	// parsing. A signed media endpoint may have no filename extension.
@@ -203,7 +205,12 @@ func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig
 	if !reply.needsParse && !strings.HasPrefix(reply.playURL, "json:") && (!cmsPage || pickBoxParse(rules, flag, "") == nil) {
 		return r, nil
 	}
-	if _, share := parseDriveShare(clean); share || (!cmsMediaURL(clean) && !cmsID.MatchString(clean)) {
+	if _, share := parseDriveShare(clean); share {
+		// Never submit an extraction code to a generic parser or play a web page.
+		r.reply = playbackReply{}
+		return r, nil
+	}
+	if !cmsMediaURL(clean) && !cmsID.MatchString(clean) {
 		return nil, errVODParse
 	}
 	r.input, r.reply = clean, playbackReply{}
@@ -228,6 +235,12 @@ func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig
 	return r, nil
 }
 
+func (r *vodResolver) rememberShare(reply playbackReply) {
+	if r.share.link == "" {
+		r.share, _ = reply.shareError().(driveShare)
+	}
+}
+
 func (r *vodResolver) next(ctx context.Context, p vodProfile, base string, seen map[string]bool) (*libraryPlayback, error) {
 	if r.page.grant != nil {
 		old := r.page.grant
@@ -250,6 +263,7 @@ func (r *vodResolver) next(ctx context.Context, p vodProfile, base string, seen 
 				continue
 			}
 			reply, ok := decodePlayback(data)
+			r.rememberShare(reply)
 			if !ok || reply.needsParse {
 				continue
 			}

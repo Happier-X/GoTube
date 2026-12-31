@@ -175,7 +175,7 @@ func TestVODSelectAndBrowse(t *testing.T) {
 	var selectedFlag string
 	tt := newTestUI(t, func() {
 		ui.Column().Children(func() {
-			vodEpisodes(detail, ui.NewSignal(false), func(flag string, ep tvbox.Episode) { selectedFlag, selected = flag, ep })
+			vodEpisodes(detail, ui.NewSignal(false), ui.NewSignal(tvbox.PickDefaultRoute(detail.Routes, "")), func() {}, func(driveShare) {}, func(flag string, ep tvbox.Episode) { selectedFlag, selected = flag, ep })
 		})
 	}, 390, 844)
 	defer tt.Close()

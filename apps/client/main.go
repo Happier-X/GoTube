@@ -330,6 +330,8 @@ func (a *app) signedInRoutes() {
 			a.androidPlaybackWhileVisible(r.Path(), func() { a.subpage("网盘播放", a.driveWatch) })
 		case runtime.GOOS == "android" && r.Match("/drive-video"):
 			a.androidPlaybackWhileVisible(r.Path(), func() { a.subpage("网盘与本机视频", a.driveVideos) })
+		case r.Match("/drive-companion"):
+			ui.Show(r.Active, func() { a.subpage("网盘伴侣", a.driveCompanion) })
 		case runtime.GOOS == "android" && r.Match("/phone-downloads"):
 			a.androidPlaybackWhileVisible(r.Path(), func() { a.subpage("本机下载", func() { a.phoneDownloads("") }) })
 		case runtime.GOOS == "android" && r.Match("/downloads"):

@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.*
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.webkit.ProfileStore
@@ -95,7 +96,14 @@ internal class MoonDriveCompanion : Activity() {
         })
         layout.addView(status)
         val play = Button(this).apply { text = "用 GoTube 播放当前视频" }
-        layout.addView(play)
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        layout.addView(actions)
+        fun action(label: String, run: () -> Unit) {
+            actions.addView(Button(this).apply {
+                text = label
+                setOnClickListener { run() }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
         setContentView(layout)
         runCatching {
             if (!initialized) {
@@ -149,6 +157,34 @@ internal class MoonDriveCompanion : Activity() {
                     status.text = "本机伴侣 · " + android.net.Uri.parse(url).host
                 }
             }
+            // Keep sign-in and the original share in this isolated profile.
+            // Never accept a login destination or callback from the feed.
+            val home = MoonDriveTarget.home(provider)
+            action("官网登录") { web.loadUrl(home) }
+            if (raw != home) {
+                action("返回分享") { web.loadUrl(raw) }
+            } else {
+                action("打开分享") {
+                    val input = EditText(this).apply {
+                        hint = "粘贴" + provider + "的 HTTPS 分享链接"
+                        setSingleLine(true)
+                        inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                        isSaveEnabled = false
+                    }
+                    AlertDialog.Builder(this).setTitle("在本次配对中打开分享")
+                        .setView(input).setNegativeButton("取消", null)
+                        .setPositiveButton("打开") { _, _ ->
+                            val target = input.text.toString().trim()
+                            if (MoonDriveTarget.isShare(provider, target)) {
+                                web.loadUrl(target)
+                            } else {
+                                status.text = "请使用当前网盘的 /s/ 分享地址，只保留 pwd 或 passcode 参数。"
+                            }
+                        }.show()
+                }
+            }
+            action("刷新") { web.reload() }
+            layout.addView(play)
             fun offer(url: String) {
                 if (!MoonDriveTarget.media(provider, url)) {
                     status.text = "请先在网页中播放视频，或选择下载。加密视频和分段网页流请在网页观看。"

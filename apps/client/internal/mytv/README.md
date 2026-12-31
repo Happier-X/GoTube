@@ -19,7 +19,9 @@ media 选取同一基线的 internal/media 中 MKV、PGS、FLAC 和 MP4 相关�
 
 Android 和 Windows 播放页调用 DiscoverCastDevices、CastPlay 和 CastStop。DLNA 仅发送可直接访问的外部 HTTPS 地址。T4 请求由 GoTube 服务端发起，沿用站点的授权和地址校验，未启用客户端直连 T4。
 
-Android 的网盘登录由 MoonDriveCompanion 在本机独立进程中处理。用户确认本次配对后，网盘官方页面使用独立 WebView 配置。没有向片源插件、站点、局域网或外部伴侣导出凭据的接口。上游 quark_auth.go 仅保留为 quark_auth_upstream_test.go，供兼容性测试使用。
+本机点播通过 NetdiskLine 和 MatchesPanApp 匹配网盘线路别名。tvbox_drive.go 和 phone_drive.go 只允许受支持网盘的固定官网与标准分享地址。换源过程中保留本集首个可识别的分享，候选用尽后由用户选择是否打开。Windows 使用系统浏览器登录，用户可以在客户端选择已同步的本机视频。
+
+Android 的网盘登录由 MoonDriveCompanion 在本机独立进程中处理。用户确认本次配对后，官网登录和同一网盘的分享页共用本次独立 WebView 配置。符合条件的视频通过临时只读文件入口交给播放器。没有向片源插件、站点、局域网或外部伴侣导出凭据的接口。上游 quark_auth.go 仅保留为 quark_auth_upstream_test.go，供兼容性测试使用。
 
 Windows 的可选本机 T3 伴侣使用 LocalEngine 和 tvbox_engine.go，仅启用站点授权与本地名单的交集。启动时不启用额外的 Go 代理、自动修复或临时文件清理。Windows 不使用 Android 网盘窗口。站点直播、播放器和后台管理保留 GoTube 现有实现。
 

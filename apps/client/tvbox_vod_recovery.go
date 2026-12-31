@@ -27,6 +27,7 @@ type vodRecovery struct {
 	resolver     *vodResolver
 	seen         map[string]bool
 	current      vodLine
+	share        driveShare
 	attempts     int
 }
 
@@ -141,6 +142,10 @@ func (r *vodRecovery) next(ctx context.Context, p vodProfile, base string) (*lib
 			}
 			line := r.lines[0]
 			r.lines = r.lines[1:]
+			if r.share.link == "" {
+				raw, _ := splitInlineHeaders(line.ep.URL)
+				r.share, _ = parseDriveShare(raw)
+			}
 			request, cancel := context.WithTimeout(ctx, androidSourceTimeout)
 			r.resolver, last = p.episodeResolver(request, line.source.sel.cfg, line.source.page, line.detailID, line.flag, line.ep)
 			cancel()
@@ -153,14 +158,25 @@ func (r *vodRecovery) next(ctx context.Context, p vodProfile, base string) (*lib
 			r.current = line
 		}
 		video, err := r.resolver.next(ctx, p, base, r.seen)
+		if r.share.link == "" {
+			r.share = r.resolver.share
+		}
 		if err == nil {
 			return video, nil
+		}
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == context.DeadlineExceeded {
+			break
 		}
 		if !errors.Is(err, errVODParse) {
 			return nil, err
 		}
 		last = err
 		r.resolver = nil
+	}
+	// A slow backup should not hide an already identified share. Explicit
+	// cancellation, including leaving the page, must dismiss it.
+	if r.share.link != "" && ctx.Err() != context.Canceled {
+		return nil, r.share
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

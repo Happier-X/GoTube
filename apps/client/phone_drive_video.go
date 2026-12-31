@@ -56,6 +56,13 @@ func (v videoSelection) videos() ([]pickedVideo, string) {
 }
 
 func (a *app) pairDriveButton(label, link string, allowed func() bool) {
+	a.pairDriveVideo(label, link, allowed, func(uri string) {
+		a.driveStream = uri
+		a.router.Push("/drive-watch")
+	})
+}
+
+func (a *app) pairDriveVideo(label, link string, allowed func() bool, play func(string)) {
 	t := a.task()
 	ui.Button(label).Style(touchStyle).Disabled(t.busy).OnClick(func() {
 		if t.busy.Peek() || a.api.currentToken() == "" || (allowed != nil && !allowed()) {
@@ -71,9 +78,12 @@ func (a *app) pairDriveButton(label, link string, allowed func() bool) {
 				t.busy.Set(false)
 				if err != nil {
 					t.status.Set("无法打开本机伴侣")
-				} else if uri != "" && (allowed == nil || allowed()) && validDriveStream(uri) {
-					a.driveStream = uri
-					a.router.Push("/drive-watch")
+				} else if validDriveStream(uri) {
+					if a.api.currentToken() != "" && (allowed == nil || allowed()) {
+						play(uri)
+					} else {
+						releaseDriveStream(uri)
+					}
 				}
 			}
 		})
@@ -85,8 +95,20 @@ var privateDriveURI = regexp.MustCompile(`^content://com\.moontvplus\.(phone|myg
 
 func validDriveStream(raw string) bool { return privateDriveURI.MatchString(raw) }
 
+func releaseDriveStream(uri string) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = mygo.Native(moonAndroidPlugin).Call(ctx, "releaseDrive", map[string]string{"uri": uri}, nil)
+	}()
+}
+
 func (a *app) driveWatch() {
 	uri := a.driveStream
+	ui.Column().Style(pageStyle, a.playPageStyle()).Children(func() { a.driveStreamPlayer(uri) })
+}
+
+func (a *app) driveStreamPlayer(uri string) {
 	if !validDriveStream(uri) {
 		ui.Text("本次播放已结束，请重新选择视频").Style(mutedStyle)
 		return
@@ -95,17 +117,11 @@ func (a *app) driveWatch() {
 		if a.driveStream == uri {
 			a.driveStream = ""
 		}
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			_ = mygo.Native(moonAndroidPlugin).Call(ctx, "releaseDrive", map[string]string{"uri": uri}, nil)
-		}()
+		releaseDriveStream(uri)
 	})
 	prefs := a.store.loadSettings()
 	prefs.IntroSeconds, prefs.OutroSeconds = 0, 0
-	ui.Column().Style(pageStyle, a.playPageStyle()).Children(func() {
-		a.playVerifiedMedia(uri, 0, prefs, false, nil, androidPlayback{title: "网盘视频"}, func(videoState) {})
-	})
+	a.playVerifiedMedia(uri, 0, prefs, false, nil, androidPlayback{title: "网盘视频"}, func(videoState) {})
 }
 
 func (a *app) driveVideos() {
@@ -162,9 +178,10 @@ func (a *app) driveVideos() {
 						if i < 0 {
 							ui.Text("本机网盘伴侣").Style(titleStyle)
 							ui.Button("OpenList / WebDAV 媒体库").Style(touchStyle).OnClick(func() { a.router.Push("/tvbox-library") })
-							a.pairDriveButton("夸克网盘", "https://pan.quark.cn/", nil)
-							a.pairDriveButton("UC 网盘", "https://drive.uc.cn/", nil)
-							a.pairDriveButton("阿里云盘", "https://www.alipan.com/", nil)
+							ui.Button("网盘登录与分享播放").Style(touchStyle).OnClick(func() { a.router.Push("/drive-companion") })
+							for _, home := range driveHomes {
+								a.pairDriveButton(home.provider, home.link, nil)
+							}
 						}
 						t.feedback()
 						for j, file := range files {

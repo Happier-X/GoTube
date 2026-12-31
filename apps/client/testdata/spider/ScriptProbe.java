@@ -260,9 +260,20 @@ public final class ScriptProbe {
         for (String path : new String[]{"/s/x?redirect=evil", "/s/%2f", "/s/a#x", "/s/a?pwd=x&pwd=y", "/?pwd=x"}) {
             if (MoonDriveTarget.provider("https://pan.quark.cn" + path) != null) throw new AssertionError(path);
         }
-        for (String home : new String[]{"https://drive.uc.cn/", "https://www.alipan.com/"}) {
+        for (String home : new String[]{"https://drive.uc.cn/", "https://www.alipan.com/", "https://pan.baidu.com/", "https://115.com/"}) {
             if (MoonDriveTarget.provider(home) == null || MoonDriveTarget.allows(provider, home)) throw new AssertionError(home);
+            String name = MoonDriveTarget.provider(home);
+            if (!home.equals(MoonDriveTarget.home(name)) || !MoonDriveTarget.allows(name, home) ||
+                !MoonDriveTarget.isShare(name, home + "s/ABC?pwd=abcd") || MoonDriveTarget.isShare(name, home) ||
+                MoonDriveTarget.isShare(name, home + "s/abc?next=x") || MoonDriveTarget.isShare(provider, home + "s/id"))
+                throw new AssertionError(home);
         }
+        if (!MoonDriveTarget.allows("百度网盘", "https://passport.baidu.com/login") ||
+            !MoonDriveTarget.allows("115 网盘", "https://passport.115.com/login") ||
+            !MoonDriveTarget.media("百度网盘", "https://d.baidupcs.com/file.mp4") ||
+            !MoonDriveTarget.media("115 网盘", "https://d.115cdn.com/file.mp4") ||
+            MoonDriveTarget.media("百度网盘", "https://d.115cdn.com/file.mp4") ||
+            MoonDriveTarget.allows("115 网盘", "https://115.com.example.org/")) throw new AssertionError();
     }
 
     private static void sessionProbe() throws Exception {
