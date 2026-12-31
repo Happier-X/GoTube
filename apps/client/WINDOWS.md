@@ -28,8 +28,9 @@ go test ./...
 - 登录 HTTPS 站点后，客户端可直连账号获授权的 CMS 源，并运行站长已确认 SHA-256 的 JS 和 DRPY 规则。支持 ES 模块、部分 CommonJS 和全局函数写法。DRPY 支持静态和动态分类、推荐、筛选、CSS 和 JSON 列表、详情选集及简单的播放解析。需要完整 drpy2 环境的规则请配置独立运行服务。需要设备首次确认指纹的规则请使用 Android。Windows 默认不运行 JAR。
 
 - MP4 由 WebView2 解码，优先用常见的 H.264/AAC。HLS 通过本地打包的 HLS.js 和 Media Source Extensions，以 WebView2 的实际解码能力为准。
-- 媒体入口、播放清单、分片、密钥和跳转目标须为 HTTPS。跨域媒体服务须允许播放器请求的 Origin（`http://mygo.localhost` 或匿名请求可用的 `*`）。播放器独立于站点登录，仅访问媒体直链，不附加站点 Cookie、Authorization 或自定义 Referer。
-- 依赖登录态的 VOD 代理、站点 App 去广告代理、依赖特定 Referer 的源、DRM 和外部字幕暂未适配。需要上述条件的源请在站点网页播放或换用可直连片源。视频内容由用户配置的站点提供。
+- 外部媒体入口、播放清单、分片、密钥和跳转目标须为 HTTPS。直连的跨域媒体服务须允许播放器请求的 Origin（`http://mygo.localhost` 或匿名请求可用的 `*`）。播放器不附加站点 Cookie 或 Authorization。
+- 「影视片源 → OpenList / WebDAV 媒体库」可临时打开 TVBox 直播，也可在「添加或更新直播订阅」中保存到本机。需要请求头的直播频道通过仅在播放期间运行的本机中继播放。允许 User-Agent、Referer、Origin 和 Accept。中继只请求公网 HTTPS 地址，不跟随重定向。
+- 依赖登录态的 VOD 代理、站点 App 去广告代理、依赖特定 Referer 的点播源、DRM 和外部字幕暂未适配。需要上述条件的源请在站点网页播放或换用可直连片源。视频内容由用户配置的站点提供。
 
 ## 可选的本机 T3 引擎
 

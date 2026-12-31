@@ -37,7 +37,9 @@ func (p *libraryPage) fetchLive(ctx context.Context, base *http.Client) error {
 	scoped.Transport = liveConfigRequest{base.Transport}
 	client := tvbox.NewLibraryReader(&scoped)
 	if src == nil {
-		cfg, err := client.LoadLiveSubscription(ctx, p.lib.BaseURL, p.depotURL, tvbox.LivePolicy{
+		sub := p.subscription
+		sub.URL = p.lib.BaseURL
+		cfg, err := client.LoadLiveSubscription(ctx, sub, p.depotURL, tvbox.LivePolicy{
 			AllowList: func(raw string) bool {
 				_, err := publicLibrary(raw, livePlaylist)
 				return err == nil
@@ -116,7 +118,7 @@ func liveDepots(p *libraryPage, busy *ui.Signal[bool], choose func(libraryPage))
 			for i, d := range p.depots[:count] {
 				label := fmt.Sprintf("%d · %s", i+1, depotLabel(d))
 				ui.Button(label).Style(touchStyle).Disabled(func() bool { return busy.Get() || d.URL == p.depotURL }).OnClick(func() {
-					choose(libraryPage{lib: p.lib, dir: p.dir, depotURL: d.URL})
+					choose(p.reloadLive(d.URL))
 				})
 			}
 			if count < len(p.depots) {
@@ -189,7 +191,7 @@ func (line liveLine) play(ctx context.Context) (*libraryPlayback, error) {
 			return nil, err
 		}
 	}
-	return &libraryPlayback{title: line.title, media: media, live: true}, nil
+	return &libraryPlayback{title: line.title, media: media, headers: mergeHeaderMaps(nil, line.headers), live: true}, nil
 }
 
 func liveDirectory(groups []tvbox.LiveGroup, keyword *ui.Signal[string], busy *ui.Signal[bool], limit *ui.Signal[int], play func(liveLine)) {

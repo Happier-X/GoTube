@@ -179,7 +179,7 @@ func (c configLoader) loadConfigWithHeaders(ctx context.Context, subURL, depotUR
 		text = fixRelativeRefs(finalURL, text)
 	}
 	if c.live != nil {
-		return c.parseLiveConfig(ctx, text, finalURL, depotURL, depth)
+		return c.parseLiveConfig(ctx, text, finalURL, depotURL, customUA, depth)
 	}
 	return c.parseConfig(ctx, text, subURL, finalURL, depotURL, customUA, depth, allowLocal && !isHTTP(finalURL))
 }

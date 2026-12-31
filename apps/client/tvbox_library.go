@@ -45,6 +45,7 @@ type libraryPage struct {
 	sources      []tvbox.LiveSource
 	depots       []tvbox.Depot
 	depotURL     string
+	subscription tvbox.Subscription
 	switched     bool
 	selected     *tvbox.LiveSource
 	line         *liveLine
@@ -52,6 +53,7 @@ type libraryPage struct {
 
 type libraryPlayback struct {
 	title, media string
+	headers      map[string]string
 	tracks       []tvSubtitle
 	live         bool
 }
@@ -114,6 +116,7 @@ func (a *app) boxLibrary() {
 	page := ui.NewSignal[*libraryPage](nil)
 	play := ui.NewSignal[*libraryPlayback](nil)
 	limit := ui.NewSignal(50)
+	shelf := a.newLiveShelf(t)
 	load := func(next libraryPage, file string) {
 		if t.busy.Peek() {
 			return
@@ -125,8 +128,18 @@ func (a *app) boxLibrary() {
 			hc := newCMSHTTP()
 			defer hc.CloseIdleConnections()
 			video, err := next.fetch(ctx, hc, file)
+			var state *tvbox.State
+			var saveErr error
+			if err == nil && ctx.Err() == nil && next.subscription.URL != "" && next.selected == nil && video == nil {
+				state, saveErr = next.rememberLive(shelf.dir)
+			}
 			return func() {
 				t.busy.Set(false)
+				if saveErr != nil {
+					t.status.Set("直播已打开，但无法保存订阅或选仓记录")
+				} else if state != nil {
+					shelf.state.Set(state)
+				}
 				if err != nil {
 					t.status.Set("媒体库无法访问或需要登录，请检查地址和访问权限")
 					if next.lib.Kind == livePlaylist {
@@ -173,7 +186,11 @@ func (a *app) boxLibrary() {
 				prefs := a.store.loadSettings()
 				prefs.IntroSeconds, prefs.OutroSeconds = 0, 0
 				chrome := androidPlayback{title: video.title, subtitles: ui.NewSignalFunc([]subtitleCue(nil), nil), subtitleDelay: ui.NewSignal(int64(0))}
-				a.playVideoWithSettings(video.media, 0, prefs, video.live, nil, chrome, func(videoState) {})
+				if runtime.GOOS == "windows" && video.live && len(video.headers) > 0 {
+					a.playHeaderLive(video, prefs, chrome)
+				} else {
+					a.playVideoWithSettings(video.media, 0, prefs, video.live, nil, chrome, func(videoState) {})
+				}
 				ui.Show(func() bool { return !a.fullscreen.Get() }, func() {
 					ui.ScrollView().Style(scrollBodyStyle).Children(func() {
 						ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(8)).Children(func() {
@@ -219,11 +236,18 @@ func (a *app) boxLibrary() {
 									load(libraryPage{lib: lib, dir: "/"}, "")
 								})
 							}
+							if canLive && shelf.dir != "" {
+								shelf.controls(t, address, func(next libraryPage) { load(next, "") })
+							}
 							return
 						}
 						ui.Text(p.lib.Name + " · " + p.dir).Style(titleStyle)
 						ui.Button("断开连接").Style(touchStyle).Disabled(t.busy).OnClick(func() { page.Set(nil); keyword.Set(""); address.Set(""); t.status.Set("") })
 						if p.lib.Kind == livePlaylist {
+							if p.subscription.ID != "" {
+								ui.Text(p.subscription.Name).Style(titleStyle)
+							}
+							ui.Button("刷新直播订阅").Style(touchStyle).Disabled(t.busy).OnClick(func() { load(p.reloadLive(p.depotURL), "") })
 							liveDepots(p, t.busy, func(next libraryPage) { load(next, "") })
 							if p.selected == nil && len(p.sources) > 0 {
 								liveSources(p.sources, t.busy, limit, func(src tvbox.LiveSource) {

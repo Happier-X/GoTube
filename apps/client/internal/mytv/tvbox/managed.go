@@ -94,14 +94,19 @@ type LivePolicy struct {
 
 // LoadLiveSubscription shares the subscription decoder's depot selection and
 // fallback without activating sites, spiders or saved playback rules.
-func (c *Client) LoadLiveSubscription(ctx context.Context, endpoint, depotURL string, policy LivePolicy) (*LoadedConfig, error) {
+func (c *Client) LoadLiveSubscription(ctx context.Context, sub Subscription, depotURL string, policy LivePolicy) (*LoadedConfig, error) {
+	endpoint := strings.TrimSpace(sub.URL)
 	if !isHTTP(endpoint) || policy.AllowList == nil || policy.AllowChannel == nil || !policy.AllowList(endpoint) {
 		return nil, ErrNotSubscription
 	}
-	return configLoader{Client: c, live: &policy}.loadConfig(ctx, endpoint, depotURL, "", 0, false)
+	return configLoader{Client: c, live: &policy}.loadConfig(ctx, endpoint, depotURL, strings.TrimSpace(sub.UserAgent), 0, false)
 }
 
-func (c configLoader) parseLiveConfig(ctx context.Context, text, base, depotURL string, depth int) (*LoadedConfig, error) {
+func (c configLoader) parseLiveConfig(ctx context.Context, text, base, depotURL, customUA string, depth int) (*LoadedConfig, error) {
+	var defaults map[string]string
+	if customUA != "" {
+		defaults = map[string]string{"User-Agent": customUA}
+	}
 	var sources []LiveSource
 	if strings.HasPrefix(text, "{") {
 		var cfg struct {
@@ -112,11 +117,11 @@ func (c configLoader) parseLiveConfig(ctx context.Context, text, base, depotURL 
 			return nil, err
 		}
 		if entries := append(cfg.URLs, cfg.StoreHouse...); len(entries) > 0 && len(cfg.Sites) == 0 {
-			return c.loadDepots(ctx, entries, base, depotURL, "", depth, false)
+			return c.loadDepots(ctx, entries, base, depotURL, customUA, depth, false)
 		}
-		sources = parseLives(cfg.Lives, base, false, nil)
+		sources = parseLives(cfg.Lives, base, false, defaults)
 	} else {
-		sources = []LiveSource{{Channels: parsePlaylist(text, nil, false), Remote: true}}
+		sources = []LiveSource{{Channels: parsePlaylist(text, defaults, false), Headers: defaults, Remote: true}}
 	}
 	// Reject unusable leaves while the parent can still try another depot.
 	// External playlists remain lazy until the user selects one.

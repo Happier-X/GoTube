@@ -25,4 +25,6 @@ Windows 的可选本机 T3 伴侣使用 LocalEngine 和 tvbox_engine.go，仅启
 
 tvbox_live.go 通过 LoadLiveSubscription 和 LoadLive 读取 JSON 订阅、远程 M3U 和 TVBox TXT。直播入口复用 decoder.go 的 loadDepots、parseLives 和上游分组去重逻辑。多仓按 urls、storeHouse 顺序合并，自动切换限于顶层仓库。首次自动选择时每仓最多尝试 10 秒，受页面 20 秒总时限和单次 HTTP 请求 5 秒时限约束。每个仓库单独校验公网 HTTPS 地址，外部列表仅在选中后向对应主机发送 GET。禁止降级和重定向，不写入站点频道缓存或观影室。
 
+tvbox_subscriptions.go 按站点和账号创建独立的 tvbox.Store，复用 AddSubscriptionWithUA、SaveState 和 RemoveSubscription。只保存用户明确添加的直播订阅及当前选仓。tvbox_live_relay.go 参考同一上游版本 internal/media/proxy.go 的签名和清单重写逻辑。Windows 直播和 MKV 共用 media.ServeLocal 的回环地址、来源校验和播放结束清理机制。
+
 在 apps/client 执行 `go test ./...`。用 `go test -v ./internal/mytv/tvbox` 查看当前平台跳过的伴侣、Java 和 unidbg 相关测试。

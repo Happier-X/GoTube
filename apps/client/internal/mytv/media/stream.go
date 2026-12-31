@@ -50,12 +50,25 @@ func Open(ctx context.Context, client *http.Client, source string, audio uint64)
 	if err != nil {
 		return nil, err
 	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	base, err := ServeLocal(ctx, client, "mkv", func(w http.ResponseWriter, r *http.Request, leaf string) {
+		plan.serve(r.Context(), w, r, leaf)
+	})
 	if err != nil {
 		return nil, err
 	}
+	stream := &Stream{URL: base + "stream.m3u8", plan: plan}
+	stream.Audio, stream.Active, stream.Subtitles = plan.trackInfo()
+	return stream, nil
+}
+
+// ServeLocal limits a playback route to the local player and its view lifetime.
+func ServeLocal(ctx context.Context, client *http.Client, kind string, handle func(http.ResponseWriter, *http.Request, string)) (string, error) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
 	host := listener.Addr().String()
-	root := "/gotube-mkv/" + rand.Text() + "/"
+	root := "/gotube-" + kind + "/" + rand.Text() + "/"
 	serve := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != host || !strings.HasPrefix(r.URL.Path, root) || r.URL.RawQuery != "" ||
 			(r.Method != "GET" && r.Method != "HEAD" && r.Method != "OPTIONS") {
@@ -76,12 +89,10 @@ func Open(ctx context.Context, client *http.Client, source string, audio uint64)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		plan.serve(r.Context(), w, r, strings.TrimPrefix(r.URL.Path, root))
+		handle(w, r, strings.TrimPrefix(r.URL.Path, root))
 	})
 	server := &http.Server{Handler: serve, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	go func() { _ = server.Serve(listener) }()
 	go func() { <-ctx.Done(); _ = server.Close(); client.CloseIdleConnections() }()
-	stream := &Stream{URL: "http://" + host + root + "stream.m3u8", plan: plan}
-	stream.Audio, stream.Active, stream.Subtitles = plan.trackInfo()
-	return stream, nil
+	return "http://" + host + root, nil
 }
