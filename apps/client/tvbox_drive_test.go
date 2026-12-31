@@ -175,7 +175,7 @@ func TestDriveFilePlayback(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	target, err := serveDriveFile(ctx, path)
+	target, err := serveDriveFile(ctx, "", path)
 	if err != nil || strings.Contains(target, "private") {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestDriveFilePlayback(t *testing.T) {
 	read(target, "http://mygo.localhost", 206)
 	read(target, "https://other.example", 404)
 	read(target+"/other", "http://mygo.localhost", 404)
-	if _, err = serveDriveFile(ctx, filepath.Join(dir, "bad.txt")); err == nil {
+	if _, err = serveDriveFile(ctx, "", filepath.Join(dir, "bad.txt")); err == nil {
 		t.Error("accepted non-video")
 	}
 	cancel()

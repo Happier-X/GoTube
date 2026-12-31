@@ -273,6 +273,9 @@ func PlaybackMetadata(data []byte) (*PlayResult, error) {
 	return parsePlayerResponse(Site{}, data, true)
 }
 
+// LibraryNameLess keeps system-picked folders in the same order as remote libraries.
+func LibraryNameLess(a, b string) bool { return naturalLess(a, b) }
+
 // ManagedJS runs a reviewed module with the caller's scoped HTTP client.
 // The compiled module and ENV/local state belong to exactly one subscription
 // entry in one signed-in session. No profile, local files or desktop RPC.

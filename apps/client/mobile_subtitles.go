@@ -4,7 +4,9 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -171,6 +173,23 @@ func (t subLookupTransport) CloseIdleConnections() {
 	}
 }
 
+func pickDesktopSubtitle() (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "选择 UTF-8 字幕", Filters: []mygo.FileFilter{{Name: "字幕", Extensions: []string{"srt", "vtt", "ass", "ssa"}}}})
+	if err != nil || len(paths) != 1 {
+		return "", err
+	}
+	if !localDriveRoot(paths[0]) {
+		return "", errCMS
+	}
+	f, err := os.Open(paths[0])
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 2<<20+1))
+	return string(data), err
+}
+
 func (a *app) projectionTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int64], render *phoneRender, detail *searchResult, index int) {
 	t := a.task()
 	run := func(method string) {
@@ -183,7 +202,12 @@ func (a *app) projectionTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[i
 			if method == "pickSubtitle" {
 				dst = &raw
 			}
-			err := mygo.Native(moonAndroidPlugin).Call(ctx, method, nil, dst)
+			var err error
+			if runtime.GOOS == "windows" && method == "pickSubtitle" {
+				raw, err = pickDesktopSubtitle()
+			} else {
+				err = mygo.Native(moonAndroidPlugin).Call(ctx, method, nil, dst)
+			}
 			parsed := parseSubtitles(raw)
 			script := advancedScript(raw)
 			return func() {
@@ -294,6 +318,8 @@ func (a *app) projectionTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[i
 		subtitleTiming(delay)
 		ui.Button("关闭字幕").Style(touchStyle).OnClick(func() { render.setSubtitle(""); cues.Set(nil) })
 	})
-	ui.Button("系统投屏").Style(touchStyle).Disabled(t.busy).OnClick(func() { run("castSettings") })
+	if runtime.GOOS == "android" {
+		ui.Button("系统投屏").Style(touchStyle).Disabled(t.busy).OnClick(func() { run("castSettings") })
+	}
 	t.feedback()
 }

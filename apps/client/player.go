@@ -669,8 +669,20 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		return
 	}
 
-	if chrome.embeddedCaption != nil {
-		ui.Effect(func() { player.setCaption(chrome.embeddedCaption(state.Get().Position.Milliseconds())) })
+	if chrome.embeddedCaption != nil || chrome.subtitles != nil {
+		ui.Effect(func() {
+			ms := state.Get().Position.Milliseconds()
+			if chrome.subtitleDelay != nil {
+				ms -= chrome.subtitleDelay.Get()
+			}
+			var text string
+			if chrome.subtitles != nil && len(chrome.subtitles.Get()) > 0 {
+				text = subtitleAt(chrome.subtitles.Get(), ms)
+			} else if chrome.embeddedCaption != nil {
+				text = chrome.embeddedCaption(ms)
+			}
+			player.setCaption(text)
+		})
 	}
 	ui.WebView(player.view()).Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
 		if a.fullscreen.Get() {

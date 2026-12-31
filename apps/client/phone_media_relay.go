@@ -91,6 +91,10 @@ func fetchJSONParse(ctx context.Context, client *http.Client, endpoint string, h
 
 // A TVBox array contains either URLs or alternating quality labels and URLs.
 func playbackURLs(raw json.RawMessage) []string {
+	return labeledPlaybackURLs(raw, nil)
+}
+
+func labeledPlaybackURLs(raw json.RawMessage, labels map[string]string) []string {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
 		return nil
@@ -115,26 +119,38 @@ func playbackURLs(raw json.RawMessage) []string {
 	seen := map[string]bool{}
 	var entry json.RawMessage
 	var value, label, id string
+	var pending string
 	count := 0
 	for dec.More() {
 		if dec.Decode(&entry) != nil {
 			return nil
 		}
 		count++
+		name := pending
+		pending = ""
 		// Adapted from MyDouyin internal/tvbox/client.go parsePlayURLField
 		// (Apache-2.0, third_party/mydouyin/LICENSE). Stream mixed lists in
 		// provider order and apply the same URL checks to object entries.
 		if len(entry) > 0 && entry[0] == '{' {
 			var stream struct {
-				URL string `json:"url"`
+				URL  string          `json:"url"`
+				Name json.RawMessage `json:"name"`
 			}
 			if json.Unmarshal(entry, &stream) != nil {
 				continue
 			}
 			value = stream.URL
+			name = ""
+			_ = json.Unmarshal(stream.Name, &name)
 		} else if len(entry) == 0 || entry[0] != '"' || json.Unmarshal(entry, &value) != nil {
+			if len(entry) > 0 && len(entry) <= 4 && entry[0] >= '0' && entry[0] <= '9' {
+				pending = string(entry)
+			}
 			continue
 		} else {
+			if !strings.Contains(value, "://") {
+				pending = value
+			}
 			switch count {
 			case 1:
 				label = strings.TrimSpace(value)
@@ -162,6 +178,9 @@ func playbackURLs(raw json.RawMessage) []string {
 		if key != "" && !seen[key] {
 			seen[key] = true
 			out = append(out, value)
+			if labels != nil && name != "" && !strings.ContainsAny(name, "/:?=&@#") {
+				labels[value] = truncateRunes(normalizeSearchQuery(name), 24)
+			}
 			if len(out) == 8 {
 				break
 			}

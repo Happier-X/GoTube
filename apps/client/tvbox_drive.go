@@ -121,7 +121,7 @@ func (a *app) selectedDrivePlayer(file *ui.Signal[string], path, back string) {
 	if runtime.GOOS == "android" {
 		a.driveStreamPlayer(path)
 	} else {
-		a.driveDesktopPlayer(path)
+		a.driveDesktopPlayer("", path)
 	}
 	ui.Show(func() bool { return !a.fullscreen.Get() }, func() { ui.Button(back).Style(touchStyle).OnClick(func() { file.Set("") }) })
 }
@@ -139,6 +139,8 @@ func (a *app) driveCompanion() {
 				return
 			}
 			vodScroll(func() {
+				ui.Button("网盘目录与文件搜索").Style(primaryStyle).OnClick(func() { a.router.Push("/drive-folders") })
+				ui.Button("OpenList / WebDAV 媒体库").Style(touchStyle).OnClick(func() { a.router.Push("/tvbox-library") })
 				driveShareInput(address, func(share driveShare) { a.driveTargetButtons(share, true, nil, file) })
 				if runtime.GOOS == "android" {
 					ui.Button("从网盘或本机选视频").Style(touchStyle).OnClick(func() { a.router.Push("/drive-video") })
@@ -149,7 +151,7 @@ func (a *app) driveCompanion() {
 				if runtime.GOOS == "android" {
 					ui.Text("在伴侣内使用官网登录。打开分享后可点「官网登录」，登录完成点「返回分享」。关闭窗口后解除配对。登录信息不交给片源插件。").Style(mutedStyle)
 				} else {
-					ui.Text("在系统浏览器中登录和查看分享。登录状态由浏览器管理，GoTube 只读取你选中的本机视频文件。").Style(mutedStyle)
+					ui.Text("在系统浏览器中登录和查看分享。登录状态由浏览器管理，GoTube 仅访问你选择的本机文件或文件夹。").Style(mutedStyle)
 				}
 				for _, home := range driveHomes {
 					a.driveTargetButtons(home, false, nil, file)
@@ -159,14 +161,20 @@ func (a *app) driveCompanion() {
 	})
 }
 
-// Use the player's existing ephemeral loopback route. Only the file handle
-// selected in the system picker is served, never a path from a request.
-func serveDriveFile(ctx context.Context, path string) (string, error) {
-	mime := map[string]string{".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".mkv": "video/x-matroska"}[strings.ToLower(filepath.Ext(path))]
-	if mime == "" || !filepath.IsAbs(path) || strings.HasPrefix(path, `\\`) {
+func driveMIME(path string) string {
+	return map[string]string{".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".mkv": "video/x-matroska"}[strings.ToLower(filepath.Ext(path))]
+}
+
+// Serve only the selected file handle, never a path from an HTTP request.
+func serveDriveFile(ctx context.Context, root, path string) (string, error) {
+	mime := driveMIME(path)
+	if root == "" {
+		root, path = filepath.Split(path)
+	}
+	if mime == "" || !localDriveRoot(root) || !filepath.IsLocal(path) {
 		return "", errors.New("请选择本机视频文件")
 	}
-	f, err := os.Open(path)
+	f, err := os.OpenInRoot(root, path)
 	if err != nil {
 		return "", errors.New("无法读取视频，请确认文件已下载")
 	}
@@ -192,14 +200,14 @@ func serveDriveFile(ctx context.Context, path string) (string, error) {
 	return base + "stream", nil
 }
 
-func (a *app) driveDesktopPlayer(path string) {
+func (a *app) driveDesktopPlayer(root, path string) {
 	life, stop := context.WithCancel(context.Background())
 	ui.OnCleanup(stop)
 	source, issue := ui.NewSignal(""), ui.NewSignal("")
 	store := a.store
 	var prefs settings
 	a.runRequest(life, func() {}, func(ctx context.Context, _ *apiClient) func() {
-		url, err := serveDriveFile(ctx, path)
+		url, err := serveDriveFile(ctx, root, path)
 		settings := store.loadSettings()
 		return func() {
 			if err != nil {
@@ -213,7 +221,16 @@ func (a *app) driveDesktopPlayer(path string) {
 	})
 	ui.Dynamic(func() {
 		if url := source.Get(); url != "" {
-			a.playResolvedMedia(url, 0, prefs, false, nil, androidPlayback{title: filepath.Base(path)}, func(videoState) {})
+			chrome := libraryChrome(filepath.Base(path))
+			if strings.EqualFold(filepath.Ext(path), ".mkv") {
+				// Only the loopback URL just created for this file can reach this client.
+				a.mkvPlayerWithClient(url, 0, prefs, nil, chrome, func(videoState) {}, func() *http.Client {
+					return &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+				})
+			} else {
+				a.playResolvedMedia(url, 0, prefs, false, nil, chrome, func(videoState) {})
+			}
+			a.driveTrackControls(chrome)
 		} else if issue.Get() != "" {
 			ui.Text(issue).Style(dangerStyle)
 		} else {

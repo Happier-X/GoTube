@@ -5,6 +5,7 @@
       "sources": [
         "MoonAndroidPlugin.kt",
         "MoonDriveCompanion.kt",
+        "MoonDriveFolders.kt",
         "MoonDriveTarget.java",
         "MoonDriveStream.kt",
         "MoonMediaRelay.kt",

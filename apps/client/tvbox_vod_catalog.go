@@ -132,6 +132,7 @@ func (m *vodManager) catalog(sel *vodSelection) {
 	var recovery *vodRecovery
 	var prefs settings
 	var resume int64
+	var controls androidPlayback
 	query := ui.NewSignal("")
 	load := func(q vodPage) {
 		m.run(20*time.Second, func(ctx context.Context) (func(), error) {
@@ -188,6 +189,8 @@ func (m *vodManager) catalog(sel *vodSelection) {
 			return
 		}
 		resume = 0
+		controls = libraryChrome(ep.Name)
+		controls.quality = &episodeQuality{play: ui.NewSignal(true)}
 		share.Set(driveShare{})
 		st, auto := *m.state.Peek(), !prefs.DisableAutoSource
 		advance(func() *vodRecovery { return newVODRecovery(st, d, flag, ep, auto) })
@@ -198,7 +201,8 @@ func (m *vodManager) catalog(sel *vodSelection) {
 			return
 		}
 		if v := video.Get(); v != nil {
-			chrome := androidPlayback{title: v.title, subtitles: ui.NewSignalFunc([]subtitleCue(nil), nil), subtitleDelay: ui.NewSignal(int64(0))}
+			chrome := controls
+			chrome.title = v.title
 			line := recovery.current
 			if recovery.auto {
 				chrome.recovery = &androidRecoveryHooks{warm: func() {}, quiet: func() {}, watch: func(time.Time) {}, fail: func(_ string, eligible bool) {
@@ -211,18 +215,29 @@ func (m *vodManager) catalog(sel *vodSelection) {
 				}}
 			}
 			save := func(state videoState) {
-				if state.Ready && !state.Ended && state.PositionMS > 0 {
-					resume = state.PositionMS / 1000
+				if !state.Ended {
+					resume = chrome.rememberProgress(resume, state)
 				}
 			}
-			if runtime.GOOS == "windows" && len(v.headers) > 0 {
-				t.a.playHeaderMediaAt(v, prefs, chrome, resume, save)
-			} else {
-				t.a.playVideoWithSettings(v.media, resume, prefs, false, nil, chrome, save)
-			}
+			selected := ui.NewSignal(v.media)
+			ui.Dynamic(func() {
+				if runtime.GOOS == "windows" && len(v.headers) > 0 {
+					t.a.playHeaderMediaAt(v, prefs, chrome, resume, save)
+				} else {
+					t.a.playVideoWithSettings(selected.Get(), resume, prefs, false, nil, chrome, save)
+				}
+			})
 			ui.Show(func() bool { return !t.a.fullscreen.Get() }, func() {
-				ui.Text(line.source.sel.sub.Name + " · " + line.source.page.site.Name + " · " + line.flag).Style(mutedStyle)
-				ui.Button("返回选集").Style(touchStyle).OnClick(func() { video.Set(nil) })
+				vodScroll(func() {
+					ui.Button("返回选集").Style(touchStyle).Disabled(t.busy).OnClick(func() { video.Set(nil) })
+					ui.Text(line.source.sel.sub.Name + " · " + line.source.page.site.Name + " · " + line.flag).Style(mutedStyle)
+					t.feedback()
+					m.qualityButtons(recovery, video)
+					if len(v.headers) == 0 {
+						t.a.variantPicker(v.media, selected, true)
+					}
+					t.a.libraryTracks(chrome, v.tracks)
+				})
 			})
 			return
 		}

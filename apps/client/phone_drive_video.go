@@ -119,9 +119,15 @@ func (a *app) driveStreamPlayer(uri string) {
 		}
 		releaseDriveStream(uri)
 	})
+	a.driveAndroidPlayer(uri, "网盘视频")
+}
+
+func (a *app) driveAndroidPlayer(uri, title string) {
 	prefs := a.store.loadSettings()
 	prefs.IntroSeconds, prefs.OutroSeconds = 0, 0
-	a.playVerifiedMedia(uri, 0, prefs, false, nil, androidPlayback{title: "网盘视频"}, func(videoState) {})
+	chrome := libraryChrome(title)
+	a.playVerifiedMedia(uri, 0, prefs, false, nil, chrome, func(videoState) {})
+	a.driveTrackControls(chrome)
 }
 
 func (a *app) driveVideos() {
@@ -164,9 +170,7 @@ func (a *app) driveVideos() {
 			i := current.Get()
 			if i >= 0 {
 				f := files[i]
-				prefs := a.store.loadSettings()
-				prefs.IntroSeconds, prefs.OutroSeconds = 0, 0
-				a.playVerifiedMedia(f.URI, 0, prefs, false, nil, androidPlayback{title: f.Name}, func(videoState) {})
+				a.driveAndroidPlayer(f.URI, f.Name)
 			}
 			ui.Show(func() bool { return !a.fullscreen.Get() }, func() {
 				ui.ScrollView().Style(scrollBodyStyle).Children(func() {
@@ -177,6 +181,7 @@ func (a *app) driveVideos() {
 						ui.PrimaryButton("选择视频").Style(touchStyle).OnClick(pick)
 						if i < 0 {
 							ui.Text("本机网盘伴侣").Style(titleStyle)
+							ui.Button("网盘目录与文件搜索").Style(touchStyle).OnClick(func() { a.router.Push("/drive-folders") })
 							ui.Button("OpenList / WebDAV 媒体库").Style(touchStyle).OnClick(func() { a.router.Push("/tvbox-library") })
 							ui.Button("网盘登录与分享播放").Style(touchStyle).OnClick(func() { a.router.Push("/drive-companion") })
 							for _, home := range driveHomes {

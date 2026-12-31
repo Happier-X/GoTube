@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -19,6 +20,10 @@ func mkvCandidate(raw string) bool {
 // Keep the original episode identity for history, source recovery and DLNA.
 // Only the local player receives the temporary remux URL.
 func (a *app) mkvPlayer(raw string, position int64, prefs settings, picker func(), chrome androidPlayback, save func(videoState)) {
+	a.mkvPlayerWithClient(raw, position, prefs, picker, chrome, save, newCMSHTTP)
+}
+
+func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, picker func(), chrome androidPlayback, save func(videoState), newClient func() *http.Client) {
 	audio, sub := ui.NewSignal(uint64(0)), ui.NewSignal(uint64(0))
 	direct := ui.NewSignal(false)
 	resume := position
@@ -38,7 +43,7 @@ func (a *app) mkvPlayer(raw string, position int64, prefs settings, picker func(
 		life, stop := context.WithCancel(context.Background())
 		ui.OnCleanup(stop)
 		go func() {
-			client := newCMSHTTP()
+			client := newClient()
 			client.Timeout = 30 * time.Second
 			route, err := media.Open(life, client, raw, number)
 			if err != nil {
@@ -68,7 +73,7 @@ func (a *app) mkvPlayer(raw string, position int64, prefs settings, picker func(
 			}
 			current.embeddedCaption = func(ms int64) string {
 				track := sub.Get()
-				if track == 0 {
+				if track == 0 || len(current.subtitles.Get()) != 0 {
 					return ""
 				}
 				return truncateRunes(route.Caption(track, time.Duration(ms)*time.Millisecond), 500)
@@ -83,7 +88,13 @@ func (a *app) mkvPlayer(raw string, position int64, prefs settings, picker func(
 						if strings.Contains(track.Codec, "PGS") {
 							continue
 						}
-						ui.Button("字幕 · " + track.Label).Style(touchStyle).Disabled(func() bool { return track.TrackNum == sub.Get() }).OnClick(func() { sub.Set(track.TrackNum) })
+						ui.Button("字幕 · " + track.Label).Style(touchStyle).Disabled(func() bool { return track.TrackNum == sub.Get() && len(current.subtitles.Get()) == 0 }).OnClick(func() {
+							current.subtitles.Set(nil)
+							if current.subtitleDelay != nil {
+								current.subtitleDelay.Set(0)
+							}
+							sub.Set(track.TrackNum)
+						})
 					}
 					ui.Show(func() bool { return sub.Get() != 0 }, func() {
 						ui.Button("关闭内嵌字幕").Style(touchStyle).OnClick(func() { sub.Set(0) })

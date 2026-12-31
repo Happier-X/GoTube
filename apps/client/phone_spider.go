@@ -877,6 +877,7 @@ func (v spiderPlayback) playbackHeaders() map[string]string {
 
 type playbackReply struct {
 	subs       []tvSubtitle
+	labels     map[string]string
 	urls       []string
 	playURL    string
 	headers    map[string]string
@@ -911,7 +912,8 @@ func decodePlayback(data []byte) (playbackReply, bool) {
 		}
 	}
 	if len(reply.urls) == 0 {
-		reply.urls = playbackURLs(root.URL)
+		reply.labels = make(map[string]string)
+		reply.urls = labeledPlaybackURLs(root.URL, reply.labels)
 	}
 	return reply, len(reply.urls) > 0
 }

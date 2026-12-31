@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -221,6 +222,13 @@ func isSiteHLSPlayback(raw, site string) bool {
 }
 
 func (a *app) hlsPicker(master string, selected *ui.Signal[string]) {
+	a.variantPicker(master, selected, false)
+}
+
+func (a *app) variantPicker(master string, selected *ui.Signal[string], publicOnly bool) {
+	if publicOnly && (!isPlaylist(master) || !cmsMediaURL(master)) {
+		return
+	}
 	if (!isPlaylist(master) && !isSiteHLSPlayback(master, a.api.base)) || mediaURLProblem(master, a.api.base) != "" {
 		return
 	}
@@ -237,7 +245,22 @@ func (a *app) hlsPicker(master string, selected *ui.Signal[string]) {
 				ctx, cancel := context.WithTimeout(t.ctx, 10*time.Second)
 				a.runRequest(ctx, cancel, func(ctx context.Context, c *apiClient) func() {
 					original := relayMaster(master)
-					items, _, err := readVariants(ctx, (phoneMovie{}).fetcher(c), original)
+					fetch := (phoneMovie{}).fetcher(c)
+					if publicOnly {
+						client := newCMSHTTP()
+						defer client.CloseIdleConnections()
+						fetch = func(ctx context.Context, raw string) (*http.Response, error) {
+							if raw != master {
+								return nil, errCMS
+							}
+							req, err := http.NewRequestWithContext(ctx, "GET", raw, nil)
+							if err != nil {
+								return nil, err
+							}
+							return client.Do(req)
+						}
+					}
+					items, _, err := readVariants(ctx, fetch, original)
 					if original != master {
 						for i := range items {
 							if media, e := c.prepareMedia(ctx, items[i].URL, nil, true); e == nil {
@@ -259,7 +282,7 @@ func (a *app) hlsPicker(master string, selected *ui.Signal[string]) {
 		} else {
 			ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 				for _, q := range items {
-					if mediaURLProblem(q.URL, a.api.base) == "" {
+					if mediaURLProblem(q.URL, a.api.base) == "" && (!publicOnly || cmsMediaURL(q.URL) && platformMediaURLProblem(q.URL, a.api.base) == "") {
 						ui.Button(q.Name).Style(touchStyle).Disabled(func() bool { return selected.Get() == q.URL }).OnClick(func() { selected.Set(q.URL) })
 					}
 				}

@@ -154,13 +154,16 @@ func (p vodProfile) resolveEpisode(ctx context.Context, cfg *tvbox.LoadedConfig,
 // Keep the untried qualities and parsers for this episode only. A player
 // failure can then advance without calling playerContent a second time.
 type vodResolver struct {
-	share   driveShare
-	page    vodPage
-	ep      tvbox.Episode
-	input   string
-	headers map[string]string
-	reply   playbackReply
-	parsers []boxParse
+	choices  []streamQuality
+	selected string
+	subs     []tvSubtitle
+	share    driveShare
+	page     vodPage
+	ep       tvbox.Episode
+	input    string
+	headers  map[string]string
+	reply    playbackReply
+	parsers  []boxParse
 }
 
 func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig, q vodPage, detailID, flag string, ep tvbox.Episode) (*vodResolver, error) {
@@ -196,7 +199,7 @@ func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig
 			rules = append(rules, boxParse(r))
 		}
 	}
-	r := &vodResolver{page: q, ep: ep, headers: headers, reply: reply}
+	r := &vodResolver{page: q, ep: ep, headers: headers, reply: reply, subs: reply.subs}
 	r.rememberShare(reply)
 	clean, extra := splitInlineHeaders(reply.urls[0])
 	// T4 and playerContent explicitly indicate when the returned URL needs
@@ -241,15 +244,55 @@ func (r *vodResolver) rememberShare(reply playbackReply) {
 	}
 }
 
-func (r *vodResolver) next(ctx context.Context, p vodProfile, base string, seen map[string]bool) (*libraryPlayback, error) {
+func (r *vodResolver) checkGrant(ctx context.Context, p vodProfile) error {
 	if r.page.grant != nil {
 		old := r.page.grant
 		if _, err := p.reader(ctx, &r.page); err != nil {
-			return nil, err
+			return err
 		}
 		if !reflect.DeepEqual(old.Parses, r.page.grant.Parses) {
-			return nil, errVODChanged
+			return errVODChanged
 		}
+	}
+	return nil
+}
+
+func (r *vodResolver) candidate(ctx context.Context, raw, base string) (*libraryPlayback, error) {
+	ep, site := r.ep, r.page.site
+	ep.URL = raw
+	site.Headers = mergeHeaderMaps(r.headers, r.reply.headers)
+	v, err := vodEpisode(ctx, site, ep, base)
+	if err != nil {
+		return nil, err
+	}
+	v.tracks = r.reply.subs
+	if len(v.tracks) == 0 {
+		v.tracks = r.subs
+	}
+	return v, nil
+}
+
+func (r *vodResolver) selectQuality(ctx context.Context, p vodProfile, raw, base string) (*libraryPlayback, error) {
+	for _, q := range r.choices {
+		if q.URL == raw {
+			if err := r.checkGrant(ctx, p); err != nil {
+				return nil, err
+			}
+			return r.candidate(ctx, raw, base)
+		}
+	}
+	return nil, errVODParse
+}
+
+func (r *vodResolver) markSelected(raw string, seen map[string]bool) {
+	clean, _ := splitInlineHeaders(raw)
+	seen[androidMediaKey(clean)] = true
+	r.selected = raw
+}
+
+func (r *vodResolver) next(ctx context.Context, p vodProfile, base string, seen map[string]bool) (*libraryPlayback, error) {
+	if err := r.checkGrant(ctx, p); err != nil {
+		return nil, err
 	}
 	for ctx.Err() == nil {
 		if len(r.reply.urls) == 0 {
@@ -268,17 +311,25 @@ func (r *vodResolver) next(ctx context.Context, p vodProfile, base string, seen 
 				continue
 			}
 			r.reply = reply
+			r.choices = nil
 		}
-		ep, site := r.ep, r.page.site
-		ep.URL, r.reply.urls = r.reply.urls[0], r.reply.urls[1:]
-		clean, _ := splitInlineHeaders(ep.URL)
+		if r.choices == nil {
+			for _, raw := range r.reply.urls {
+				clean, _ := splitInlineHeaders(raw)
+				if _, share := parseDriveShare(clean); !share && cmsMediaURL(clean) && platformMediaURLProblem(clean, base) == "" {
+					r.choices = append(r.choices, streamQuality{Name: r.reply.labels[raw], URL: raw})
+				}
+			}
+		}
+		raw := r.reply.urls[0]
+		r.reply.urls = r.reply.urls[1:]
+		clean, _ := splitInlineHeaders(raw)
 		key := androidMediaKey(clean)
 		if _, share := parseDriveShare(clean); share || seen[key] {
 			continue
 		}
-		site.Headers = mergeHeaderMaps(r.headers, r.reply.headers)
-		if v, err := vodEpisode(ctx, site, ep, base); err == nil && ctx.Err() == nil {
-			seen[key] = true
+		if v, err := r.candidate(ctx, raw, base); err == nil && ctx.Err() == nil {
+			r.markSelected(raw, seen)
 			return v, nil
 		}
 	}

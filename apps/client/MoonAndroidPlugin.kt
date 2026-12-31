@@ -515,6 +515,8 @@ class MoonAndroidPlugin : MyGoPlugin {
             }
             "saveVideoFrame" -> return saveVideoFrame(reply)
             "pickVideos" -> return pickVideos(reply)
+            "pickDriveFolder" -> return MoonDriveFolders.pick(reply)
+            "listDriveFolder" -> return MoonDriveFolders.list(args, reply)
             "releaseDrive" -> {
                 val app = PluginHost.activity?.applicationContext
                 val uri = Uri.parse(args.optString("uri"))

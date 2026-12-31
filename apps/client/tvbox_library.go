@@ -185,9 +185,19 @@ func (a *app) boxLibrary() {
 				}
 				prefs := a.store.loadSettings()
 				prefs.IntroSeconds, prefs.OutroSeconds = 0, 0
-				chrome := androidPlayback{title: video.title, subtitles: ui.NewSignalFunc([]subtitleCue(nil), nil), subtitleDelay: ui.NewSignal(int64(0))}
+				chrome := libraryChrome(video.title)
+				selected := ui.NewSignal(video.media)
 				if runtime.GOOS == "windows" && video.live && len(video.headers) > 0 {
 					a.playHeaderMedia(video, prefs, chrome)
+				} else if !video.live {
+					chrome.quality = &episodeQuality{play: ui.NewSignal(true)}
+					ui.Dynamic(func() {
+						a.playVideoWithSettings(selected.Get(), 0, prefs, false, nil, chrome, func(st videoState) {
+							if st.Ready && !st.Ended {
+								chrome.quality.remember(st.PositionMS)
+							}
+						})
+					})
 				} else {
 					a.playVideoWithSettings(video.media, 0, prefs, video.live, nil, chrome, func(videoState) {})
 				}
@@ -199,9 +209,9 @@ func (a *app) boxLibrary() {
 							if video.live {
 								return
 							}
-							if runtime.GOOS == "android" {
-								a.projectionTools(chrome.subtitles, chrome.subtitleDelay, nil, &searchResult{Title: video.title, tvSubtitles: video.tracks}, 0)
-							} else if runtime.GOOS == "windows" {
+							a.variantPicker(video.media, selected, true)
+							a.libraryTracks(chrome, video.tracks)
+							if runtime.GOOS == "windows" {
 								a.externalPlayers(video.media, video.title)
 							}
 							a.castTools(ui.NewSignal(video.media), video.title, newCastTarget())
