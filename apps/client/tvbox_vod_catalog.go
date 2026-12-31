@@ -261,6 +261,11 @@ func (m *vodManager) catalog(sel *vodSelection) {
 						t.status.Set("原分集已变化，请重新选集")
 					}
 				}
+				if shelf == vodFollowing && !continueNow {
+					if tracked := m.following.Peek().routeFor(d); tracked >= 0 {
+						route.Set(tracked)
+					}
+				}
 			}, nil
 		})
 	}
@@ -433,7 +438,9 @@ func (m *vodManager) catalog(sel *vodSelection) {
 				}
 				ui.Button(back).Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); share.Set(driveShare{}); recovery = nil; detail.Set(nil) })
 				ui.Text(d.hit.source.sel.sub.Name + " · " + d.hit.source.page.site.Name).Style(mutedStyle)
+				m.filmInfo(d, prefs, showDetail)
 				m.favoriteButton(d.bookmark())
+				m.followButton(d, route)
 				m.resumeButtons(d, play)
 				m.skipButtons(d.bookmark(), prefs, nil)
 				if m.queue != nil && d.bookmark().VodID != "" && len(d.detail.Routes) > 0 {
@@ -587,10 +594,6 @@ func vodItems(p *vodPage, query *ui.Signal[string], busy *ui.Signal[bool], load 
 }
 
 func vodEpisodes(d *tvbox.VodDetail, busy *ui.Signal[bool], route *ui.Signal[int], changed func(), login func(driveShare), play func(string, tvbox.Episode)) {
-	ui.Text(d.Vod.Title).Style(titleStyle)
-	if d.Vod.Content != "" {
-		ui.Text(truncateRunes(d.Vod.Content, 300)).Style(mutedStyle)
-	}
 	if len(d.Routes) == 0 {
 		ui.Text("此影片暂无可用线路").Style(mutedStyle)
 		return

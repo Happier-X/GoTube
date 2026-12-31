@@ -1229,6 +1229,14 @@ func wrapTMDBLookupErr(err error) error {
 	return fmt.Errorf("TMDB 连接失败: %w", err)
 }
 
+// TMDBCandidate lets the native client use its site's authenticated search
+// endpoint with the same ranking as a direct TMDB lookup.
+type TMDBCandidate = tmdbItem
+
+func MatchTMDB(items []TMDBCandidate, title, year string, isTV bool, season int) *TMDBCandidate {
+	return pickTMDBHit(items, title, year, isTV, season)
+}
+
 func pickTMDBHit(items []tmdbItem, title, year string, isTV bool, season int) *tmdbItem {
 	want := "movie"
 	if isTV {

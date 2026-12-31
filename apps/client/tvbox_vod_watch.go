@@ -158,6 +158,22 @@ func (m *vodManager) watchLinks() {
 		for _, kind := range []string{vodFavorites, vodHistory} {
 			ui.Button(kind).Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.shelf.Set(kind) })
 		}
+		if m.following != nil {
+			ui.Button(func() string {
+				n := 0
+				if rows := m.following.Get(); rows != nil {
+					for _, r := range *rows {
+						if r.New > 0 {
+							n++
+						}
+					}
+				}
+				if n > 0 {
+					return fmt.Sprintf("%s · %d 部更新", vodFollowing, n)
+				}
+				return vodFollowing
+			}).Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.shelf.Set(vodFollowing) })
+		}
 	})
 	if !m.hideContinue {
 		ui.Dynamic(func() {
@@ -223,6 +239,10 @@ func (m *vodManager) watchList(kind string, open func(tvbox.FavoriteEntry, bool)
 	ui.Button("返回订阅管理").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.shelf.Set("") })
 	ui.Text(kind).Style(titleStyle)
 	ui.Text("仅保存在本机当前账号下，打开时重新读取原订阅和影片详情。").Style(mutedStyle)
+	if kind == vodFollowing {
+		m.followList(open)
+		return
+	}
 	ui.Dynamic(func() {
 		m.revision.Get()
 		if kind == vodFavorites {

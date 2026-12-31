@@ -245,6 +245,10 @@ type vodSearchView struct {
 }
 
 func (m *vodManager) searchView(view vodSearchView, open func(vodHit, []vodHit)) {
+	m.searchPanel(view, open, false)
+}
+
+func (m *vodManager) searchPanel(view vodSearchView, open func(vodHit, []vodHit), related bool) {
 	t := m.task
 	query, result, group := view.query, view.result, view.group
 	ui.Dynamic(func() {
@@ -258,17 +262,19 @@ func (m *vodManager) searchView(view vodSearchView, open func(vodHit, []vodHit))
 			})
 			return
 		}
-		ui.Button("返回订阅管理").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.searching.Set(false) })
-		ui.Text("跨订阅搜索").Style(titleStyle)
-		ui.Text("在当前账号保存的点播订阅中搜索，每个订阅最多查询 24 个站点。仅调用已授权的插件。").Style(mutedStyle)
-		ui.TextInput(query).Placeholder("输入影片名称").ReadOnly(t.busy).Style(s.Width(s.Fill))
-		ui.Button("搜索全部订阅").Style(primaryStyle).Disabled(t.busy).OnClick(func() {
-			word, st := query.Peek(), *m.state.Peek()
-			m.run(20*time.Second, func(ctx context.Context) (func(), error) {
-				res, err := m.profile.search(ctx, st, word)
-				return func() { result.Set(res) }, err
+		if !related {
+			ui.Button("返回订阅管理").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.searching.Set(false) })
+			ui.Text("跨订阅搜索").Style(titleStyle)
+			ui.Text("在当前账号保存的点播订阅中搜索，每个订阅最多查询 24 个站点。仅调用已授权的插件。").Style(mutedStyle)
+			ui.TextInput(query).Placeholder("输入影片名称").ReadOnly(t.busy).Style(s.Width(s.Fill))
+			ui.Button("搜索全部订阅").Style(primaryStyle).Disabled(t.busy).OnClick(func() {
+				word, st := query.Peek(), *m.state.Peek()
+				m.run(20*time.Second, func(ctx context.Context) (func(), error) {
+					res, err := m.profile.search(ctx, st, word)
+					return func() { result.Set(res) }, err
+				})
 			})
-		})
+		}
 		if r == nil {
 			return
 		}

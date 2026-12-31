@@ -16,6 +16,9 @@ import (
 )
 
 type vodManager struct {
+	following    *ui.Signal[*vodFollows]
+	checking     *ui.Signal[bool]
+	followStatus *ui.Signal[string]
 	queue        *vodQueue
 	watch        *tvbox.Store
 	shelf        *ui.Signal[string]
@@ -137,12 +140,16 @@ func (a *app) boxVOD() {
 	m.searching = ui.NewSignal(false)
 	m.shelf = ui.NewSignal("")
 	m.revision = ui.NewSignal(0)
+	m.following = ui.NewSignal[*vodFollows](nil)
+	m.checking = ui.NewSignal(false)
+	m.followStatus = ui.NewSignal("")
 	settingsStore := a.store
 	ctx, cancel := context.WithCancel(t.ctx)
 	a.runRequest(ctx, cancel, func(context.Context, *apiClient) func() {
 		state := tvbox.NewStore(dir).LoadState()
 		movies := phoneMovies(m.queue.dir)
 		watch := a.vodWatch.open(dir)
+		following, followErr := m.profile.follows(ctx, nil)
 		hide := settingsStore.loadSettings().HideContinueWatching
 		return func() {
 			for _, movie := range movies {
@@ -152,6 +159,12 @@ func (a *app) boxVOD() {
 			m.hideContinue = hide
 			m.state.Set(&state)
 			t.busy.Set(false)
+			if followErr != nil {
+				t.status.Set(followErr.Error())
+				return
+			}
+			m.following.Set(following)
+			m.checkFollows(false)
 		}
 	})
 	ui.Column().Style(pageStyle, a.playPageStyle()).Children(func() {
@@ -208,6 +221,7 @@ func (m *vodManager) controls() {
 			if m.state.Get() != nil {
 				m.watchLinks()
 				m.commentSource()
+				m.backupPanel()
 			}
 		})
 	}
