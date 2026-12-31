@@ -16,6 +16,7 @@ import (
 )
 
 type vodManager struct {
+	pendingPick  *vodPageEntry
 	prefs        settings
 	following    *ui.Signal[*vodFollows]
 	checking     *ui.Signal[bool]
@@ -69,7 +70,13 @@ func (m *vodManager) selectSub(sub tvbox.Subscription, depot string) {
 			return nil, err
 		}
 		state := tvbox.NewStore(m.profile.dir).LoadState()
-		return func() { m.report.Set(nil); m.state.Set(&state); m.selection.Set(selected) }, nil
+		return func() {
+			m.report.Set(nil)
+			m.state.Set(&state)
+			if !m.resumePick(&state) {
+				m.selection.Set(selected)
+			}
+		}, nil
 	})
 }
 func (m *vodManager) importText(text, name string) {
@@ -79,7 +86,13 @@ func (m *vodManager) importText(text, name string) {
 			return nil, err
 		}
 		state := tvbox.NewStore(m.profile.dir).LoadState()
-		return func() { m.state.Set(&state); m.report.Set(&result) }, nil
+		return func() {
+			m.state.Set(&state)
+			m.report.Set(&result)
+			if result.added > 0 {
+				m.resumePick(&state)
+			}
+		}, nil
 	})
 }
 func (m *vodManager) pickFile(text *ui.Signal[string]) {
@@ -187,6 +200,14 @@ func (m *vodManager) feedback() {
 
 func (m *vodManager) browsePanel() {
 	m.checkOnOpen = true
+	if m.pendingPick != nil {
+		ui.Show(func() bool {
+			st := m.state.Get()
+			return st != nil && len(st.Subscriptions) == 0 && m.pendingPick.query != ""
+		}, func() {
+			ui.Text("添加片源后自动搜索「" + m.pendingPick.query + "」").Style(mutedStyle)
+		})
+	}
 	m.feedback()
 	ui.Dynamic(func() {
 		if sel := m.selection.Get(); sel != nil {

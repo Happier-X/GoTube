@@ -26,8 +26,10 @@ type vodPageEntry struct {
 	at             time.Duration
 }
 type vodNavigation struct {
-	next    uint64
-	entries []*vodPageEntry
+	hints             map[string]tvbox.DiscoverItem
+	discoveryRevision *ui.Signal[int]
+	next              uint64
+	entries           []*vodPageEntry
 }
 
 func (n *vodNavigation) push(e vodPageEntry) string {
@@ -166,6 +168,7 @@ func (a *app) localHome() {
 	store := a.store
 	ui.Show(func() bool { return a.router.Path() == "/" }, func() {
 		rows := ui.NewSignalFunc([]tvbox.HistoryEntry(nil), nil)
+		hasSources := ui.NewSignal(false)
 		updates := ui.NewSignal(0)
 		a.load(func(ctx context.Context, _ *apiClient) func() {
 			var recent []tvbox.HistoryEntry
@@ -180,7 +183,8 @@ func (a *app) localHome() {
 					}
 				}
 			}
-			return func() { rows.Set(recent); updates.Set(count) }
+			available := hasDiscoverSources(dir)
+			return func() { rows.Set(recent); updates.Set(count); hasSources.Set(available) }
 		})
 		ui.Dynamic(func() {
 			list, n := rows.Get(), updates.Get()
@@ -203,6 +207,9 @@ func (a *app) localHome() {
 					})
 				})
 			})
+		})
+		ui.Show(hasSources, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 8), s.Gap(8)).Children(func() { a.discoverPanel(dir, true, nil) })
 		})
 	})
 }
@@ -230,7 +237,7 @@ func (a *app) vodSettings() {
 		return
 	}
 	m.feedback()
-	ui.Show(func() bool { return m.state.Get() != nil }, func() { m.commentSource(); m.backupPanel() })
+	ui.Show(func() bool { return m.state.Get() != nil }, func() { m.discoverSettings(); m.commentSource(); m.backupPanel() })
 }
 func localMatches(q string, ref tvbox.FavoriteEntry) bool {
 	return strings.Contains(strings.ToLower(ref.Title+" "+ref.SiteName), strings.ToLower(strings.TrimSpace(q)))
@@ -243,10 +250,14 @@ func (a *app) sourceBrowser(local bool) {
 	}
 	selected := ui.NewSignal(initial)
 	sourceTabs(selected, siteVOD, localVOD)
+	pending := a.vodNav.find(a.router.Query("pick"))
 	ui.Show(func() bool { return selected.Get() == siteVOD }, a.boxBrowse, func() {
 		m := a.newVODManager(false)
 		if m == nil {
 			return
+		}
+		if pending != nil {
+			m.pendingPick = pending
 		}
 		if runtime.GOOS == "android" {
 			vodScroll(m.browsePanel)
@@ -448,7 +459,9 @@ func (a *app) subscriptionSearch(query *ui.Signal[string], auto bool) {
 					ui.Button("管理点播订阅").Style(touchStyle).OnClick(func() { a.router.Push("/tvbox-browse?local=1") })
 					ui.Button("添加联搜媒体库").Style(touchStyle).OnClick(func() { a.router.Push("/tvbox-library") })
 				})
-				shelf.controls(func(q string) { query.Set(q); submit() })
+				pick := func(q string) { query.Set(q); submit() }
+				shelf.controls(pick)
+				a.discoverPanel(dir, false, pick)
 			})
 			ui.Show(func() bool { return t.status.Get() != "" }, func() { ui.Text(t.status).Style(mutedStyle) })
 			ui.Show(t.busy, func() {

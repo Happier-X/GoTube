@@ -199,6 +199,13 @@ func (m *vodManager) filmInfo(d *vodFilm) {
 	v := d.detail.Vod
 	item := d.hit.item
 	title := firstNonempty(v.Title, item.Title)
+	if hint, ok := m.task.a.vodNav.discoverHint(d); ok {
+		item.Poster = firstNonempty(item.Poster, hint.CoverURL)
+		item.Year = firstNonempty(item.Year, hint.Year)
+		v.Score = firstNonempty(v.Score, hint.Score)
+		v.Content = firstNonempty(v.Content, hint.Overview)
+		v.Class = firstNonempty(v.Class, strings.Join(hint.Genres, " / "))
+	}
 	genre := strings.Join(compactPlaybackMeta(v.Area, v.Lang, item.TypeName, v.Class), " · ")
 	art := func() { m.artwork(firstNonempty(v.CoverURL, item.Poster), false, true) }
 	if m.task.a.mobileConfig != nil {

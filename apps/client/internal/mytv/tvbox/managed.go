@@ -86,6 +86,16 @@ func NewLibraryReader(api *http.Client) *Client {
 	return &Client{api: api, managedSpider: func(context.Context, string, string, string) (string, error) { return "", ErrUnsupportedType3 }}
 }
 
+// NewDiscoveryReader uses the app's public HTTPS transport without starting a
+// companion, loading cookies, or inheriting any subscription configuration.
+func NewDiscoveryReader(api *http.Client) *Client {
+	c := NewLibraryReader(api)
+	c.doubanBase = "https://movie.douban.com"
+	c.tmdbBase = "https://api.themoviedb.org/3"
+	c.tmdbImageBase = "https://image.tmdb.org/t/p/w500"
+	return c
+}
+
 // ManagedSpider binds the upstream catalog operations to one authorized engine.
 type ManagedSpider func(ctx context.Context, op, value, flag string) (string, error)
 
