@@ -387,6 +387,11 @@ class MoonAndroidPlugin : MyGoPlugin {
             return
         }
         when (method) {
+            "subtitleAudio" -> return MoonSubtitleAudio.read(args, reply)
+            "cancelSubtitleAudio" -> {
+                MoonSubtitleAudio.cancel(args.optString("key"))
+                return reply.success(true)
+            }
             "tvBoxSpider" -> {
                 val app = PluginHost.activity?.applicationContext
                     ?: return reply.failure(PluginFailure("NoActivity", "No activity"))

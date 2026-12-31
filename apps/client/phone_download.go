@@ -178,6 +178,9 @@ func (m phoneMovie) fetcher(c *apiClient) movieFetch {
 	}}
 	return func(ctx context.Context, raw string) (*http.Response, error) {
 		if m.Server {
+			if ctx.Value(movieRangeKey{}) != nil {
+				return nil, errMovieRange
+			}
 			path, err := m.serverPart(c.base, raw)
 			if err != nil {
 				return nil, err
@@ -191,6 +194,7 @@ func (m phoneMovie) fetcher(c *apiClient) movieFetch {
 		if err != nil {
 			return nil, err
 		}
+		applyMovieRange(req)
 		return direct.Do(req)
 	}
 }
@@ -198,11 +202,14 @@ func (m phoneMovie) fetcher(c *apiClient) movieFetch {
 type moviePlaylist struct {
 	variant string
 	parts   []hlsPart
+	init    *hlsPart
 }
 
 func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 	var out moviePlaylist
 	var key playlistKey
+	var pending movieRange
+	var ranged, encrypted bool
 	var seq uint64
 	var ticks int64
 	var discontinuity bool
@@ -242,9 +249,15 @@ func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 				ticks = int64(math.Round(seconds * tsClockHz))
 			}
 		case strings.HasPrefix(line, "#EXT-X-STREAM-INF:"):
+			if ranged {
+				return out, errMovieRange
+			}
 			master = true
 			attrs = strings.TrimPrefix(line, "#EXT-X-STREAM-INF:")
 		case strings.HasPrefix(line, "#EXT-X-MEDIA:"):
+			if ranged {
+				return out, errMovieRange
+			}
 			master = true
 			groups.add(strings.TrimPrefix(line, "#EXT-X-MEDIA:"))
 		case strings.HasPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"):
@@ -259,8 +272,27 @@ func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 				return out, err
 			}
 			key = k
-		case strings.HasPrefix(line, "#EXT-X-BYTERANGE:"), strings.HasPrefix(line, "#EXT-X-MAP:"):
-			return out, errors.New("该播放列表含分轨或分段范围，暂不支持本机合并")
+			encrypted = encrypted || key.raw != ""
+		case strings.HasPrefix(line, "#EXT-X-BYTERANGE:"):
+			if master || pending.length != 0 {
+				return out, errMovieRange
+			}
+			var err error
+			pending, err = parseMovieRange(strings.TrimPrefix(line, "#EXT-X-BYTERANGE:"))
+			if err != nil {
+				return out, err
+			}
+			ranged = true
+		case strings.HasPrefix(line, "#EXT-X-MAP:"):
+			if master || pending.length != 0 || len(out.parts) != 0 || out.init != nil {
+				return out, errMovieRange
+			}
+			init, err := parseMovieInit(base, strings.TrimPrefix(line, "#EXT-X-MAP:"))
+			if err != nil {
+				return out, err
+			}
+			out.init = init
+			ranged = true
 		case line == "" || strings.HasPrefix(line, "#"):
 			continue
 		default:
@@ -290,6 +322,29 @@ func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 				continue
 			}
 			part := key.part(u.String(), seq)
+			if pending.offset < 0 {
+				// Implicit offsets refer to the preceding media segment,
+				// never to the initialization section or a different URL.
+				if len(out.parts) == 0 {
+					return out, errMovieRange
+				}
+				prev := out.parts[len(out.parts)-1]
+				if prev.raw != part.raw || prev.span.length == 0 {
+					return out, errMovieRange
+				}
+				pending.offset = prev.span.offset + prev.span.length
+				if pending.offset > math.MaxInt64-pending.length {
+					return out, errMovieRange
+				}
+			}
+			if out.init != nil {
+				if pending.length == 0 || discontinuity || ticks <= 0 {
+					return out, errMovieRange
+				}
+			} else if pending.length != 0 && (pending.length < 2*tsSize || pending.length%tsSize != 0) {
+				return out, errMovieRange
+			}
+			part.span, pending = pending, movieRange{}
 			part.ticks, part.discontinuity = ticks, discontinuity
 			out.parts = append(out.parts, part)
 			ticks, discontinuity = 0, false
@@ -308,6 +363,9 @@ func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 		}
 		return out, errors.New("没有可单独下载的画质，请在线播放")
 	}
+	if pending.length != 0 || (ranged && encrypted) {
+		return out, errMovieRange
+	}
 	if len(out.parts) == 0 || !end {
 		return out, errors.New("需要完整的点播播放列表")
 	}
@@ -320,6 +378,7 @@ func writePhoneMovie(ctx context.Context, raw string, fetch movieFetch, out io.W
 func writeMovie(ctx context.Context, raw string, fetch movieFetch, out io.Writer, progress func(int64), vod *vodOfflineInfo) (int64, error) {
 	var total int64
 	var parts []hlsPart
+	var init *hlsPart
 	for range 4 {
 		resp, err := fetch(ctx, raw)
 		if err != nil {
@@ -355,6 +414,7 @@ func writeMovie(ctx context.Context, raw string, fetch movieFetch, out io.Writer
 			continue
 		}
 		parts = playlist.parts
+		init = playlist.init
 		break
 	}
 	if len(parts) == 0 {
@@ -371,6 +431,16 @@ func writeMovie(ctx context.Context, raw string, fetch movieFetch, out io.Writer
 	if slices.ContainsFunc(parts, func(part hlsPart) bool { return part.discontinuity }) {
 		reader.timeline = new(tsTimeline)
 	}
+	if init != nil {
+		// A single fMP4 initialization section followed by movie fragments
+		// plays as an ordinary MP4. Only TS needs a local HLS index.
+		n, err := reader.downloadPart(ctx, fetch, out, *init, true, true)
+		if err != nil {
+			return total, err
+		}
+		total = n
+		progress(total)
+	}
 	for _, part := range parts {
 		if err := ctx.Err(); err != nil {
 			return total, err
@@ -378,21 +448,12 @@ func writeMovie(ctx context.Context, raw string, fetch movieFetch, out io.Writer
 		if err := reader.prepare(ctx, fetch, part.key); err != nil {
 			return total, err
 		}
-		resp, err := fetch(ctx, part.raw)
-		if err != nil {
-			return total, errors.New("分片下载失败")
-		}
-		if resp.StatusCode != 200 {
-			resp.Body.Close()
-			return total, errors.New("分片下载失败")
-		}
-		n, err := reader.copyPart(out, resp.Body, part)
-		resp.Body.Close()
+		n, err := reader.downloadPart(ctx, fetch, out, part, init != nil, false)
 		if err != nil {
 			return total, err
 		}
 		total += n
-		if vod != nil {
+		if vod != nil && init == nil {
 			vod.Parts = append(vod.Parts, vodOfflinePart{n, part.ticks, part.discontinuity})
 		}
 		progress(total)

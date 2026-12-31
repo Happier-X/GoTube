@@ -180,12 +180,16 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 	var prefs settings
 	var resume int64
 	var controls androidPlayback
+	sleep := newVODSleep(func() *episodeQuality { return controls.quality })
 	var comments *vodComments
 	cast := newVODCast()
 	ui.OnCleanup(func() { cast.close() })
 	// An unsuccessful switch can leave the catalog on the episode picker
 	// without going through its Back button. End the previous cast there too.
 	ui.Watch(func() bool { return video.Get() == nil && !t.busy.Get() }, func(idle, _ bool) {
+		if idle {
+			sleep.cancel()
+		}
 		if idle && cast.target.Peek().ControlURL != "" {
 			cast.close()
 			cast = newVODCast()
@@ -235,6 +239,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 		controls = libraryChrome(ep.Name)
 		comments = newVODComments(&controls, prefs)
 		controls.quality = &episodeQuality{play: ui.NewSignal(true), position: at}
+		sleep.changeEpisode()
 		login.Set(nil)
 		st, auto := *m.state.Peek(), !prefs.DisableAutoSource
 		if p := handoff; p != nil {
@@ -407,9 +412,13 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					if !state.Ended {
 						resume = chrome.rememberProgress(resume, state)
 					}
-					if recorder.advance(state, prefs.AutoNext, hasNext) {
+					if sleep.expired && chrome.quality.play.Peek() {
+						sleep.cancel()
+					}
+					stopHere := sleep.atEnd(state.Ready && !state.Live && state.Ended && !recorder.ended)
+					if recorder.advance(state, prefs.AutoNext, hasNext) && !stopHere {
 						view.Post(func() {
-							if active() && recorder.ended && !chrome.quality.play.Peek() {
+							if active() && recorder.ended && !chrome.quality.play.Peek() && !sleep.expired {
 								chrome.nextEpisode()
 							}
 						})
@@ -440,6 +449,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					video.Set(nil)
 				}
 				tools := func() {
+					sleep.panel()
 					m.skipButtons(ref, global, chrome.vodSkip)
 					overseas.tools(m, playing, cast)
 					ui.Show(func() bool { return overseas.active.Get() == nil }, func() {

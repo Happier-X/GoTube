@@ -19,6 +19,7 @@ import (
 // key in memory for this one download. No DRM or license requests.
 type hlsPart struct {
 	raw, key      string
+	span          movieRange
 	iv            [aes.BlockSize]byte
 	ticks         int64
 	discontinuity bool

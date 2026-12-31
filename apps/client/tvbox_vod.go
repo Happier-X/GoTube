@@ -96,8 +96,11 @@ func (m *vodManager) importText(text, name string) {
 	})
 }
 func (m *vodManager) pickFile(text *ui.Signal[string]) {
+	m.pickTextFile("选择点播订阅文件", text)
+}
+func (m *vodManager) pickTextFile(title string, text *ui.Signal[string]) {
 	m.run(10*time.Minute, func(ctx context.Context) (func(), error) {
-		files, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "选择点播订阅文件", Filters: []mygo.FileFilter{{Name: "TVBox", Extensions: []string{"json", "txt"}}}})
+		files, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: title, Filters: []mygo.FileFilter{{Name: "TVBox", Extensions: []string{"json", "txt"}}}})
 		if err != nil {
 			return nil, errors.New("无法打开文件选择器，请直接粘贴配置")
 		}

@@ -60,6 +60,7 @@ func vodMediaFetcher(client *http.Client, base string, headers map[string]string
 		for k, v := range safe {
 			req.Header.Set(k, v)
 		}
+		applyMovieRange(req)
 		return client.Do(req)
 	}
 }

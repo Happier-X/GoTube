@@ -114,7 +114,7 @@ func fixtureCatalog(t *testing.T) *Catalog {
 			return `{"list":[{"vod_id":"42","vod_name":"Film","vod_play_from":"line","vod_play_url":"First$private-value"}]}`, nil
 		case "play":
 			if value == "private-value" && flag == "line" {
-				return `{"parse":0,"url":"https://video.example/file.mp4"}`, nil
+				return `{"parse":0,"url":["HD","https://video.example/file.mp4",{"name":"SD","url":"https://video.example/low.mp4"}]}`, nil
 			}
 		}
 		return "", invalid
@@ -176,7 +176,13 @@ func TestPairedTVPlayback(t *testing.T) {
 		post("favorite", token, q, 200)
 	}
 	q["episode"], q["position"], q["duration"] = ep.Name, 19, 120
+	q["episodeID"] = "expired"
+	post("progress", token, q, 422)
+	q["episodeID"], q["quality"] = ep.ID, "SD"
 	post("progress", token, q, 200)
+	if got := cat.Watch.History()[0].Quality; got != "SD" {
+		t.Fatal(got)
+	}
 	b = post("state", other, struct{}{}, 200)
 	if len(cat.Watch.Favorites()) != 1 || !bytes.Contains(b, []byte(`"position":19`)) || bytes.Contains(b, []byte("private-value")) {
 		t.Fatalf("state %s", b)
@@ -189,13 +195,17 @@ func TestPairedTVPlayback(t *testing.T) {
 }
 
 func TestDirectOnly(t *testing.T) {
+	rows := directStreams([]byte(`{"data":{"url":["HD","https://cdn.example/a","https://cdn.example/b","https://cdn.example/a",{"name":"bad","header":{"Cookie":"x"},"url":"https://cdn.example/c"},{"name":"SD","url":"https://cdn.example/d"}]}}`))
+	if len(rows) != 3 || rows[0].Name != "HD" || rows[1].Name != "" || rows[2].Name != "SD" {
+		t.Fatal(rows)
+	}
 	for _, raw := range []string{"http://video.example", "https://a.local", "https://127.0.0.1", "https://example.com:444", "https://name@video.example", "https://video.example|header"} {
 		if PublicURL(raw) {
 			t.Error(raw)
 		}
 	}
 	for _, raw := range []string{`{"url":"https://video.example","parse":"1"}`, `{"data":{"url":"https://video.example","jx":1}}`, `{"header":{"Cookie":"a"},"url":"https://video.example"}`} {
-		if directURL([]byte(raw)) != "" {
+		if len(directStreams([]byte(raw))) != 0 {
 			t.Error(raw)
 		}
 	}

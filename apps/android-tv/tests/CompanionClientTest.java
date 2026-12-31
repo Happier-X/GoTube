@@ -35,6 +35,13 @@ public final class CompanionClientTest {
             check(!CompanionClient.videoAddress(invalid), invalid);
         }
         String pin = "01234567".repeat(8);
+        JSONObject first = new JSONObject().put("name", "HD").put("url", "https://cdn.example/hd");
+        JSONObject last = new JSONObject().put("name", "SD").put("url", "https://cdn.example/sd");
+        JSONObject play = new JSONObject().put("streams", new org.json.JSONArray()
+                .put(first).put(first).put(new JSONObject().put("url", "file:///local")).put(last));
+        check(CompanionClient.streams(play, "SD").get(0) == last, "preferred quality");
+        check(CompanionClient.streams(play, "").size() == 2, "unique valid streams");
+        check(CompanionClient.streams(first, "").size() == 1, "older server");
         check(CompanionClient.displayFingerprint(pin).equals(("01234567 ".repeat(8)).trim()), "full fingerprint");
         CompanionClient unauthenticated = new CompanionClient("10.0.0.1", pin, null);
         try {

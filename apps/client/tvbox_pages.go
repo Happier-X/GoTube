@@ -242,6 +242,7 @@ func (a *app) vodSettings() {
 		m.commentSource()
 		m.backupPanel()
 		m.syncPanel()
+		m.androidJSPanel()
 		m.loungePanel()
 	})
 }

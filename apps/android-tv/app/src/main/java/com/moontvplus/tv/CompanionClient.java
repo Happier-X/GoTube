@@ -1,5 +1,6 @@
 package com.moontvplus.tv;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -17,6 +18,9 @@ import java.security.MessageDigest;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Locale;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
@@ -78,14 +82,30 @@ final class CompanionClient {
         return first > 0 && first < 224 && !(first == 100 && second >= 64 && second <= 127);
     }
 
-    JSONObject resolveVideo(JSONObject episode) throws Exception {
-        JSONObject result = post("play", episode);
-        String url = result.optString("url");
-        if (!videoAddress(url)) return new JSONObject();
-        for (InetAddress address : InetAddress.getAllByName(URI.create(url).getHost())) {
-            if (!publicAddress(address)) return new JSONObject();
+    static List<JSONObject> streams(JSONObject result, String preferred) {
+        JSONArray values = result.optJSONArray("streams");
+        List<JSONObject> choices = new ArrayList<>();
+        HashSet<String> seen = new HashSet<>();
+        int preferredIndex = -1;
+        for (int i = 0; i < (values == null ? 1 : values.length()) && choices.size() < 8; i++) {
+            JSONObject row = values == null ? result : values.optJSONObject(i);
+            if (row == null || !videoAddress(row.optString("url")) || !seen.add(row.optString("url"))) continue;
+            if (!preferred.isEmpty() && preferred.equals(row.optString("name"))) {
+                preferredIndex = preferredIndex == -1 ? choices.size() : -2;
+            }
+            choices.add(row);
         }
-        return result;
+        if (preferredIndex > 0) choices.add(0, choices.remove(preferredIndex));
+        return choices;
+    }
+
+    static boolean playable(String url) {
+        if (!videoAddress(url)) return false;
+        try {
+            InetAddress[] addresses = InetAddress.getAllByName(URI.create(url).getHost());
+            for (InetAddress address : addresses) if (!publicAddress(address)) return false;
+            return addresses.length > 0;
+        } catch (IOException invalid) { return false; }
     }
 
     private static String fingerprint(X509Certificate cert) throws CertificateException {

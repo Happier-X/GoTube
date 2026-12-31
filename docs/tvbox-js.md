@@ -1,10 +1,14 @@
-# Windows 上的 JS 片源授权
+# Android 和 Windows 上的 JS 片源授权
 
-GoTube 默认只允许脚本向账号已获授权的域名发送 HTTPS GET 请求。内置 `catvod` 模块无需下载。Windows 还支持为已审核的纯 JS 片源单独开放 JSON 或表单 POST，以及按 SHA-256 固定版本的 ES 模块。Android、DRPY 规则和 JAR 不读取这份清单。
+GoTube 默认只允许脚本向账号已获授权的域名发送 HTTPS GET 请求。内置 `catvod` 模块无需下载。两端均支持为已审核、站长已固定摘要的纯 JS 片源单独开放 JSON 或表单 POST，以及按 SHA-256 固定版本的 ES 模块。DRPY 规则和 JAR 不读取这份清单。
 
 ## 配置本机清单
 
-在 `%APPDATA%\GoTube\tvbox\gotube-js.json` 保存 UTF-8 JSON 数组。如果设置了 `GOTUBE_T3_DIR`，请把文件放在该目录下。只让可信的本机用户修改文件。安装或更新引擎无需把清单放进安装包。
+Android 在「片源与订阅 → JS 片源授权」选择 `gotube-js.json`，点「校验并预览授权」，逐项核对主脚本、目标地址和模块摘要后，确认「替换本机授权」。导入会替换当前站点和账号的整份清单。可查看已保存授权或撤销全部 JS 扩展授权。重新搜索后使用新的授权。清单不会随备份或 WebDAV 迁移。
+
+Android 最多接受 16 个不同片源，POST 地址及模块合计不超过 64 个。启用扩展授权的脚本交由内置托管引擎执行。撤销授权后，经典脚本继续使用原有 Android 运行环境。
+
+Windows 在 `%APPDATA%\GoTube\tvbox\gotube-js.json` 保存 UTF-8 JSON 数组。如果设置了 `GOTUBE_T3_DIR`，请把文件放在该目录下。只让可信的本机用户修改文件。安装或更新引擎无需把清单放进安装包。
 
 ```json
 [

@@ -50,6 +50,7 @@ type directCatalog struct {
 	engine                    *desktopEngine
 	engineManager             *engineManager
 	desktopSite               string
+	phoneJS                   *phoneJSAccess
 	desktop                   bool
 	scripts                   map[string]*managedScript
 	nativeFailures            map[pluginArtifact]bool

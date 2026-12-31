@@ -42,6 +42,7 @@ type Catalog struct {
 
 type request struct {
 	Code, Name, Site, Keyword, ID, Flag, Title, Episode string
+	EpisodeID, Quality                                  string
 	Page, Position, Duration                            int
 	Enabled                                             bool
 }
@@ -52,6 +53,8 @@ type item struct {
 	Title    string `json:"title"`
 	Source   string `json:"source"`
 	Episode  string `json:"episode,omitempty"`
+	Flag     string `json:"flag,omitempty"`
+	Quality  string `json:"quality,omitempty"`
 	Position int    `json:"position,omitempty"`
 	Duration int    `json:"duration,omitempty"`
 	Updated  int64  `json:"updated,omitempty"`
@@ -68,9 +71,10 @@ type episode struct {
 
 type key struct{ site, id string }
 type session struct {
-	results  map[key]item
-	episodes map[string]episode
-	playing  episode
+	results   map[key]item
+	episodes  map[string]episode
+	playing   episode
+	qualities []string
 }
 
 var invalid = errors.New("请求无效或内容已过期")
@@ -119,6 +123,7 @@ func (c *Catalog) state() any {
 		}
 		it := entry(v.SiteKey, v.VodID, v.Title, v.SiteName, v.UpdatedAt)
 		it.Episode = label(v.EpisodeName)
+		it.Flag, it.Quality = label(v.RouteFlag), label(v.Quality)
 		it.Position, it.Duration = int(v.Position/time.Second), int(v.Duration/time.Second)
 		hist = append(hist, it)
 	}
@@ -184,7 +189,17 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 		if ep.ID == "" || ep.film.Site != q.Site || ep.film.ID != q.ID || q.Episode != ep.Name || q.Position < 0 || q.Duration < 0 || q.Duration > 604800 || q.Position > 604800 || (q.Duration > 0 && q.Position > q.Duration+2) {
 			return nil, invalid
 		}
-		return struct{}{}, c.Watch.SaveHistory(tvbox.HistoryEntry{SubscriptionID: src.SubscriptionID, Depot: src.Depot, SiteKey: src.ID, SiteName: src.Name, VodID: q.ID, Title: ep.film.Title, RouteFlag: ep.Flag, EpisodeIdx: ep.index, EpisodeName: ep.Name, EpisodeKey: digestJSON(ep.Name, ep.value), Position: time.Duration(q.Position) * time.Second, Duration: time.Duration(q.Duration) * time.Second})
+		if q.EpisodeID != "" && q.EpisodeID != ep.ID {
+			return nil, invalid
+		}
+		var quality string
+		for _, name := range s.qualities {
+			if q.Quality == name {
+				quality = name
+				break
+			}
+		}
+		return struct{}{}, c.Watch.SaveHistory(tvbox.HistoryEntry{SubscriptionID: src.SubscriptionID, Depot: src.Depot, SiteKey: src.ID, SiteName: src.Name, VodID: q.ID, Title: ep.film.Title, RouteFlag: ep.Flag, EpisodeIdx: ep.index, EpisodeName: ep.Name, EpisodeKey: digestJSON(ep.Name, ep.value), Quality: quality, Position: time.Duration(q.Position) * time.Second, Duration: time.Duration(q.Duration) * time.Second})
 	case "/v1/detail", "/v1/favorite":
 		var ok bool
 		movie, ok = c.film(s, k)
@@ -282,61 +297,111 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 		}
 		return map[string]any{"title": movie.Title, "episodes": eps}, nil
 	default:
-		raw := chosen.value
+		var streams []stream
 		if src.Site.Type == tvbox.SiteSpider || src.Site.Type == tvbox.SiteT4 {
-			b, err := client.PlayerResponse(ctx, src.Site, chosen.Flag, raw)
+			b, err := client.PlayerResponse(ctx, src.Site, chosen.Flag, chosen.value)
 			if err != nil {
 				return nil, err
 			}
-			raw = directURL(b)
+			streams = directStreams(b)
+		} else if PublicURL(chosen.value) {
+			streams = []stream{{URL: chosen.value}}
 		}
-		if !PublicURL(raw) {
+		if len(streams) == 0 {
 			return nil, invalid
 		}
 		c.mu.Lock()
 		s.playing = chosen
+		s.qualities = nil
+		for _, v := range streams {
+			s.qualities = append(s.qualities, v.Name)
+		}
 		c.mu.Unlock()
-		return map[string]string{"url": raw}, nil
+		// Older TV clients read only the first direct URL.
+		return map[string]any{"url": streams[0].URL, "streams": streams}, nil
 	}
 }
 
 func digestJSON(parts ...string) string { b, _ := json.Marshal(parts); return digest(string(b)) }
 
-func directURL(b []byte) string {
-	var result map[string]any
-	if json.Unmarshal(b, &result) != nil {
-		return ""
+type stream struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+func directOnly(result map[string]any) bool {
+	for _, k := range []string{"parse", "jx", "header", "headers", "playUrl", "playurl"} {
+		switch v := result[k].(type) {
+		case nil:
+		case float64:
+			if v != 0 {
+				return false
+			}
+		case string:
+			if v != "" && v != "0" {
+				return false
+			}
+		case bool:
+			if v {
+				return false
+			}
+		case map[string]any:
+			if len(v) != 0 {
+				return false
+			}
+		default:
+			return false
+		}
 	}
-	for range 2 {
-		for _, k := range []string{"parse", "jx", "header", "headers", "playUrl", "playurl"} {
-			switch v := result[k].(type) {
-			case nil:
-			case float64:
-				if v != 0 {
-					return ""
-				}
-			case string:
-				if v != "" && v != "0" {
-					return ""
-				}
-			case bool:
-				if v {
-					return ""
-				}
-			case map[string]any:
-				if len(v) != 0 {
-					return ""
-				}
-			default:
-				return ""
+	return true
+}
+
+func directStreams(b []byte) []stream {
+	var result map[string]any
+	if json.Unmarshal(b, &result) != nil || !directOnly(result) {
+		return nil
+	}
+	if _, ok := result["url"]; !ok {
+		result, _ = result["data"].(map[string]any)
+		if !directOnly(result) {
+			return nil
+		}
+	}
+	values, ok := result["url"].([]any)
+	if !ok {
+		values = []any{result["url"]}
+	}
+	var out []stream
+	seen := map[string]bool{}
+	var pending string
+	for _, v := range values {
+		var raw, name string
+		switch x := v.(type) {
+		case string:
+			raw = strings.TrimSpace(x)
+			if !strings.Contains(raw, "://") {
+				pending = label(raw)
+				continue
+			}
+			name = pending
+		case map[string]any:
+			if directOnly(x) {
+				raw, _ = x["url"].(string)
+				name, _ = x["name"].(string)
 			}
 		}
-		if raw, ok := result["url"].(string); ok {
-			return raw
+		pending = ""
+		raw = strings.TrimSpace(raw)
+		if seen[raw] || !PublicURL(raw) {
+			continue
 		}
-		result, _ = result["data"].(map[string]any)
+		seen[raw] = true
+		out = append(out, stream{label(name), raw})
+		if len(out) == 8 {
+			break
+		}
 	}
-	return ""
+	return out
 }
 
 var mediaHost = regexp.MustCompile(`^[a-z0-9.-]+\.[a-z]{2,}$`)

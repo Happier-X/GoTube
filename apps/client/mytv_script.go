@@ -29,7 +29,7 @@ type managedScript struct {
 
 // A subscription or account alone cannot grant additional methods or modules.
 // Re-read local approvals before reusing the compiled code and its local store.
-type desktopJSGrant struct {
+type localJSGrant struct {
 	Site    string            `json:"site"`
 	SiteKey string            `json:"siteKey"`
 	Jar     string            `json:"jar"`
@@ -39,19 +39,10 @@ type desktopJSGrant struct {
 	Modules map[string]string `json:"modules"`
 }
 
-func desktopJSApproval(dir, site string, p *phoneSpider) *desktopJSGrant {
-	if !filepath.IsAbs(dir) || !strings.HasPrefix(site, "https://") || p.SiteKey == "" || p.Engine != "js" || p.DevicePin || !spiderDigest.MatchString(p.SHA256) {
-		return nil
-	}
-	f, err := os.Open(filepath.Join(dir, "gotube-js.json"))
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	var grants []desktopJSGrant
-	raw, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
-	if err != nil || len(raw) > 1<<20 || json.Unmarshal(raw, &grants) != nil {
-		return nil
+func (g localJSGrant) validFor(site string, p *phoneSpider) bool {
+	if p == nil || !strings.HasPrefix(site, "https://") || p.SiteKey == "" || p.Engine != "js" || p.DevicePin || !spiderDigest.MatchString(p.SHA256) ||
+		g.Site != site || g.SiteKey != p.SiteKey || g.Jar != p.Jar || g.SHA256 != p.SHA256 || g.Ext != p.Ext || len(g.Modules) > 32 || len(g.Post) > 32 {
+		return false
 	}
 	approved := func(raw string) bool {
 		u, err := url.Parse(raw)
@@ -59,24 +50,49 @@ func desktopJSApproval(dir, site string, p *phoneSpider) *desktopJSGrant {
 			u.Fragment == "" && !u.ForceQuery && u.RawQuery == "" && u.String() == raw &&
 			slices.Contains(p.Hosts, u.Hostname())
 	}
+	for raw, pin := range g.Modules {
+		if !approved(raw) || raw == p.Jar || !spiderDigest.MatchString(pin) {
+			return false
+		}
+	}
+	for _, raw := range g.Post {
+		if !approved(raw) {
+			return false
+		}
+	}
+	return true
+}
+
+func readJSGrants(dir string) ([]localJSGrant, error) {
+	f, err := os.Open(filepath.Join(dir, "gotube-js.json"))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
+	if err != nil || len(raw) > 1<<20 {
+		return nil, errSpider
+	}
+	var grants []localJSGrant
+	err = json.Unmarshal(raw, &grants)
+	return grants, err
+}
+
+func localJSApproval(dir, site string, p *phoneSpider) *localJSGrant {
+	if !filepath.IsAbs(dir) || !strings.HasPrefix(site, "https://") || p.Engine != "js" || p.DevicePin {
+		return nil
+	}
+	grants, err := readJSGrants(dir)
+	if err != nil {
+		return nil
+	}
 	for _, g := range grants {
-		if g.Site != site || g.SiteKey != p.SiteKey || g.Jar != p.Jar || g.SHA256 != p.SHA256 || g.Ext != p.Ext {
-			continue
-		}
-		if len(g.Modules) > 32 || len(g.Post) > 32 {
-			return nil
-		}
-		for raw, pin := range g.Modules {
-			if !approved(raw) || raw == p.Jar || !spiderDigest.MatchString(pin) {
+		if g.Site == site && g.SiteKey == p.SiteKey && g.Jar == p.Jar && g.SHA256 == p.SHA256 && g.Ext == p.Ext {
+			if !g.validFor(site, p) {
 				return nil
 			}
+			return &g
 		}
-		for _, raw := range g.Post {
-			if !approved(raw) {
-				return nil
-			}
-		}
-		return &g
 	}
 	return nil
 }
@@ -149,12 +165,14 @@ export default (() => {
 
 func (d *directCatalog) loadScript(ctx context.Context, p *cmsPlan, s cmsSite) (*managedScript, error) {
 	identity := s.cacheIdentity()
-	var grant *desktopJSGrant
+	var grant *localJSGrant
 	if d.desktop && d.desktopSite != "" {
-		grant = desktopJSApproval(desktopGrantDir(), d.desktopSite, s.Plugin)
-		if grant != nil {
-			identity = phoneKey(identity, grant)
-		}
+		grant = localJSApproval(desktopGrantDir(), d.desktopSite, s.Plugin)
+	} else if d.phoneJS != nil {
+		grant = localJSApproval(d.phoneJS.dir, d.phoneJS.site, s.Plugin)
+	}
+	if grant != nil {
+		identity = phoneKey(identity, grant)
 	}
 	d.mu.Lock()
 	cached := d.scripts[s.Key]
@@ -180,10 +198,10 @@ func (d *directCatalog) loadScript(ctx context.Context, p *cmsPlan, s cmsSite) (
 	entry := &managedScript{identity: identity}
 	if d.desktop && plugin.Engine == "drpy" && !moduleExport.MatchString(source) {
 		source = desktopRule(source)
-	} else if d.desktop && !moduleExport.MatchString(source) {
+	} else if (d.desktop || grant != nil) && !moduleExport.MatchString(source) {
 		source = desktopModule(source)
 	}
-	if d.desktop || moduleExport.MatchString(source) {
+	if d.desktop || grant != nil || moduleExport.MatchString(source) {
 		var imports map[string]string
 		if grant != nil {
 			entry.post, imports = grant.Post, grant.Modules

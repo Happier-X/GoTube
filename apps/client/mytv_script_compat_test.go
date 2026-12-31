@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-func managedJSFixture(t *testing.T, source string, route updateRoundTrip) (*directCatalog, cmsSite, desktopJSGrant) {
+func managedJSFixture(t *testing.T, source string, route updateRoundTrip) (*directCatalog, cmsSite, localJSGrant) {
 	t.Helper()
 	tmp := t.TempDir()
 	if runtime.GOOS == "windows" {
@@ -48,12 +48,12 @@ func managedJSFixture(t *testing.T, source string, route updateRoundTrip) (*dire
 		}
 		return route(r)
 	})
-	return d, site, desktopJSGrant{Site: d.desktopSite, SiteKey: plugin.SiteKey, Jar: plugin.Jar, SHA256: plugin.SHA256}
+	return d, site, localJSGrant{Site: d.desktopSite, SiteKey: plugin.SiteKey, Jar: plugin.Jar, SHA256: plugin.SHA256}
 }
 
-func writeJSGrant(t *testing.T, g desktopJSGrant) {
+func writeJSGrant(t *testing.T, g localJSGrant) {
 	t.Helper()
-	data, err := json.Marshal([]desktopJSGrant{g})
+	data, err := json.Marshal([]localJSGrant{g})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -277,9 +277,8 @@ type StreamSource struct {
 	Client     *http.Client
 	Live       bool
 	Duration   time.Duration
-	// Media optionally holds the active *media.Live (typed as any so aisub
-	// stays decoupled from platform-specific media build tags).
-	Media any
+	// Media optionally provides native playback audio for speech recognition.
+	Media subtitleAudio
 }
 
 // Session drives background audio extraction, ASR, and translation for one

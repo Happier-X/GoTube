@@ -179,7 +179,16 @@ func (ai *vodAI) start(v *libraryPlayback, raw string, p settings, quality *epis
 	t.busy.Set(true)
 	t.status.Set("正在准备语音识别…")
 	prev := ai.cues.Peek()
-	sess, err := aisub.NewEngine().Start(ctx, c, aisub.StreamSource{URL: relay}, func() {
+	stream := aisub.StreamSource{URL: relay}
+	if runtime.GOOS == "android" {
+		if !subtitleRelayURL(relay) {
+			ai.stop()
+			t.status.Set("Android 语音识别需要可定位的媒体直链，请切换线路")
+			return
+		}
+		stream.Media = subtitleRelay{url: relay, call: readSubtitleAudio}
+	}
+	sess, err := aisub.NewEngine().Start(ctx, c, stream, func() {
 		ai.post(func() {
 			if ctx.Err() != nil || ai.session == nil {
 				return
@@ -301,8 +310,12 @@ func (ai *vodAI) tools(source func() (*libraryPlayback, string), p settings, q *
 			}, func() { field(o.llm, "翻译模型（留空关闭翻译）") })
 		})
 		ui.Button("翻译当前字幕").Style(touchStyle).Disabled(t.busy).OnClick(ai.translate)
-		if runtime.GOOS == "windows" {
-			ui.Text("语音识别需安装 FFmpeg 并加入 PATH。播放中会持续识别，换集后停止。").Style(mutedStyle)
+		if runtime.GOOS == "windows" || runtime.GOOS == "android" {
+			if runtime.GOOS == "android" {
+				ui.Text("点击开始后，系统将提取第一条音轨，分段发送到所填接口。支持系统可解码、可定位的媒体直链，暂不支持 HLS。换集或换线后停止。").Style(mutedStyle)
+			} else {
+				ui.Text("语音识别需安装 FFmpeg 并加入 PATH。播放中会持续识别，换集后停止。").Style(mutedStyle)
+			}
 			if aisub.LocalSupported() {
 				ai.models(false, o.whisper)
 			}

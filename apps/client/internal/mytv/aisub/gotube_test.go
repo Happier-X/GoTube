@@ -53,7 +53,7 @@ func (sampleAudio) Read(_ context.Context, start, _ time.Duration) (media.Subtit
 	return media.SubtitlePCM{Start: start, End: start + time.Second, Samples: samples}, io.EOF
 }
 func TestSessionTranscribesAtPlayhead(t *testing.T) {
-	engine := subtitleEngine{openAudio: func(context.Context, StreamSource) (subtitleAudio, error) { return sampleAudio{}, nil }}
+	engine := NewEngine()
 	updates := make(chan struct{}, 8)
 	client := &http.Client{Transport: translationTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path != "/v1/audio/transcriptions" || !strings.Contains(r.Header.Get("Content-Type"), "multipart/form-data") {
@@ -61,7 +61,7 @@ func TestSessionTranscribesAtPlayhead(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"language":"en","text":"Hello","segments":[{"start":0.1,"end":0.8,"text":"Hello"}]}`))}, nil
 	})}
-	session, err := engine.Start(t.Context(), Config{BaseURL: "https://speech.example/v1", Model: "whisper-1"}, StreamSource{Client: client}, func() {
+	session, err := engine.Start(t.Context(), Config{BaseURL: "https://speech.example/v1", Model: "whisper-1"}, StreamSource{Client: client, Media: sampleAudio{}}, func() {
 		select {
 		case updates <- struct{}{}:
 		default:

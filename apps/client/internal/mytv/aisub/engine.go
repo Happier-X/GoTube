@@ -25,9 +25,12 @@ type subtitleEngine struct {
 	retryDelay time.Duration
 }
 
-// NewEngine connects subtitle sessions to the playback proxy and desktop decoders.
+// NewEngine accepts a native PCM reader or opens the Windows playback relay.
 func NewEngine() Engine {
 	return subtitleEngine{openAudio: func(ctx context.Context, src StreamSource) (subtitleAudio, error) {
+		if src.Media != nil {
+			return src.Media, nil
+		}
 		return openAudio(ctx, src.URL)
 	}}
 }
