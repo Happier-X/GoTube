@@ -74,17 +74,24 @@ final class MoonScriptEngine {
         JSONArray fields = new JSONArray(key);
         JSONArray rows = new JSONArray();
         int size = 0;
-        for (Element node : doc.select(css(fields.getString(0)))) {
-            JSONArray row = new JSONArray();
-            for (int i = 1; i <= 4; i++) {
-                String selector = fields.optString(i, "").trim();
-                String value = selector.isEmpty() ? "" : field(node, selector);
-                size += value.length();
-                if (size > LIMIT) throw new IllegalArgumentException();
-                row.put(value);
+        String group = fields.optString(5, ""), item = css(fields.getString(0));
+        int sections = 0;
+        // A double recommendation selects cards inside each matching section.
+        // Keep one result count and size budget for the entire page.
+        for (Element section : group.isEmpty() ? java.util.Collections.singletonList(doc) : doc.select(css(group))) {
+            if (++sections > 100) break;
+            for (Element node : section.select(item)) {
+                JSONArray row = new JSONArray();
+                for (int i = 1; i <= 4; i++) {
+                    String selector = fields.optString(i, "").trim();
+                    String value = selector.isEmpty() ? "" : field(node, selector);
+                    size += value.length();
+                    if (size > LIMIT) throw new IllegalArgumentException();
+                    row.put(value);
+                }
+                rows.put(row);
+                if (rows.length() >= 100) return rows.toString();
             }
-            rows.put(row);
-            if (rows.length() >= 100) break;
         }
         return rows.toString();
     }
@@ -102,7 +109,7 @@ final class MoonScriptEngine {
             if (href.isEmpty() || href.length() > 8192) continue;
             try { href = url(page, href); }
             catch (IllegalArgumentException invalid) { continue; }
-            if (href.length() > 8192) continue;
+            if (href.length() > 8192 || href.contains("#") || href.contains("$$$")) continue;
             String label = field(node, text).replace("$","").replace("#","").trim();
             if (out.length() > 0) out.append('#');
             out.append(label).append('$').append(href);
@@ -215,10 +222,14 @@ final class MoonScriptEngine {
         function pdfh(html,css) { return css ? __bridge('one',html,css) : ''; }
         function pd(html,css,base) { return urljoin(base || rule.host,pdfh(html,css)); }
         var jsp = {pdfa:pdfa,pdfh:pdfh,pd:pd};
-        function __search(r,word,path,selector,page) {
+        function __search(r,word,path,selector,page,grouped) {
             if (path === undefined) path = r.searchUrl.split('**').join(encodeURIComponent(word)).split('fypage').join(page || '1');
             var base = urljoin(r.host,path), html = fetch(base);
-            var fields = (selector || (!r.搜索 || r.搜索 === '*' ? r.一级 : r.搜索)).split(';');
+            var baseFields = String(r.一级 || '').split(';');
+            var fields = (selector || r.搜索 || '*').split(';').map(function(f){return f.trim();});
+            var group = grouped && fields.length >= 6 ? fields.shift() : '';
+            if (fields.length === 1 && fields[0] === '*') fields = baseFields;
+            else fields = fields.map(function(f,i){return f === '*' ? baseFields[i] || '' : f;});
             var json = fields[0].indexOf('json:') === 0;
             function read(obj,path) {
                 if (!path) return '';
@@ -229,7 +240,7 @@ final class MoonScriptEngine {
                 },obj);
             }
             var items = json ? read(JSON.parse(html),fields[0].slice(5).replace(/\\[\\*\\]$/,'')) :
-                JSON.parse(__bridge('searchRows',html,JSON.stringify(fields.slice(0,5))));
+                JSON.parse(__bridge('searchRows',html,JSON.stringify(fields.slice(0,5).concat(group))));
             if (!Array.isArray(items)) return {list:[]};
             var list = [];
             items.slice(0,100).forEach(function(row) {
@@ -258,25 +269,47 @@ final class MoonScriptEngine {
             });
             return {list:list};
         }
+        function __exclude(pattern) {
+            if (!pattern) return null;
+            try { return new RegExp(pattern); } catch (invalid) { return null; }
+        }
         function __detail(r,id) {
             var data = JSON.parse(id), page = data[0], spec = r.二级;
             var row = {vod_id:id,vod_name:data[1],vod_pic:data[2],vod_play_from:r.title || '默认'};
             if (spec === '*') row.vod_play_url = '正片$' + page;
             else {
                 var html = fetch(page);
+                var title = (spec.title || '').split(';');
+                row.vod_name = pdfh(html,title[0]).trim() || row.vod_name;
+                var type = pdfh(html,title[1]).trim();
+                if (type) row.type_name = type;
+                var pic = pdfh(html,spec.img).trim();
+                if (pic) {
+                    try { row.vod_pic = urljoin(page,pic); } catch (invalid) {}
+                }
                 row.vod_content = pdfh(html,spec.content);
                 var tabs = spec.tabs && spec.lists.indexOf('#id') >= 0 ? pdfa(html,spec.tabs) : [];
-                var names = [], lines = [];
+                function option(k) { return spec[k] == null ? r[k] : spec[k]; }
+                var exclude = __exclude(option('tab_exclude'));
+                var remove = option('tab_remove'), order = option('tab_order'), rename = option('tab_rename');
+                if (!Array.isArray(order)) order = [];
+                var lines = [];
                 for (var i=0; i<Math.min(16,tabs.length || 1); i++) {
+                    var name = tabs[i] ? pdfh(tabs[i],spec.tab_text || 'Text') : row.vod_play_from;
+                    name = name.trim() || ('线路' + (i+1));
+                    if ((exclude && name.match(exclude)) || (Array.isArray(remove) && remove.indexOf(name) >= 0)) continue;
+                    // Select by the original tab index before sorting or renaming.
                     var episodes = __bridge('episodes',html,JSON.stringify([page,
                         spec.lists.replace(/#id/g,String(i)),spec.list_text || 'Text',spec.list_url || 'href']));
                     if (!episodes.length) continue;
-                    var name = tabs[i] ? pdfh(tabs[i],spec.tab_text || 'Text') : row.vod_play_from;
-                    names.push(String(name || ('线路' + (i+1))).replace(/[$#]/g,''));
-                    lines.push(episodes);
+                    var rank = order.indexOf(name), alias = rename && rename[name];
+                    if (typeof alias === 'string' && alias) name = alias;
+                    name = name.replace(/[$#]/g,'').trim() || ('线路' + (i+1));
+                    lines.push({index:i,rank:rank < 0 ? order.length : rank,name:name,episodes:episodes});
                 }
-                row.vod_play_from = names.join('$$$');
-                row.vod_play_url = lines.join('$$$');
+                lines.sort(function(a,b){return a.rank-b.rank || a.index-b.index;});
+                row.vod_play_from = lines.map(function(line){return line.name;}).join('$$$');
+                row.vod_play_url = lines.map(function(line){return line.episodes;}).join('$$$');
             }
             return {list:[row]};
         }
@@ -319,9 +352,10 @@ final class MoonScriptEngine {
                 if (p.op === 'home') {
                     var names = String(rule.class_name || '').split('&');
                     var ids = String(rule.class_url || '').split('&');
-                    var cats = [];
+                    var cats = [], exclude = __exclude(rule.class_exclude);
                     names.slice(0,100).forEach(function(name,i){
-                        if (name && ids[i]) cats.push({type_id:ids[i],type_name:name});
+                        if (name && ids[i] && !(exclude && name.match(exclude)))
+                            cats.push({type_id:ids[i],type_name:name});
                     });
                     if (rule.class_parse) {
                         var parts = rule.class_parse.split(';');
@@ -329,7 +363,8 @@ final class MoonScriptEngine {
                         var rows = JSON.parse(__bridge('searchRows',doc,JSON.stringify(parts.slice(0,3))));
                         rows.forEach(function(row){
                             var match = parts[3] ? row[1].match(parts[3]) : [row[1],row[1]];
-                            if (row[0] && match && match[1] && cats.length < 100 &&
+                            if (row[0] && !(exclude && row[0].match(exclude)) &&
+                                match && match[1] && cats.length < 100 &&
                                 !cats.some(function(c){return c.type_id === match[1];}))
                                 cats.push({type_id:match[1],type_name:row[0]});
                         });
@@ -337,16 +372,21 @@ final class MoonScriptEngine {
                     result = {'class':cats,filters:rule.filter || {},list:[]};
                 }
                 if (p.op === 'homeVod' && rule.推荐) {
-                    result = __search(rule,'',rule.homeUrl || '/',rule.推荐 === '*' ? rule.一级 : rule.推荐);
+                    result = __search(rule,'',rule.homeUrl || '/',rule.推荐,1,rule.double && rule.推荐 !== '*');
                 }
                 if (p.op === 'category') {
                     var pg = p.flag.split('\\n');
-                    var filter = JSON.parse(pg[1]), path = rule.url;
+                    var filter = JSON.parse(pg[1]) || {}, path = rule.url;
+                    var defaults = (rule.filter_def && rule.filter_def[value]) || {};
                     var first = path.match(/\\[([^\\[\\]]+)\\]$/);
                     if (first) path = pg[0] === '1' ? first[1] : path.slice(0,first.index);
                     path = path.split('fypage').join(pg[0]).split('fyfilter').join(rule.filter_url || '')
                         .replace(/\\{\\{\\s*fl\\.(\\w+)(?:\\s+or\\s+['"]([^'"]*)['"])?\\s*\\}\\}/g,
-                            function(_,k,fallback){return encodeURIComponent(filter[k] || fallback || '');})
+                            function(_,k,fallback){
+                                var v = Object.prototype.hasOwnProperty.call(filter,k) ? filter[k] :
+                                    Object.prototype.hasOwnProperty.call(defaults,k) ? defaults[k] : '';
+                                return encodeURIComponent(v || fallback || '');
+                            })
                         .split('fyclass').join(encodeURIComponent(value));
                     result = __search(rule,'',path,rule.一级);
                 }

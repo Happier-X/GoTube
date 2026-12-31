@@ -36,10 +36,30 @@ export default (() => {
             .replace(/\{\{\s*fl\.(\w+)(?:\s+or\s+['"]([^'"]*)['"])?\s*\}\}/g,
                 (_, k, fallback) => encodeURIComponent(filters[k] || fallback || ""));
     }
-    async function listing(path, spec, pg) {
+    function excluded(pattern, name) {
+        if (!pattern) return false;
+        try { return new RegExp(pattern).test(name); } catch { return false; }
+    }
+    function htmlRows(html, group, selector) {
+        if (!group) return pdfa(html, selector);
+        const rows = [];
+        for (const section of pdfa(html,group).slice(0,100)) {
+            rows.push(...pdfa(section,selector).slice(0,100-rows.length));
+            if (rows.length === 100) break;
+        }
+        return rows;
+    }
+    async function listing(path, spec, pg, grouped = false) {
         const base = urljoin(r.host, path), html = await get(base);
-        const keys = spec.split(";"), json = keys[0].startsWith("json:");
-        const rows = json ? read(JSON.parse(html), keys[0].slice(5).replace(/\[\*\]$/, "")) : pdfa(html, keys[0]);
+        const keys = spec.split(";").map(k => k.trim());
+        const group = grouped && keys.length >= 6 ? keys.shift() : "";
+        // A recommendation or search rule can inherit individual fields from 一级.
+        if (spec !== r.一级 && typeof r.一级 === "string") {
+            const defaults = r.一级.split(";");
+            keys.forEach((k,i) => { if (k === "*") keys[i] = defaults[i] || ""; });
+        }
+        const json = keys[0].startsWith("json:");
+        const rows = json ? read(JSON.parse(html), keys[0].slice(5).replace(/\[\*\]$/, "")) : htmlRows(html,group,keys[0]);
         const list = [];
         if (!Array.isArray(rows)) return {list};
         for (const row of rows.slice(0,100)) {
@@ -64,7 +84,7 @@ export default (() => {
         async home() {
             const cats = [], ids = String(r.class_url || "").split("&");
             String(r.class_name || "").split("&").slice(0,100).forEach((name,i) => {
-                if (name && ids[i]) cats.push({type_name:name,type_id:ids[i]});
+                if (name && ids[i] && !excluded(r.class_exclude,name)) cats.push({type_name:name,type_id:ids[i]});
             });
             if (r.class_parse) {
                 const [selector,name,link,pattern] = r.class_parse.split(";");
@@ -72,17 +92,19 @@ export default (() => {
                 for (const row of pdfa(html,selector).slice(0,100)) {
                     const href = field(row,link), match = pattern ? href.match(pattern) : [href,href];
                     const label = field(row,name);
-                    if (label && match && match[1] && cats.length < 100 && !cats.some(c => c.type_id === match[1]))
+                    if (label && !excluded(r.class_exclude,label) && match && match[1] && cats.length < 100 && !cats.some(c => c.type_id === match[1]))
                         cats.push({type_name:label,type_id:match[1]});
                 }
             }
             return {class:cats,filters:r.filter || {},list:[]};
         },
         homeVod() {
-            return r.推荐 ? listing(r.homeUrl || "/", r.推荐 === "*" ? r.一级 : r.推荐, 1) : {list:[]};
+            if (!r.推荐) return {list:[]};
+            return listing(r.homeUrl || "/", r.推荐 === "*" ? r.一级 : r.推荐, 1, r.double && r.推荐 !== "*");
         },
         category(id, pg, _, filters) {
-            const path = template(r.url,pg,filters).split("fyclass").join(encodeURIComponent(id));
+            const selected = {...(r.filter_def || {})[id], ...filters};
+            const path = template(r.url,pg,selected).split("fyclass").join(encodeURIComponent(id));
             return listing(path, r.一级, pg);
         },
         search(word, _, pg) {
@@ -94,10 +116,20 @@ export default (() => {
             const row = {vod_id:id,vod_name:title,vod_pic:pic,vod_play_from:r.title || "默认"};
             if (spec === "*") row.vod_play_url = "正片$"+page;
             else {
-                const html = await get(page), names = [], lines = [];
+                const html = await get(page), routes = [];
+                const [nameKey,typeKey] = (spec.title || "").split(";");
+                row.vod_name = field(html,nameKey) || title;
+                if (typeKey) row.type_name = field(html,typeKey);
+                try { row.vod_pic = urljoin(page,field(html,spec.img)) || pic; } catch {}
                 row.vod_content = field(html,spec.content);
                 const tabs = spec.tabs && spec.lists.includes("#id") ? pdfa(html,spec.tabs) : [];
+                const remove = spec.tab_remove ?? r.tab_remove, rename = spec.tab_rename ?? r.tab_rename;
+                const priority = spec.tab_order ?? r.tab_order;
+                const order = Array.isArray(priority) ? priority : [];
                 for (let i=0;i<Math.min(16,tabs.length || 1);i++) {
+                    // Keep the document index until the episodes have been read.
+                    const original = (tabs[i] ? field(tabs[i],spec.tab_text || "Text") : row.vod_play_from).trim() || "线路"+(i+1);
+                    if (excluded(spec.tab_exclude ?? r.tab_exclude,original) || (Array.isArray(remove) && remove.includes(original))) continue;
                     const eps = [];
                     for (const el of pdfa(html,spec.lists.split("#id").join(String(i))).slice(0,1000)) {
                         const name = field(el,spec.list_text || "Text").replace(/[$#]/g,"");
@@ -106,11 +138,14 @@ export default (() => {
                         if (href && !href.includes("#") && !href.includes("$$$")) eps.push((name || String(eps.length+1))+"$"+href);
                     }
                     if (!eps.length) continue;
-                    names.push((tabs[i] ? field(tabs[i],spec.tab_text || "Text") : row.vod_play_from).replace(/[$#]/g,"") || "线路"+(i+1));
-                    lines.push(eps.join("#"));
+                    const alias = rename && rename[original];
+                    const name = (typeof alias === "string" && alias || original).replace(/[$#]/g,"").trim() || "线路"+(i+1);
+                    const rank = order.indexOf(original);
+                    routes.push({name, line:eps.join("#"), rank:rank < 0 ? order.length : rank});
                 }
-                row.vod_play_from = names.join("$$$");
-                row.vod_play_url = lines.join("$$$");
+                routes.sort((a,b) => a.rank-b.rank);
+                row.vod_play_from = routes.map(route => route.name).join("$$$");
+                row.vod_play_url = routes.map(route => route.line).join("$$$");
             }
             return {list:[row]};
         },

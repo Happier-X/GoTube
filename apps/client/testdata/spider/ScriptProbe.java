@@ -8,6 +8,7 @@ public final class ScriptProbe {
     private static JSONObject run(String engine, String code, String op, String value) throws Exception {
         JSONObject plugin = new JSONObject().put("engine",engine).put("ext","fixture");
         String flag = op.equals("category") ? "1\n{}" : op.equals("search") && value.equals("page2") ? "2" : "hls";
+        if (op.equals("category") && value.equals("7")) flag = "2\n{\"area\":\"A B\",\"year\":\"\"}";
         JSONObject args = new JSONObject().put("plugin",plugin).put("op",op).put("flag",flag).put("value",value);
         String json = MoonScriptEngine.run(code.getBytes(StandardCharsets.UTF_8),args,url -> {
             switch (url) {
@@ -15,6 +16,28 @@ public final class ScriptProbe {
                     return "<a href='/cat/2'>电影</a><a href='/cat/2'>重复</a>";
                 case "https://demo.example/first/2?year=2026":
                     return "<a href='/show/3'>首屏</a>";
+                case "https://demo.example/browse/7/2?area=A%20B&year=all&sort=time":
+                    return "<a href='/series'><span>筛选结果</span></a>";
+                case "https://demo.example/grouped":
+                    StringBuilder cards = new StringBuilder("<a href='/other'>组外</a>");
+                    for (int i=0; i<2; i++) {
+                        cards.append("<section>");
+                        for (int j=0; j<60; j++)
+                            cards.append("<a href='/show/").append(i*60+j)
+                                .append("'><span>第").append(i*60+j).append("部</span><img src='/pic'></a>");
+                        cards.append("</section>");
+                    }
+                    return cards.toString();
+                case "https://demo.example/lines":
+                    return """
+                        <h1>完整名称</h1><em>剧情</em><img src='art.jpg'>
+                        <b>花絮</b><b>备用一</b><b>预告</b><b>备用二</b><b>正片</b>
+                        <div id='line0'><a href='/junk'>花絮</a></div>
+                        <div id='line1'><a href='/backup1'>一</a></div>
+                        <div id='line2'><a href='/preview'>预告</a></div>
+                        <div id='line3'><a href='/backup2'>二</a></div>
+                        <div id='line4'><a href='/bad#x'>坏</a><a href='/bad$$$x'>坏</a><a href='/ep'>正片</a></div>
+                        """;
                 case "https://demo.example/long":
                     StringBuilder html = new StringBuilder("<p>简介</p><li><a href='javascript:void(0)'>广告</a></li>");
                     for (int i=1; i<=1001; i++)
@@ -51,6 +74,7 @@ public final class ScriptProbe {
     public static void main(String[] args) throws Exception {
         sessionProbe();
         driveProbe();
+        drpyProbe();
         String home = "module.exports={home:function(){return {class:[{type_id:7,type_name:'剧集'}]}}}";
         check(run("js",home,"home","").getJSONArray("class").length()==1);
         String paged = "module.exports={search:function(w,q,p){return [{vod_id:p,vod_name:w}]}}";
@@ -234,6 +258,35 @@ public final class ScriptProbe {
         } catch (MoonScriptEngine.Timeout expected) {}
         System.out.println("SCRIPT_PROBE_OK");
     }
+    private static void drpyProbe() throws Exception {
+        String rule = """
+            var rule={host:'https://demo.example',class_name:'剧集&广告',class_url:'7&8',
+                class_parse:'a;Text;href;/cat/(.+)',class_exclude:'广告|电影|重复',
+                url:'/browse/fyclass/fypage?fyfilter',filter_url:"area={{fl.area}}&year={{fl.year or 'all'}}&sort={{fl.sort}}",
+                filter_def:{'7':{year:'2024',area:'default',sort:'time'}},一级:'a;span&&Text;img&&src;;href',
+                searchUrl:'/mixed',搜索:'*;Text;*;*;*',
+                tab_remove:['预告'],tab_exclude:'花絮',tab_order:['正片'],tab_rename:{'正片':'错误'},
+                二级:{title:'h1&&Text;em&&Text',img:'img&&src',tabs:'b',lists:'#line#id a',tab_rename:{'正片':'主线'}}};
+            """;
+        check(run("drpy",rule,"home","").getJSONArray("class").length()==1);
+        check(run("drpy",rule.replace("广告|电影|重复","["),"home","").getJSONArray("class").length()==3);
+        check(first(run("drpy",rule,"category","7")).getString("vod_name").equals("筛选结果"));
+        check(first(run("drpy",rule,"search","剧")).getString("vod_name").equals("有效"));
+        String grouped = rule + "rule.homeUrl='/grouped';rule.double=true;rule.推荐='section;*;*;*;*;*';";
+        var hits = run("drpy",grouped,"homeVod","").getJSONArray("list");
+        check(hits.length()==100 && hits.getJSONObject(99).getString("vod_name").equals("第99部"));
+        check(hits.getJSONObject(60).getString("vod_pic").equals("https://demo.example/pic"));
+        check(first(run("drpy",grouped+"rule.推荐='*';","homeVod","")).getString("vod_name").equals("第0部"));
+        String id = "[\"https://demo.example/lines\",\"简称\",\"图\"]";
+        JSONObject detail = first(run("drpy",rule,"detail",id));
+        check(detail.getString("vod_name").equals("完整名称") && detail.getString("type_name").equals("剧情"));
+        check(detail.getString("vod_pic").equals("https://demo.example/art.jpg"));
+        check(detail.getString("vod_play_from").equals("主线$$$备用一$$$备用二"));
+        check(detail.getString("vod_play_url").equals("正片$https://demo.example/ep$$$一$https://demo.example/backup1$$$二$https://demo.example/backup2"));
+        JSONObject fallback = first(run("drpy",rule,"detail",id.replace("/lines","/series")));
+        check(fallback.getString("vod_name").equals("简称") && fallback.getString("vod_pic").equals("图"));
+    }
+
     private static void driveProbe() {
         if (MoonDriveTarget.rangeSize("bytes 0-0/123", 0, 0) != 123 ||
             MoonDriveTarget.rangeSize("bytes 99-122/123", 99, 122) != 123 ||

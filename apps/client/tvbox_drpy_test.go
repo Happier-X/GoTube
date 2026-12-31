@@ -2,11 +2,25 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 )
+
+func desktopRuleFixture(t *testing.T, rule string) (*apiClient, *cmsPlan, cmsSite) {
+	t.Helper()
+	d := newDesktopCatalog()
+	s := cmsSite{Key: "tb_drpy_0123456789abcdefabcd", Name: "示例", Plugin: &phoneSpider{Engine: "drpy", Spider: "drpy", Jar: "https://plugin.example/source.js", Hosts: []string{"feed.example"}, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(rule)))}}
+	c := newAPIClient("https://site.example", "secret")
+	c.direct = d
+	p := c.installPlanLocked(cmsPlan{Version: 1, Sources: []cmsSite{s}})
+	if p == nil || p.site(s.Key) == nil {
+		t.Fatal("missing approved DRPY rule")
+	}
+	return c, p, s
+}
 
 func TestDesktopRule(t *testing.T) {
 	const rule = `var rule = {title:"示例",host:"https://feed.example",class_name:"电影",class_url:"1",
@@ -16,14 +30,8 @@ func TestDesktopRule(t *testing.T) {
  二级:{tabs:".tab",lists:".group:eq(#id)&&a",content:"p&&Text"},
  lazy:function(input){return {url:input+".mp4"}}
  }`
-	d := newDesktopCatalog()
-	s := cmsSite{Key: "tb_drpy_0123456789abcdefabcd", Name: "示例", Plugin: &phoneSpider{Engine: "drpy", Spider: "drpy", Jar: "https://plugin.example/source.js", Hosts: []string{"feed.example"}, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(rule)))}}
-	c := newAPIClient("https://site.example", "secret")
-	c.direct = d
-	p := c.installPlanLocked(cmsPlan{Version: 1, Sources: []cmsSite{s}})
-	if p == nil || p.site(s.Key) == nil {
-		t.Fatal("missing approved DRPY rule")
-	}
+	c, p, s := desktopRuleFixture(t, rule)
+	d := c.direct
 	d.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.String() {
 		case s.Plugin.Jar:
@@ -59,5 +67,90 @@ func TestDesktopRule(t *testing.T) {
 	choices, err := c.spiderChoices(t.Context(), p, s, details[0].spiderEpisodes[0])
 	if err != nil || len(choices) != 1 || choices[0].url != "https://feed.example/v.mp4" {
 		t.Fatal("play", choices, err)
+	}
+}
+
+func TestDesktopRuleGroupsFiltersAndRoutes(t *testing.T) {
+	const rule = `var rule = {
+ host:"https://feed.example",class_name:"电影&广告",class_url:"1&0",
+ class_parse:".menu;Text;href;/cat/(.+)",class_exclude:"广告|活动",
+ double:true,推荐:"section;a;*;*;*;*",一级:"a.card;Text;img&&src;title;href",
+ searchUrl:"/find/**",搜索:"a.hit;*;*;*;*",
+ url:"/browse/fyclass/fypage?fyfilter",filter_url:"y={{fl.year or 'all'}}&area={{fl.area}}",
+ filter_def:{"1":{year:"2024",area:"A&B"}},
+ tab_remove:["广告"],tab_exclude:"预告",tab_order:["备用"],tab_rename:{"高清":"主线"},
+ 二级:{title:"h1&&Text;em&&Text",img:"img&&src",tabs:"b",lists:".group:eq(#id)&&a",tab_order:["高清"]},
+ lazy:function(input,flag){return {url:input+".mp4"}}
+}`
+	c, p, s := desktopRuleFixture(t, rule)
+	d := c.direct
+	const card = `<a class="card hit" title="更新" href="/d/1"><img src="/cover">甲</a>`
+	d.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.String() {
+		case s.Plugin.Jar:
+			return updateResponse(200, rule), nil
+		case "https://feed.example/":
+			return updateResponse(200, `<a class="menu" href="/cat/3">活动</a><a class="menu" href="/cat/2">剧集</a>`+
+				`<section>`+card+`</section><section>`+strings.Repeat(`<a href="/d/2">乙</a>`, 101)+`</section>`), nil
+		case "https://feed.example/browse/1/1?y=2024&area=A%26B",
+			"https://feed.example/browse/1/2?y=all&area=CN",
+			"https://feed.example/browse/1/3?y=2026&area=A%26B", "https://feed.example/find/abc":
+			return updateResponse(200, card), nil
+		case "https://feed.example/d/1":
+			return updateResponse(200, `<h1>完整片名</h1><em>喜剧</em><img src="poster">
+<b>预告</b><b>备用</b><b>广告</b><b>高清</b><b>标清</b>
+<div class="group"><a href="/trailer">预告</a></div>
+<div class="group"><a href="/alt">备</a></div>
+<div class="group"><a href="/ad">广告</a></div>
+<div class="group"><a href="/bad#part">无效</a><a href="/hd">第一集</a></div>
+<div class="group"><a href="/sd">标</a></div>`), nil
+		}
+		return nil, fmt.Errorf("unexpected request: %s", r.URL)
+	})
+	call := func(op, value, flag string) []map[string]string {
+		t.Helper()
+		raw, err := d.runManagedScript(t.Context(), p, s, op, value, flag)
+		var out struct {
+			Class []map[string]string
+			List  []map[string]string
+		}
+		if err != nil || json.Unmarshal([]byte(raw), &out) != nil {
+			t.Fatalf("%s: %v %s", op, err, raw)
+		}
+		if op == "home" {
+			return out.Class
+		}
+		return out.List
+	}
+	if cats := call("home", "", ""); len(cats) != 2 || cats[0]["type_name"] != "电影" || cats[1]["type_name"] != "剧集" {
+		t.Fatal(cats)
+	}
+	rec := call("homeVod", "", "")
+	if len(rec) != 100 || rec[0]["vod_name"] != "甲" || rec[1]["vod_name"] != "乙" || rec[0]["vod_pic"] != "https://feed.example/cover" {
+		t.Fatalf("unexpected grouped recommendations: %d", len(rec))
+	}
+	for _, flag := range []string{"1\n{}", "2\n" + `{"year":"","area":"CN"}`, "3\n" + `{"year":"2026"}`} {
+		if items := call("category", "1", flag); len(items) != 1 || items[0]["vod_id"] != rec[0]["vod_id"] {
+			t.Fatal(flag, items)
+		}
+	}
+	hits := call("search", "abc", "1")
+	if len(hits) != 1 || hits[0]["vod_remarks"] != "更新" || hits[0]["vod_id"] != rec[0]["vod_id"] {
+		t.Fatal(hits)
+	}
+	id := hits[0]["vod_id"]
+	rows := call("detail", id, "")
+	if len(rows) != 1 || rows[0]["vod_name"] != "完整片名" || rows[0]["type_name"] != "喜剧" ||
+		rows[0]["vod_pic"] != "https://feed.example/d/poster" || rows[0]["vod_play_from"] != "主线$$$备用$$$标清" ||
+		rows[0]["vod_play_url"] != "第一集$https://feed.example/hd$$$备$https://feed.example/alt$$$标$https://feed.example/sd" {
+		t.Fatal(rows)
+	}
+	details, err := d.spiderList(t.Context(), s, p, "ids", id)
+	if err != nil || len(details) != 1 || len(details[0].spiderEpisodes) == 0 {
+		t.Fatal(details, err)
+	}
+	choices, err := c.spiderChoices(t.Context(), p, s, details[0].spiderEpisodes[0])
+	if err != nil || len(choices) == 0 || choices[0].url != "https://feed.example/hd.mp4" {
+		t.Fatal(choices, err)
 	}
 }
