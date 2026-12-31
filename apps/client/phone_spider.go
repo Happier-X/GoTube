@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
 	"github.com/egoist/mygo"
 )
 
@@ -41,7 +43,7 @@ func (c *apiClient) spiderEnabled() bool {
 }
 
 func (c *apiClient) devicePinsEnabled() bool {
-	return c.spiderEnabled()
+	return c.spiderEnabled() && !c.direct.desktop
 }
 
 func (c *apiClient) spiderParams() string {
@@ -63,6 +65,7 @@ func (c *apiClient) resetSpiderPlan() {
 		clear(d.cache)
 		clear(d.cooldown)
 		clear(d.spiderStatus)
+		clear(d.scripts)
 	}
 }
 
@@ -217,6 +220,7 @@ func (c *apiClient) spiderSummary() string {
 }
 
 type spiderPreloadKey struct{}
+type spiderDetailIDKey struct{}
 
 func (d *directCatalog) warmCandidate(now time.Time) *cmsSite {
 	if d.warmPaused || !d.wifiReady || d.preparedPlugin || d.warmAttempts >= 2 || recent(now, d.lastWarm, 30*time.Second) || d.plan == nil || !now.Before(d.expires) {
@@ -344,6 +348,8 @@ func foregroundSpider(ctx context.Context, op string) bool {
 	return (op == "detail" || op == "play") && ctx.Value(spiderPreloadKey{}) == nil
 }
 
+type spiderSessionKey struct{}
+
 func (d *directCatalog) nativeSpider(ctx context.Context, p phoneSpider, op, value, flag string) (string, error) {
 	var result struct {
 		Data, Issue string
@@ -356,10 +362,17 @@ func (d *directCatalog) nativeSpider(ctx context.Context, p phoneSpider, op, val
 			return "", spiderIssue("busy")
 		}
 	}
-	err := mygo.Native(moonAndroidPlugin).Call(ctx, "tvBoxSpider", map[string]any{
+	args := map[string]any{
 		"plugin": p, "op": op, "value": value, "flag": flag, "budget": budget, "pinSite": p.pinSite,
 		"foreground": foregroundSpider(ctx, op),
-	}, &result)
+	}
+	if key, ok := ctx.Value(spiderSessionKey{}).(string); ok && p.Engine == "" {
+		args["session"] = key
+	}
+	if id, ok := ctx.Value(spiderDetailIDKey{}).(string); ok && op == "play" && p.Engine == "" {
+		args["detailId"] = id
+	}
+	err := mygo.Native(moonAndroidPlugin).Call(ctx, "tvBoxSpider", args, &result)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -375,7 +388,11 @@ func (d *directCatalog) nativeSpider(ctx context.Context, p phoneSpider, op, val
 	if result.Issue != "" {
 		return "", spiderIssue(result.Issue)
 	}
-	if len(result.Data) == 0 || len(result.Data) > 512<<10 {
+	limit := 512 << 10
+	if op == "module" {
+		limit = 1 << 20
+	}
+	if len(result.Data) == 0 || len(result.Data) > limit {
 		return "", spiderIssue("reply")
 	}
 	return result.Data, nil
@@ -419,7 +436,18 @@ func (d *directCatalog) invokeSpider(ctx context.Context, p *cmsPlan, s cmsSite,
 	if failure != "" {
 		return "", failure
 	}
-	data, err := d.runSpider(ctx, *s.Plugin, op, value, flag)
+	var data string
+	var err error
+	if s.Plugin.Engine == "js" || d.desktop && s.Plugin.Engine == "drpy" {
+		data, err = d.runManagedScript(ctx, p, s, op, value, flag)
+	} else if d.desktop {
+		data, err = d.engine.invoke(ctx, *s.Plugin, op, value, flag)
+	} else {
+		if s.Plugin.Engine == "" && p.generation != 0 {
+			ctx = context.WithValue(ctx, spiderSessionKey{}, strconv.FormatUint(p.generation, 10)+"/"+s.Key)
+		}
+		data, err = d.runSpider(ctx, *s.Plugin, op, value, flag)
+	}
 	d.mu.Lock()
 	// Only a confirmed missing shared native loader applies across Guard
 	// entries. Site-specific init, network and class errors stay independent.
@@ -442,6 +470,7 @@ func (d *directCatalog) invokeSpider(ctx context.Context, p *cmsPlan, s cmsSite,
 }
 
 func singleSpiderDetail(data []byte, id string) ([]cmsVideo, error) {
+	data = bytes.TrimPrefix(bytes.TrimSpace(data), []byte("\ufeff"))
 	type detail struct {
 		cmsVideo
 		List json.RawMessage `json:"list"`
@@ -479,17 +508,25 @@ func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, f
 			value = string(b)
 		}
 	}
-	data, err := d.invokeSpider(ctx, p, s, op, value, "")
+	rows, _, err := tvbox.Lookup(ctx, tvbox.Site{Key: s.Key, Name: s.Name, Type: tvbox.SiteSpider}, op == "detail", value, 1, func(ctx context.Context, params url.Values) ([]tvbox.VodDetail, int, error) {
+		input := params.Get("wd")
+		if op == "detail" {
+			input = params.Get("id")
+		}
+		data, err := d.invokeSpider(ctx, p, s, op, input, "")
+		if err != nil {
+			return nil, 0, err
+		}
+		rows, count, err := managedCatalog([]byte(data), params.Get("id"))
+		if err != nil {
+			return nil, 0, spiderIssue("reply")
+		}
+		return rows, count, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	list, _, err := decodeCMS([]byte(data))
-	if err != nil && op == "detail" {
-		list, err = singleSpiderDetail([]byte(data), value)
-	}
-	if err != nil {
-		return nil, spiderIssue("reply")
-	}
+	list := managedVideos(rows)
 	out := []searchResult{}
 	pin := s.cacheIdentity()
 	for _, v := range list {
@@ -507,19 +544,20 @@ func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, f
 			continue
 		}
 		play := v.Play
+		groups := v.routes
+		v.routes = nil
 		v.Play = ""
 		v.Lines = nil
 		item := v.result(s)
 		if field == "ids" {
-			flags := strings.Split(v.From, "$$$")
+			item.spiderDetailID = value
 			var alternatives []spiderLine
 			var best episodeCoverage
-			groups := strings.Split(play, "$$$")
-			for line, group := range groups {
-				flag := ""
-				if line < len(flags) {
-					flag = flags[line]
-				}
+			if groups == nil {
+				groups = tvbox.ManagedRoutes(v.From, play)
+			}
+			for _, group := range groups {
+				flag := group.Flag
 				// BiliGuard appends unrelated recommendations as a playlist.
 				// They must never win by length or become episode backups.
 				if s.Plugin.Spider == "BiliGuard" && (strings.Contains(flag, "相关") ||
@@ -528,13 +566,8 @@ func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, f
 				}
 				var eps []spiderEpisode
 				var titles []string
-				for part := range strings.SplitSeq(group, "#") {
-					name, id, ok := strings.Cut(part, "$")
-					if !ok {
-						id = part
-						name = ""
-					}
-					id = strings.TrimSpace(id)
+				for _, episode := range group.Episodes {
+					name, id := episode.Name, episode.URL
 					if id == "" || len(id) > 8192 || len(eps) >= 1000 {
 						continue
 					}
@@ -546,6 +579,9 @@ func (d *directCatalog) spiderList(ctx context.Context, s cmsSite, p *cmsPlan, f
 					break
 				}
 				score := lineCoverage(flag, titles)
+				if score.main > 0 {
+					score.direct = directRoutePriority(flag, eps[0].id)
+				}
 				if score.main > 0 && len(alternatives) < 16 {
 					alternatives = append(alternatives, spiderLine{titles, eps})
 				}
@@ -755,6 +791,9 @@ func (c *apiClient) resolveSpiderRoutes(ctx context.Context, item *searchResult,
 		}()
 		request, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
+		if s.Plugin.Engine == "" && item.spiderDetailID != "" {
+			request = context.WithValue(request, spiderDetailIDKey{}, item.spiderDetailID)
+		}
 		err = spiderIssue("play")
 		// Retry a previously parsed quality without calling the plugin again.
 		q := item.spiderQuality
@@ -833,10 +872,11 @@ func (v spiderPlayback) requiresParser() bool {
 }
 
 func (v spiderPlayback) playbackHeaders() map[string]string {
-	return mergeHeaderMaps(parseHeaderJSON(v.Headers), parseHeaderJSON(v.Header))
+	return mergeHeaderMaps(tvbox.ParseHeaders(v.Headers), tvbox.ParseHeaders(v.Header))
 }
 
 type playbackReply struct {
+	subs       []tvSubtitle
 	urls       []string
 	playURL    string
 	headers    map[string]string
@@ -844,6 +884,7 @@ type playbackReply struct {
 }
 
 func decodePlayback(data []byte) (playbackReply, bool) {
+	data = bytes.TrimPrefix(bytes.TrimSpace(data), []byte("\ufeff"))
 	var root struct {
 		spiderPlayback
 		Data json.RawMessage `json:"data"`
@@ -851,7 +892,7 @@ func decodePlayback(data []byte) (playbackReply, bool) {
 	if json.Unmarshal(data, &root) != nil {
 		return playbackReply{}, false
 	}
-	reply := playbackReply{playURL: root.PlayURL, headers: root.playbackHeaders(), needsParse: root.requiresParser()}
+	reply := playbackReply{playURL: strings.TrimSpace(root.PlayURL), headers: root.playbackHeaders(), needsParse: root.requiresParser()}
 	// Only the outer envelope can select a parser. An explicit URL always wins.
 	if len(root.URL) == 0 {
 		var inner spiderPlayback
@@ -859,14 +900,24 @@ func decodePlayback(data []byte) (playbackReply, bool) {
 			return playbackReply{}, false
 		}
 		root.URL = inner.URL
+		data = root.Data
 		reply.headers = mergeHeaderMaps(reply.headers, inner.playbackHeaders())
 		reply.needsParse = reply.needsParse || inner.requiresParser()
 	}
-	reply.urls = playbackURLs(root.URL)
+	if metadata, err := tvbox.PlaybackMetadata(data); err == nil {
+		reply.subs = subtitleTracks(metadata.Subs)
+		if metadata.URL != "" {
+			reply.urls = []string{metadata.URL}
+		}
+	}
+	if len(reply.urls) == 0 {
+		reply.urls = playbackURLs(root.URL)
+	}
 	return reply, len(reply.urls) > 0
 }
 
 type mediaChoice struct {
+	subs    []tvSubtitle
 	url     string
 	headers map[string]string
 }
@@ -889,7 +940,7 @@ func (reply playbackReply) directChoices(base map[string]string, parsed bool) []
 			continue
 		}
 		if cmsEpisodeLink(clean) && (parsed || directVideoLike(clean)) {
-			choices = append(choices, mediaChoice{clean, mergeHeaderMaps(headers, inline)})
+			choices = append(choices, mediaChoice{url: clean, headers: mergeHeaderMaps(headers, inline), subs: reply.subs})
 		}
 	}
 	return choices
@@ -917,6 +968,11 @@ func (c *apiClient) spiderChoices(ctx context.Context, p *cmsPlan, s cmsSite, ep
 		return nil, spiderIssue("play")
 	}
 	choices, err := c.jsonParseEpisode(ctx, clean, ep.flag, reply.playURL, s.Parses, mergeHeaderMaps(reply.headers, inline))
+	for i := range choices {
+		if len(choices[i].subs) == 0 {
+			choices[i].subs = reply.subs
+		}
+	}
 	if len(choices) == 0 && err == nil {
 		err = reply.shareError()
 	}
@@ -939,6 +995,7 @@ func (c *apiClient) chooseMedia(ctx context.Context, p *cmsPlan, item *searchRes
 			continue
 		}
 		item.setEpisodeMedia(index, media)
+		item.tvSubtitles = choice.subs
 		if i+1 < len(choices) {
 			item.spiderQuality = spiderQuality{p, index, choices[i+1:]}
 		}

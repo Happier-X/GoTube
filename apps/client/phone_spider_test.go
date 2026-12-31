@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -557,14 +559,22 @@ func testPhoneSpiderFlow(t *testing.T, kind string) {
 		jar = "https://plugin.example/provider.js"
 	}
 	calls := 0
+	const legacyJS = "module.exports = {}"
+	pin := strings.Repeat("a", 64)
+	if kind == "js" {
+		pin = fmt.Sprintf("%x", sha256.Sum256([]byte(legacyJS)))
+	}
 	c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path != "/api/search/plan" || r.URL.Query().Get("spider") != "1" || r.URL.Query().Get("js") != "1" {
 			t.Error("server received a phone-only query", r.URL)
 			return updateResponse(500, ""), nil
 		}
-		return updateResponse(200, `{"version":1,"server":false,"sources":[{"key":"`+key+`","name":"本地","api":"","plugin":{"jar":"`+jar+`","sha256":"`+strings.Repeat("a", 64)+`","hosts":["media.example"],"engine":"`+engine+`","spider":"`+name+`","ext":"test"}}]}`), nil
+		return updateResponse(200, `{"version":1,"server":false,"sources":[{"key":"`+key+`","name":"本地","api":"","plugin":{"jar":"`+jar+`","sha256":"`+pin+`","hosts":["media.example"],"engine":"`+engine+`","spider":"`+name+`","ext":"test"}}]}`), nil
 	})
 	c.direct.runSpider = func(ctx context.Context, p phoneSpider, op, value, flag string) (string, error) {
+		if op == "module" && kind == "js" {
+			return legacyJS, nil
+		}
 		calls++
 		if p.Spider != name || p.Engine != engine || p.Ext != "test" || p.Jar != jar {
 			t.Error(p)

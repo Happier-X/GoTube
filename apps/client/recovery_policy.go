@@ -97,7 +97,11 @@ func watchTitleKey(v string) string {
 // Preserve season markers in titles. A missing year requires the same
 // positive Douban ID. Neither field may override a conflicting known value.
 func compatibleTitle(a, b searchResult) bool {
-	return watchTitleKey(a.Title) != "" && watchTitleKey(a.Title) == watchTitleKey(b.Title) &&
+	left, right := watchTitleKey(a.Title), watchTitleKey(b.Title)
+	if left != right {
+		left, right = playbackTitleKey(a.Title), playbackTitleKey(b.Title)
+	}
+	return left != "" && left == right &&
 		(!knownYear(a.Year) || !knownYear(b.Year) || strings.TrimSpace(a.Year) == strings.TrimSpace(b.Year)) &&
 		(a.DoubanID <= 0 || b.DoubanID <= 0 || a.DoubanID == b.DoubanID)
 }

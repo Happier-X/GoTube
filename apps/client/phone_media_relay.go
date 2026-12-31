@@ -117,16 +117,28 @@ func playbackURLs(raw json.RawMessage) []string {
 			return nil
 		}
 		count++
-		if len(entry) == 0 || entry[0] != '"' || json.Unmarshal(entry, &value) != nil {
+		// Adapted from MyDouyin internal/tvbox/client.go parsePlayURLField
+		// (Apache-2.0, third_party/mydouyin/LICENSE). Stream mixed lists in
+		// provider order and apply the same URL checks to object entries.
+		if len(entry) > 0 && entry[0] == '{' {
+			var stream struct {
+				URL string `json:"url"`
+			}
+			if json.Unmarshal(entry, &stream) != nil {
+				continue
+			}
+			value = stream.URL
+		} else if len(entry) == 0 || entry[0] != '"' || json.Unmarshal(entry, &value) != nil {
 			continue
+		} else {
+			switch count {
+			case 1:
+				label = strings.TrimSpace(value)
+			case 2:
+				id = strings.TrimSpace(value)
+			}
 		}
 		value = strings.TrimSpace(value)
-		switch count {
-		case 1:
-			label = value
-		case 2:
-			id = value
-		}
 		if !strings.Contains(value, "://") {
 			continue
 		}
@@ -288,21 +300,6 @@ func mergeHeaderMaps(base, over map[string]string) map[string]string {
 	return out
 }
 
-func parseHeaderJSON(raw json.RawMessage) map[string]string {
-	if len(raw) == 0 {
-		return nil
-	}
-	out := map[string]string{}
-	if json.Unmarshal(raw, &out) == nil {
-		return out
-	}
-	var text string
-	if json.Unmarshal(raw, &text) == nil && text != "" {
-		_ = json.Unmarshal([]byte(text), &out)
-	}
-	return out
-}
-
 func directVideoLike(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -357,16 +354,7 @@ func (c *apiClient) jsonParseEpisode(ctx context.Context, rawURL, flag, playURL 
 	if rule == nil {
 		return nil, nil
 	}
-	endpoint := rule.URL
-	if strings.Contains(endpoint, "{url}") {
-		endpoint = strings.ReplaceAll(endpoint, "{url}", url.QueryEscape(rawURL))
-	} else {
-		sep := "?"
-		if strings.Contains(endpoint, "?") {
-			sep = "&"
-		}
-		endpoint = endpoint + sep + "url=" + url.QueryEscape(rawURL)
-	}
+	endpoint := parserRequestURL(rule.URL, rawURL)
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	data, err := jsonParseGet(ctx, endpoint, mergeHeaderMaps(rule.Headers, nil))
@@ -383,6 +371,28 @@ func (c *apiClient) jsonParseEpisode(ctx context.Context, rawURL, flag, playURL 
 		}
 	}
 	return nil, reply.shareError()
+}
+
+// TVBox parsers may supply a complete query prefix including the
+// destination parameter. Preserve signed query bytes and escape only the input.
+func parserRequestURL(endpoint, raw string) string {
+	endpoint, _, _ = strings.Cut(endpoint, "#")
+	value := url.QueryEscape(raw)
+	if strings.Contains(endpoint, "{url}") {
+		return strings.ReplaceAll(endpoint, "{url}", value)
+	}
+	_, query, hasQuery := strings.Cut(endpoint, "?")
+	if !hasQuery {
+		return endpoint + "?url=" + value
+	}
+	last := query[strings.LastIndexByte(query, '&')+1:]
+	if key, v, ok := strings.Cut(last, "="); ok && key != "" && v == "" {
+		return endpoint + value
+	}
+	if query != "" && !strings.HasSuffix(query, "&") {
+		endpoint += "&"
+	}
+	return endpoint + "url=" + value
 }
 
 func validHTTPURL(raw string) bool {

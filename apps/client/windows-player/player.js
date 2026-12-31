@@ -22,6 +22,12 @@ function play() {
 
 startButton.addEventListener("click", play);
 
+function remuxRoot(url) {
+  return url.protocol === "http:" && url.hostname === "127.0.0.1" && url.port &&
+    /^\/gotube-mkv\/[A-Z2-7]{26,}\/stream\.m3u8$/.test(url.pathname) &&
+    !url.search && !url.hash && !url.username && !url.password;
+}
+
 function startHLS() {
   if (!window.Hls?.isSupported()) {
     error = "hls-unavailable";
@@ -34,7 +40,9 @@ function startHLS() {
     emeEnabled: false,
     xhrSetup(xhr, address) {
       const url = new URL(address);
-      if (url.protocol !== "https:" || url.username || url.password) {
+      const local = remuxRoot(source) && url.origin === source.origin &&
+        url.pathname.startsWith(new URL(".", source).pathname) && !url.search && !url.hash;
+      if ((!local && url.protocol !== "https:") || url.username || url.password) {
         throw new Error("Invalid media resource");
       }
       xhr.withCredentials = false;
@@ -56,11 +64,13 @@ video.addEventListener("error", () => {
   }
 });
 
-window.moonPlayer = ({ source: address, commands }) => {
+window.moonPlayer = ({ source: address, commands, caption }) => {
+  const label = document.getElementById("caption");
+  if (label.textContent !== caption) label.textContent = caption || "";
   if (!source && !error) {
     try {
       source = new URL(address);
-      if (source.protocol !== "https:" || source.username || source.password) throw new Error();
+      if ((!remuxRoot(source) && source.protocol !== "https:") || source.username || source.password) throw new Error();
       if (/\.m3u8$/i.test(source.pathname) || /\.m3u8(?:$|[&#])/i.test(source.search)) {
         startHLS();
       } else {

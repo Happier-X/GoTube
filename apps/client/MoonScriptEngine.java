@@ -157,8 +157,10 @@ final class MoonScriptEngine {
             throw new IllegalArgumentException();
         String source = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
             .replaceFirst("^\uFEFF", "")
+            // Only this built-in binding is available. Never load external modules.
+            .replaceAll("(?m)^[ \\t]*import\\s*\\{\\s*net\\s*\\}\\s*from\\s*(['\"])catvod\\1[ \\t]*;?", "")
             .replaceFirst("(?m)^\\s*export\\s+default\\s+", "module.exports = ")
-            .replaceAll("(?m)^\\s*export\\s+(?=function\\s+)", "");
+            .replaceAll("(?m)^\\s*export\\s+(?=(?:function|const|let|var)\\s+)", "");
         JSONObject input = new JSONObject().put("op", args.getString("op"))
             .put("value", args.getString("value")).put("flag", args.optString("flag", ""))
             .put("ext", plugin.optString("ext", "")).put("siteKey", plugin.optString("siteKey", ""));
@@ -174,13 +176,18 @@ final class MoonScriptEngine {
             scope.defineProperty("__params", input.toString(), attrs);
             cx.evaluateString(scope, HELPERS, "helpers", 1, null);
             Object result = cx.evaluateString(scope, source + "\n;__dispatch(JSON.parse(__params));", "rule", 1, null);
+            if (result instanceof Scriptable) {
+                // Drain only jobs queued by this invocation. No timers or external event loop.
+                cx.processMicrotasks();
+                result = ScriptableObject.getProperty((Scriptable) result, "json");
+            }
             if (!(result instanceof CharSequence) || ((CharSequence)result).length() > 192 * 1024)
                 throw new IllegalArgumentException();
             return result.toString();
         }
     }
 
-    // A deliberately small synchronous TVBox interface. The subscription's
+    // A deliberately small TVBox interface. The subscription's
     // interpreter, imports and request headers are never loaded or forwarded.
     private static final String HELPERS = """
         var module = {exports:{}}, exports = module.exports;
@@ -192,15 +199,24 @@ final class MoonScriptEngine {
         }
         var request = fetch;
         function req(raw, opts) { return {content:fetch(raw,opts),code:200,headers:{}}; }
+        // MyDouyin jsHost / catvod API, using only the existing broker's text GET.
+        function http(raw, opts) {
+            return Promise.resolve().then(function(){
+                if (opts && (opts.data != null || opts.body != null || Number(opts.buffer) === 2))
+                    throw Error('text GET only');
+                return req(String(raw),opts);
+            });
+        }
+        var net = {http:http,req:http};
         function urljoin(base,path) { return path ? __bridge('join',base,path) : ''; }
         function pdfa(html,css) { return JSON.parse(__bridge('all',html,css)); }
         function pdfh(html,css) { return css ? __bridge('one',html,css) : ''; }
         function pd(html,css,base) { return urljoin(base || rule.host,pdfh(html,css)); }
         var jsp = {pdfa:pdfa,pdfh:pdfh,pd:pd};
-        function __search(r,word) {
-            var path = r.searchUrl.split('**').join(encodeURIComponent(word)).split('fypage').join('1');
+        function __search(r,word,path,selector) {
+            if (path === undefined) path = r.searchUrl.split('**').join(encodeURIComponent(word)).split('fypage').join('1');
             var base = urljoin(r.host,path), html = fetch(base);
-            var fields = (!r.搜索 || r.搜索 === '*' ? r.一级 : r.搜索).split(';');
+            var fields = (selector || (!r.搜索 || r.搜索 === '*' ? r.一级 : r.搜索)).split(';');
             var json = fields[0].indexOf('json:') === 0;
             function read(obj,path) {
                 if (!path) return '';
@@ -270,21 +286,88 @@ final class MoonScriptEngine {
             } else if (r.play_parse) throw Error('missing lazy');
             return input;
         }
+        // Adapted from MyDouyin internal/tvbox/js_spider.go (Apache-2.0,
+        // third_party/mydouyin/LICENSE) for the isolated Rhino runtime.
+        function __after(value, fn) {
+            return value && typeof value.then === 'function' ? value.then(fn) : fn(value);
+        }
+        function __invoke(api,p) {
+            if (!api) throw Error('missing spider');
+            var init = typeof api.init === 'function' ? api.init(p.ext,p.siteKey) : null;
+            return __after(init,function(){
+                var v = p.value;
+                if (p.op === 'home') return (api.home || api.homeContent).call(api,true);
+                if (p.op === 'homeVod') return (api.homeVod || api.homeVideoContent).call(api);
+                if (p.op === 'category') {
+                    var parts = p.flag.split('\\n');
+                    return (api.category || api.categoryContent).call(api,v,Number(parts[0]),true,JSON.parse(parts[1]));
+                }
+                if (p.op === 'search') return typeof api.search === 'function' ?
+                    api.search(v,false,1) : api.searchContent(v,false,'1');
+                if (p.op === 'detail') return typeof api.detail === 'function' ?
+                    api.detail(v) : api.detailContent([v]);
+                if (p.op === 'play') return (typeof api.play === 'function' ?
+                    api.play : api.playerContent).call(api,p.flag,v,[]);
+                throw Error('unknown operation');
+            });
+        }
         function __dispatch(p) {
             var value = p.value, result;
-            if (typeof rule !== 'undefined' && rule.searchUrl) {
+            if (typeof rule !== 'undefined' && (rule.searchUrl || rule.url || rule.class_parse || rule.推荐)) {
+                if (p.op === 'home') {
+                    var names = String(rule.class_name || '').split('&');
+                    var ids = String(rule.class_url || '').split('&');
+                    var cats = [];
+                    names.slice(0,100).forEach(function(name,i){
+                        if (name && ids[i]) cats.push({type_id:ids[i],type_name:name});
+                    });
+                    if (rule.class_parse) {
+                        var parts = rule.class_parse.split(';');
+                        var doc = fetch(urljoin(rule.host,rule.homeUrl || '/'));
+                        var rows = JSON.parse(__bridge('searchRows',doc,JSON.stringify(parts.slice(0,3))));
+                        rows.forEach(function(row){
+                            var match = parts[3] ? row[1].match(parts[3]) : [row[1],row[1]];
+                            if (row[0] && match && match[1] && cats.length < 100 &&
+                                !cats.some(function(c){return c.type_id === match[1];}))
+                                cats.push({type_id:match[1],type_name:row[0]});
+                        });
+                    }
+                    result = {'class':cats,filters:rule.filter || {},list:[]};
+                }
+                if (p.op === 'homeVod' && rule.推荐) {
+                    result = __search(rule,'',rule.homeUrl || '/',rule.推荐 === '*' ? rule.一级 : rule.推荐);
+                }
+                if (p.op === 'category') {
+                    var pg = p.flag.split('\\n');
+                    var filter = JSON.parse(pg[1]), path = rule.url;
+                    var first = path.match(/\\[([^\\[\\]]+)\\]$/);
+                    if (first) path = pg[0] === '1' ? first[1] : path.slice(0,first.index);
+                    path = path.split('fypage').join(pg[0]).split('fyfilter').join(rule.filter_url || '')
+                        .replace(/\\{\\{\\s*fl\\.(\\w+)(?:\\s+or\\s+['"]([^'"]*)['"])?\\s*\\}\\}/g,
+                            function(_,k,fallback){return encodeURIComponent(filter[k] || fallback || '');})
+                        .split('fyclass').join(encodeURIComponent(value));
+                    result = __search(rule,'',path,rule.一级);
+                }
                 if (p.op === 'search') result = __search(rule,value);
                 if (p.op === 'detail') result = __detail(rule,value);
                 if (p.op === 'play') result = __lazy(rule,value,p.flag);
             } else {
                 var api = typeof __jsEvalReturn === 'function' ? __jsEvalReturn() : module.exports;
-                if (!api.search && !api.searchContent && !api.detail && !api.detailContent &&
-                    !api.play && !api.playerContent) api = this;
-                if (typeof api.init === 'function') api.init(p.ext,p.siteKey);
-                if (p.op === 'search') result = api.search ? api.search(value,false,1) : api.searchContent(value,false,'1');
-                if (p.op === 'detail') result = api.detail ? api.detail(value) : api.detailContent([value]);
-                if (p.op === 'play') result = (api.play || api.playerContent).call(api,p.flag,value,[]);
+                if (typeof api === 'function') {
+                    api = api();
+                } else if (api && !api.search && !api.searchContent && !api.detail && !api.detailContent &&
+                    !api.home && !api.homeContent && !api.category && !api.categoryContent &&
+                    !api.play && !api.playerContent && !api.then) api = this;
+                result = __after(api,function(obj){return __invoke(obj,p);});
             }
+            if (result && typeof result.then === 'function') {
+                var box = {};
+                result.then(function(out){box.json=__encode(p,out);});
+                return box;
+            }
+            return __encode(p,result);
+        }
+        function __encode(p,result) {
             if (typeof result === 'string') {
                 result = result.trim();
                 if (p.op === 'play' && result.indexOf('https://') === 0) result = {parse:0,url:result};
@@ -308,6 +391,7 @@ final class MoonScriptEngine {
                 if (result.jx === false) result.jx = 0;
             }
             if (Array.isArray(result)) result = {list:result};
+            if (p.op === 'home' && result && Array.isArray(result['class']) && !result.list) result.list = [];
             if (p.op === 'play' ? !(result && (result.url || nestedPlay)) : !Array.isArray(result.list)) throw Error('result');
             return JSON.stringify(result);
         }

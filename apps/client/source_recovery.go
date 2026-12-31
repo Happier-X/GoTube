@@ -369,22 +369,36 @@ func (r *androidRecoverySession) pump() {
 
 // An accepted URL may still fail in the decoder. Race the remaining
 // verified lines against other sources using one existing recovery slot.
-func (r *androidRecoverySession) trySpiderLine(item searchResult) {
+func (r *androidRecoverySession) tryLocalLine(item searchResult) {
 	index, generation := r.index, r.generation
-	if r.special || item.spiderNext <= 0 || !r.client.inPlaybackScope(item.Source, false) {
+	cms := len(item.cmsBackup[index]) > 0 && hasPlaybackEpisode(item, index) && !item.ProxyMode && len(item.PlaybackURLs) == 0
+	if r.special || !r.client.inPlaybackScope(item.Source, false) {
 		return
 	}
-	if _, ok := item.spiderRoute(index, item.spiderNext); !ok && !item.spiderQuality.available(index) {
+	if cms && !r.client.cmsBackupAllowed(item) {
 		return
 	}
-	const slot = "local-spider-line"
+	if !cms {
+		if item.spiderNext <= 0 {
+			return
+		}
+		if _, ok := item.spiderRoute(index, item.spiderNext); !ok && !item.spiderQuality.available(index) {
+			return
+		}
+	}
+	const slot = "local-source-line"
 	r.pending[slot] = true
 	failed := maps.Clone(r.media)
 	d := cloneCMS([]searchResult{item})[0]
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(r.work, androidSourceTimeout)
 	r.request(ctx, cancel, func(ctx context.Context, c *apiClient) func() {
-		err := c.resolveSpiderRoutes(ctx, &d, index, d.spiderNext, failed)
+		var err error
+		if cms {
+			err = c.resolveCMSBackup(ctx, &d, index, failed)
+		} else {
+			err = c.resolveSpiderRoutes(ctx, &d, index, d.spiderNext, failed)
+		}
 		result := androidResolved{detail: d}
 		if err != nil {
 			result.problem = playbackFailure(err, "备用线路解析失败")
@@ -401,7 +415,7 @@ func (r *androidRecoverySession) trySpiderLine(item searchResult) {
 				return
 			}
 			delete(r.pending, slot)
-			if !r.active() || !r.allowed() || !c.inPlaybackScope(item.Source, false) || !c.spiderEnabled() {
+			if !r.active() || !r.allowed() || !c.inPlaybackScope(item.Source, false) || (!cms && !c.spiderEnabled()) || (cms && !c.cmsBackupAllowed(item)) {
 				r.pump()
 				return
 			}
@@ -470,7 +484,7 @@ func (r *androidRecoverySession) failed(item searchResult, reason string) {
 		})
 	})
 	r.show(androidPlayAttempt{message: "正在缓冲…"})
-	r.trySpiderLine(item)
+	r.tryLocalLine(item)
 	r.pump()
 }
 
@@ -576,12 +590,18 @@ func (r *androidRecoverySession) acceptPrimary(item searchResult, generation uin
 	}
 	if result.problem != "" {
 		r.rememberShare(item, result)
+		if len(result.detail.cmsBackup[r.index]) > 0 && result.providerEpisode == r.index+1 {
+			item = result.detail
+		}
 		if result.direct != "" {
 			r.direct = androidPlayAttempt{detail: &result.detail, media: result.direct, providerEpisode: result.providerEpisode}
 		}
 		if r.primaryPending {
 			r.primaryPending = false
 			r.failures = append(r.failures, searchSource(item)+" · "+result.problem)
+			if len(item.cmsBackup[r.index]) > 0 && !r.disabled {
+				r.tryLocalLine(item)
+			}
 			r.pump()
 		} else {
 			r.failed(item, result.problem)
@@ -831,6 +851,9 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 				if current.failed && !special {
 					if share, source := r.share, r.shareSource; share.link != "" && client.inPlaybackScope(source, false) {
 						ui.Text("可以在网盘中查看分享内容，可能需要登录。").Style(mutedStyle)
+						a.pairDriveButton("用本机伴侣打开"+share.provider, share.link, func() bool {
+							return r.active() && r.allowed() && client.inPlaybackScope(source, false) && r.share == share
+						})
 						ui.Button("从网盘或本机选视频").Style(touchStyle).OnClick(func() { a.router.Push("/drive-video") })
 						ui.Button("打开" + share.provider).Style(touchStyle).OnClick(func() {
 							if !r.active() || !r.allowed() || !client.inPlaybackScope(source, false) || r.share != share {

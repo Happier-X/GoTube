@@ -62,6 +62,31 @@ func (c *apiClient) ensureDirectMediaURL(ctx context.Context, d *searchResult, i
 	if isDirectVideoFile(u.Path) {
 		return nil
 	}
+	// Use only parsers distributed for this exact source. Never send a
+	// playback ticket or a remote detail to another site's resolver.
+	if d.cmsBackupAPI != "" && !d.ProxyMode && len(d.PlaybackURLs) == 0 && c.cmsBackupAllowed(*d) {
+		c.direct.mu.Lock()
+		plan := c.direct.plan
+		var rules []boxParse
+		if plan != nil {
+			if site := plan.site(d.Source); site != nil && site.API == d.cmsBackupAPI && site.Plugin == nil {
+				rules = site.Parses
+			}
+		}
+		c.direct.mu.Unlock()
+		if len(rules) > 0 {
+			choices, issue := c.jsonParseEpisode(ctx, raw, d.cmsFlag, "", rules, nil)
+			if issue != nil {
+				return issue
+			}
+			if len(choices) > 0 {
+				return c.chooseMedia(ctx, plan, d, index, choices, nil)
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+		}
+	}
 	media, headers, err := resolveShareMediaURL(ctx, raw)
 	if err != nil {
 		return errors.New("片源网页未返回可用播放地址")

@@ -66,6 +66,7 @@ type app struct {
 	busy            *ui.Signal[bool]
 
 	resultsClient                *apiClient
+	driveStream                  string
 	cancelSearch                 context.CancelFunc
 	exactSearch, aggregateSearch *ui.Signal[bool]
 	query, submittedQuery        *ui.Signal[string]
@@ -157,6 +158,9 @@ func (a *app) bindSession(client *apiClient) {
 	if runtime.GOOS == "android" {
 		client.playbackSettings = a.store
 		client.direct = newDirectCatalog()
+	} else if runtime.GOOS == "windows" && strings.HasPrefix(client.base, "https://") {
+		client.direct = newDesktopCatalog()
+		client.direct.engine = desktopEngineForSite(client.base)
 	}
 	client.onRenew = func(token string) {
 		a.win.Update(func() {
@@ -322,6 +326,8 @@ func (a *app) signedInRoutes() {
 			a.subpage("用户设备", func() { a.securityPage(r.Query("username")) })
 		case runtime.GOOS == "android" && r.Match("/phone-play/{key}"):
 			a.androidPlaybackWhileVisible(r.Path(), func() { a.subpage("本机播放", func() { a.phoneDownloads(r.Param("key")) }) })
+		case runtime.GOOS == "android" && r.Match("/drive-watch"):
+			a.androidPlaybackWhileVisible(r.Path(), func() { a.subpage("网盘播放", a.driveWatch) })
 		case runtime.GOOS == "android" && r.Match("/drive-video"):
 			a.androidPlaybackWhileVisible(r.Path(), func() { a.subpage("网盘与本机视频", a.driveVideos) })
 		case runtime.GOOS == "android" && r.Match("/phone-downloads"):
@@ -363,6 +369,14 @@ func (a *app) signedInRoutes() {
 		case r.Match("/play/{source}/{id}/{index}") || (runtime.GOOS == "android" && r.Match("/play/{source}/{id}")):
 			r.Title("播放")
 			a.playPage(r)
+		case r.Match("/tvbox-library"):
+			a.subpage("远程媒体库", a.boxLibrary)
+		case r.Match("/tvbox-browse"):
+			if runtime.GOOS == "android" {
+				a.subpage("影视片源", a.boxBrowse)
+			} else {
+				a.desktopBrowseShell(a.boxBrowse)
+			}
 		case r.Match("/tvbox"):
 			a.subpage("TVBox 订阅", a.tvboxPage)
 		case runtime.GOOS == "android" && r.Match("/source-search"):
@@ -572,6 +586,9 @@ func (a *app) detailPage(id, source string, active func() bool) {
 }
 
 func (a *app) loadDetail(source, id string, fresh bool, loading string, render func(*searchResult), loadingHeader ...func()) {
+	a.loadDetailForEpisode(source, id, fresh, -1, loading, render, loadingHeader...)
+}
+func (a *app) loadDetailForEpisode(source, id string, fresh bool, index int, loading string, render func(*searchResult), loadingHeader ...func()) {
 	reload := ui.NewSignal(0)
 	ui.Dynamic(func() {
 		reload.Get()
@@ -594,6 +611,9 @@ func (a *app) loadDetail(source, id string, fresh bool, loading string, render f
 		})
 		a.load(func(ctx context.Context, client *apiClient) func() {
 			info, err := client.detail(ctx, source, id, fresh)
+			if err == nil && index >= 0 && client.direct != nil && (len(info.spiderEpisodes) > 0 || info.cmsBackupAPI != "") {
+				err = client.resolveTVBoxEpisode(ctx, &info, index)
+			}
 			return func() {
 				if err != nil {
 					problem.Set(err)
@@ -749,7 +769,7 @@ func (a *app) playPage(route *ui.Route) {
 	}
 	ui.Column().Style(pageStyle, layout).Children(func() {
 		ui.Show(func() bool { return !a.fullscreen.Get() }, a.backButton)
-		a.loadDetail(source, id, true, "正在获取播放地址…", func(detail *searchResult) {
+		a.loadDetailForEpisode(source, id, true, index, "正在获取播放地址…", func(detail *searchResult) {
 			a.playBody(detail, index, position, "", nil, nil)
 		})
 	})
@@ -1022,6 +1042,7 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 			}
 		}
 		selected := ui.NewSignal(media)
+		castTarget := newCastTarget()
 		// Keep pause intent across player replacements within this episode.
 		chrome.quality = &episodeQuality{play: ui.NewSignal(true)}
 		ui.Dynamic(func() {
@@ -1053,7 +1074,8 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 				a.commentSettings(detail, chrome.commentStyle, track)
 				a.phoneDownloadButton(*detail, index, false)
 				a.phoneDownloadButton(*detail, index, true)
-				a.projectionTools(chrome.subtitles, chrome.subtitleDelay, chrome.render)
+				a.projectionTools(chrome.subtitles, chrome.subtitleDelay, chrome.render, detail, index)
+				a.castTools(selected, detail.Title, castTarget)
 				a.audioButton()
 				chrome.render.controls()
 				a.videoEnhancement(selected)
@@ -1082,6 +1104,7 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 		return
 	}
 	a.playVideoWithSettings(media, position, prefs, false, openPicker, chrome, save)
+	castTarget := newCastTarget()
 	ui.Show(func() bool { return !a.fullscreen.Get() }, func() {
 		ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 			if index > 0 {
@@ -1091,6 +1114,10 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 				ui.Button("下一集").Style(touchStyle).OnClick(next)
 			}
 			ui.PrimaryButton("选集 / 换源").Style(touchStyle).OnClick(openPicker)
+			if runtime.GOOS == "windows" {
+				a.castTools(ui.NewSignal(media), detail.Title, castTarget)
+				a.externalPlayers(media, detail.Title)
+			}
 		})
 	})
 	ui.Dialog(picking, func(panel ui.Element) {

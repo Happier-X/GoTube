@@ -35,7 +35,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 
 /**
- * One Android isolated UID per operation. Only open a verified read-only file
+ * One Android isolated UID per provider session. Only open a verified read-only file
  * in the child. No site client, account, WebView, cookies or filesystem API is
  * delegated. A provider can ask for a bounded GET to an exact approved host.
  */
@@ -278,6 +278,17 @@ abstract class SpiderServiceBase extends Service {
                         if ("warm".equals(op) && args.getJSONObject("plugin").optBoolean("devicePin"))
                             throw new Failure("digest");
                         File jar = artifact(app, args);
+                        if ("module".equals(op)) {
+                            JSONObject plugin = args.getJSONObject("plugin");
+                            if (!"js".equals(plugin.optString("engine"))) throw new Failure("script");
+                            byte[] source;
+                            try (InputStream stream = new FileInputStream(jar)) {
+                                source = read(stream, MoonScriptEngine.LIMIT);
+                            }
+                            if (!matches(source, plugin.getString("sha256"))) throw new Failure("digest");
+                            reply.accept(new String(source, java.nio.charset.StandardCharsets.UTF_8), "");
+                            return;
+                        }
                         if ("warm".equals(op)) {
                             reply.accept("ready", "");
                             return;
@@ -302,6 +313,44 @@ abstract class SpiderServiceBase extends Service {
                 reply.accept(result, result == null ? stage : "");
             });
         } catch (RejectedExecutionException busy) { reply.accept(null, "busy"); }
+    }
+
+    private static final MoonSpiderSessions<Binding> sessions =
+            new MoonSpiderSessions<>(3, 90000, new ScheduledThreadPoolExecutor(1));
+
+    private static final class Binding implements ServiceConnection, AutoCloseable {
+        final Context context;
+        final CompletableFuture<IBinder> ready = new CompletableFuture<>();
+        volatile CompletableFuture<String> pending;
+        volatile boolean dead;
+        boolean bound;
+
+        Binding(Context app) { context = app; }
+        @Override public void onServiceConnected(ComponentName name, IBinder service) {
+            ready.complete(service);
+        }
+        private void lost() {
+            dead = true;
+            ready.complete(null);
+            CompletableFuture<String> call = pending;
+            if (call != null) call.complete(null);
+        }
+        @Override public void onServiceDisconnected(ComponentName name) { lost(); }
+        @Override public void onBindingDied(ComponentName name) { lost(); }
+        @Override public void onNullBinding(ComponentName name) { lost(); }
+        @Override public void close() {
+            lost();
+            if (bound) context.unbindService(this);
+        }
+        IBinder connect(long end) throws Exception {
+            if (!bound) {
+                Intent intent = new Intent(context, MoonSpiderService.class);
+                bound = context.bindIsolatedService(intent, Context.BIND_AUTO_CREATE,
+                        "task" + serial.incrementAndGet(), connections, this);
+                if (!bound) return null;
+            }
+            return ready.get(Math.max(1, end - android.os.SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
+        }
     }
 
     private static String invoke(Context ctx, JSONObject args, File file, long end) throws Exception {
@@ -335,46 +384,55 @@ abstract class SpiderServiceBase extends Service {
                 return true;
             }
         };
-        ServiceConnection conn = new ServiceConnection() {
-            @Override public void onServiceConnected(ComponentName name, IBinder service) {
-                if (result.isDone()) return;
-                Parcel input = Parcel.obtain();
-                try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)) {
-                    input.writeFileDescriptor(fd.getFileDescriptor());
-                    input.writeString(args.toString());
-                    input.writeStrongBinder(callback);
-                    if (!service.transact(RUN, input, null, IBinder.FLAG_ONEWAY)) result.complete(null);
-                } catch (Exception e) { report("bind", e); result.complete(null); }
-                finally { input.recycle(); }
-            }
-            @Override public void onServiceDisconnected(ComponentName name) { result.complete(null); }
-            @Override public void onBindingDied(ComponentName name) { result.complete(null); }
-            @Override public void onNullBinding(ComponentName name) { result.complete(null); }
-        };
-        Intent intent = new Intent(ctx, MoonSpiderService.class);
-        if (!ctx.bindIsolatedService(intent, Context.BIND_AUTO_CREATE,
-                "task" + serial.incrementAndGet(), connections, conn)) return null;
+        String session = args.optString("session");
+        boolean reuse = !session.isEmpty() && plugin.optString("engine").isEmpty();
+        String key = reuse ? session + "/" + plugin.toString() : "once/" + serial.incrementAndGet();
+        Binding conn = sessions.acquire(key, end - android.os.SystemClock.elapsedRealtime(),
+                () -> new Binding(ctx.getApplicationContext()));
+        boolean keep = false;
         try {
-            return result.get(Math.max(1, end - android.os.SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
+            conn.pending = result;
+            IBinder service = conn.connect(end);
+            if (conn.dead || service == null || android.os.SystemClock.elapsedRealtime() >= end) return null;
+            Parcel input = Parcel.obtain();
+            try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)) {
+                input.writeFileDescriptor(fd.getFileDescriptor());
+                input.writeString(args.toString());
+                input.writeStrongBinder(callback);
+                if (!service.transact(RUN, input, null, IBinder.FLAG_ONEWAY)) return null;
+            } finally { input.recycle(); }
+            String response = result.get(Math.max(1, end - android.os.SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
+            keep = reuse && response != null;
+            return response;
         } finally {
             result.complete(null);
-            ctx.unbindService(conn);
+            conn.pending = null;
+            sessions.release(key, conn, keep && !conn.dead);
         }
     }
 
     // The following code only runs under the isolated UID.
     @Override public IBinder onBind(Intent intent) {
-        AtomicBoolean used = new AtomicBoolean();
         return new Binder() {
             @Override protected boolean onTransact(int code, Parcel input, Parcel out, int flags) {
-                if (code != RUN || !used.compareAndSet(false, true)) return false;
+                if (code != RUN) return false;
                 ParcelFileDescriptor fd = input.readFileDescriptor();
                 String args = input.readString();
                 IBinder callback = input.readStrongBinder();
                 String result = null, stage = "reply";
                 try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(fd)) {
                     JSONObject request = new JSONObject(args);
-                    result = execute(read(in, artifactLimit(request.getJSONObject("plugin"))), request, callback);
+                    activeBroker = callback;
+                    if (provider == null) {
+                        result = execute(read(in, artifactLimit(request.getJSONObject("plugin"))), request, callback);
+                    } else {
+                        Thread thread = Thread.currentThread();
+                        ClassLoader previous = thread.getContextClassLoader();
+                        try {
+                            thread.setContextClassLoader(provider.getClass().getClassLoader());
+                            result = dispatch(provider, request);
+                        } finally { thread.setContextClassLoader(previous); }
+                    }
                 } catch (Throwable failure) {
                     if (failure instanceof Failure) stage = ((Failure)failure).stage;
                     else if (failure instanceof LinkageError) stage = "library";
@@ -382,6 +440,7 @@ abstract class SpiderServiceBase extends Service {
                     else stage = "call";
                     report(stage, failure);
                 }
+                activeBroker = null;
                 Parcel reply = Parcel.obtain();
                 try {
                     reply.writeString(result != null && result.length() <= RESPONSE_LIMIT ? result : null);
@@ -392,6 +451,19 @@ abstract class SpiderServiceBase extends Service {
                 return true;
             }
         };
+    }
+
+    private volatile IBinder activeBroker;
+    private volatile Spider provider;
+
+    @Override public void onDestroy() {
+        Spider current = provider;
+        provider = null;
+        activeBroker = null;
+        super.onDestroy();
+        if (current != null) {
+            try { current.destroy(); } catch (Throwable ignored) { }
+        }
     }
 
     private static int artifactLimit(JSONObject plugin) {
@@ -489,7 +561,9 @@ abstract class SpiderServiceBase extends Service {
         if (!names.contains("classes.dex")) throw new Failure("archive");
         URL.setURLStreamHandlerFactory(protocol -> "https".equals(protocol) ? new URLStreamHandler() {
             @Override protected URLConnection openConnection(URL url) {
-                return new BrokerConnection(url, callback);
+                IBinder broker = activeBroker;
+                if (broker == null) throw new IllegalStateException();
+                return new BrokerConnection(url, broker);
             }
         } : null);
         ClassLoader loader = new InMemoryDexClassLoader(dex.toArray(new ByteBuffer[0]), resources);
@@ -543,21 +617,39 @@ abstract class SpiderServiceBase extends Service {
                     cause instanceof UnsatisfiedLinkError) throw new Failure("native");
             throw new Failure(cause instanceof LinkageError ? "library" : "init");
         }
-        try {
-            spider.siteKey = plugin.optString("siteKey");
-            try { spider.init(context, plugin.getString("ext")); }
-            catch (Throwable failure) {
-                report("init-ext", failure);
-                throw new Failure(failure instanceof LinkageError ? "library" : "init");
-            }
-            String value = args.getString("value");
-            switch (args.getString("op")) {
-                case "search": return spider.searchContent(value, false, "1");
-                case "detail": return spider.detailContent(Collections.singletonList(value));
-                case "play": return spider.playerContent(args.getString("flag"), value, Collections.emptyList());
-                default: throw new IOException();
-            }
-        } finally { spider.destroy(); }
+        provider = spider;
+        spider.siteKey = plugin.optString("siteKey");
+        try { spider.init(context, plugin.getString("ext")); }
+        catch (Throwable failure) {
+            report("init-ext", failure);
+            throw new Failure(failure instanceof LinkageError ? "library" : "init");
+        }
+        return dispatch(spider, args);
+    }
+
+    private static String dispatch(Spider spider, JSONObject args) throws Exception {
+        String value = args.getString("value");
+        switch (args.getString("op")) {
+            case "home": return spider.homeContent(true);
+            case "homeVod": return spider.homeVideoContent();
+            case "category":
+                String[] parts = args.getString("flag").split("\n", 2);
+                JSONObject options = new JSONObject(parts[1]);
+                HashMap<String, String> filters = new HashMap<>();
+                for (Iterator<String> keys = options.keys(); keys.hasNext();) {
+                    String key = keys.next();
+                    filters.put(key, options.getString(key));
+                }
+                return spider.categoryContent(value, parts[0], true, filters);
+            case "search": return spider.searchContent(value, false, "1");
+            case "detail": return spider.detailContent(Collections.singletonList(value));
+            case "play":
+                String flag = args.getString("flag");
+                return MoonSpiderPlayback.resolve(args.optString("detailId"),
+                    () -> spider.playerContent(flag, value, Collections.emptyList()),
+                    id -> spider.detailContent(Collections.singletonList(id)));
+            default: throw new IOException();
+        }
     }
 
     private static final class BrokerConnection extends HttpsURLConnection {

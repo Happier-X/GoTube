@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"io"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -9,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -95,7 +98,80 @@ func subtitleAt(cues []subtitleCue, ms int64) string {
 	return strings.Join(lines, "\n")
 }
 
-func (a *app) projectionTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int64], render *phoneRender) {
+type tvSubtitle struct{ label, url string }
+
+func subtitleTracks(tracks []tvbox.SubtitleTrack) []tvSubtitle {
+	var out []tvSubtitle
+	seen := map[string]bool{}
+	for _, track := range tracks {
+		if seen[track.URL] || len(track.URL) > 8192 || !cmsMediaURL(track.URL) {
+			continue
+		}
+		name := normalizeSearchQuery(track.Name)
+		if name == "" {
+			name = normalizeSearchQuery(track.Lang)
+		}
+		if name == "" {
+			name = strconv.Itoa(len(out) + 1)
+		}
+		out = append(out, tvSubtitle{truncateRunes(name, 24), track.URL})
+		seen[track.URL] = true
+		if len(out) >= 8 {
+			break
+		}
+	}
+	return out
+}
+
+func readTVSubtitles(ctx context.Context, client *http.Client, track tvSubtitle) []subtitleCue {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, track.url, nil)
+	if err != nil || !cmsMediaURL(track.url) {
+		return nil
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return nil
+	}
+	const limit = 2 << 20
+	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || len(raw) > limit {
+		return nil
+	}
+	var out []subtitleCue
+	var longest int64
+	for _, cue := range tvbox.ParseSubtitle(raw, track.url) {
+		a, b := cue.Start.Milliseconds(), cue.End.Milliseconds()
+		if a < 0 || b <= a || cue.Text == "" {
+			continue
+		}
+		longest = max(longest, b)
+		out = append(out, subtitleCue{start: a, end: b, text: truncateRunes(cue.Text, 300), maxEnd: longest})
+		if len(out) >= 20000 {
+			break
+		}
+	}
+	return out
+}
+
+type subLookupTransport struct{ next http.RoundTripper }
+
+func (t subLookupTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != "GET" || r.URL.Scheme != "https" || r.URL.User != nil || (r.URL.Host != "every.film" && r.URL.Host != "subf2m.co") {
+		return nil, errCMS
+	}
+	return t.next.RoundTrip(r)
+}
+func (t subLookupTransport) CloseIdleConnections() {
+	if tr, ok := t.next.(interface{ CloseIdleConnections() }); ok {
+		tr.CloseIdleConnections()
+	}
+}
+
+func (a *app) projectionTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int64], render *phoneRender, detail *searchResult, index int) {
 	t := a.task()
 	run := func(method string) {
 		t.busy.Set(true)
@@ -130,6 +206,84 @@ func (a *app) projectionTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[i
 		})
 	}
 	ui.Button("本地字幕").Style(touchStyle).Disabled(t.busy).OnClick(func() { run("pickSubtitle") })
+	showTrack := func(prefix string, track tvSubtitle) {
+		ui.Button(prefix + track.label).Style(touchStyle).Disabled(t.busy).OnClick(func() {
+			t.busy.Set(true)
+			t.status.Set("")
+			ctx, cancel := context.WithTimeout(t.ctx, 8*time.Second)
+			a.runRequest(ctx, cancel, func(ctx context.Context, _ *apiClient) func() {
+				client := newCMSHTTP()
+				defer client.CloseIdleConnections()
+				parsed := readTVSubtitles(ctx, client, track)
+				return func() {
+					t.busy.Set(false)
+					if len(parsed) == 0 {
+						t.status.Set("无法读取字幕")
+						return
+					}
+					delay.Set(0)
+					render.setSubtitle("")
+					cues.Set(parsed)
+				}
+			})
+		})
+	}
+	for _, track := range detail.tvSubtitles {
+		showTrack("片源字幕 · ", track)
+	}
+	if detail.Title != "" && !detail.live && !detail.short && a.api.inPlaybackScope(detail.Source, false) {
+		online := ui.NewSignalFunc([]tvSubtitle(nil), nil)
+		ui.Button("在线字幕").Style(touchStyle).Disabled(t.busy).OnClick(func() {
+			if len(online.Peek()) > 0 {
+				online.Set(nil)
+				t.status.Set("")
+				return
+			}
+			t.status.Set("确认后将使用片名在 every.film 和 subf2m.co 查询字幕")
+			online.Set([]tvSubtitle{})
+		})
+		ui.Dynamic(func() {
+			results := online.Get()
+			if results == nil {
+				return
+			}
+			if len(results) > 0 {
+				for _, track := range results {
+					showTrack("在线 · ", track)
+				}
+				return
+			}
+			ui.Button("确认搜索").Style(touchStyle).Disabled(t.busy).OnClick(func() {
+				query := tvbox.OnlineSubQuery{Title: detail.Title, Year: detail.Year, IsTV: len(detail.Episodes) > 1}
+				if query.IsTV {
+					query.Episode = index + 1
+				}
+				t.busy.Set(true)
+				t.status.Set("")
+				ctx, cancel := context.WithTimeout(t.ctx, 14*time.Second)
+				a.runRequest(ctx, cancel, func(ctx context.Context, _ *apiClient) func() {
+					client := newCMSHTTP()
+					client.Transport = subLookupTransport{client.Transport}
+					defer client.CloseIdleConnections()
+					matches, err := tvbox.ManagedSubtitles(ctx, client, query)
+					return func() {
+						t.busy.Set(false)
+						online.Set(nil)
+						if err != nil {
+							t.status.Set("字幕服务暂时不可用")
+							return
+						}
+						if len(matches) == 0 {
+							t.status.Set("未找到匹配字幕")
+							return
+						}
+						online.Set(subtitleTracks(matches))
+					}
+				})
+			})
+			ui.Button("取消").Style(touchStyle).Disabled(t.busy).OnClick(func() { online.Set(nil); t.status.Set("") })
+		})
+	}
 	ui.Show(func() bool { return len(cues.Get()) > 0 || render != nil && render.script.Get() != "" }, func() {
 		if render != nil {
 			ui.Text(render.assStatus).Style(mutedStyle)

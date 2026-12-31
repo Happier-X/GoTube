@@ -198,7 +198,7 @@ func (a *app) desktopBrowseShell(content func()) {
 			for _, category := range browseCategories {
 				links = append(links, link{category.label, category.path()})
 			}
-			links = append(links, link{"电视直播", "/live"}, link{"收藏", "/favorites"},
+			links = append(links, link{"影视片源", "/tvbox-browse"}, link{"电视直播", "/live"}, link{"收藏", "/favorites"},
 				link{"观看历史", "/history"}, link{"我的", "/account"})
 			for _, link := range links {
 				button := ui.Button(link.label)

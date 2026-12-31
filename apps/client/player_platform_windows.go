@@ -68,6 +68,13 @@ type platformPlayer struct {
 	mu      sync.Mutex
 	nextID  uint64
 	pending []playerCommand
+	caption string
+}
+
+func (p *platformPlayer) setCaption(text string) {
+	p.mu.Lock()
+	p.caption = text
+	p.mu.Unlock()
 }
 
 func newPlatformPlayer(win *mygo.Window, source string) (*platformPlayer, error) {
@@ -139,11 +146,13 @@ func (p *platformPlayer) OnState(receive func(platformVideoState)) {
 func (p *platformPlayer) poll(ctx context.Context) (platformVideoState, bool) {
 	p.mu.Lock()
 	commands := append([]playerCommand{}, p.pending...)
+	caption := p.caption
 	p.mu.Unlock()
 	payload, err := json.Marshal(struct {
 		Source   string          `json:"source"`
 		Commands []playerCommand `json:"commands"`
-	}{p.source, commands})
+		Caption  string          `json:"caption"`
+	}{p.source, commands, caption})
 	if err != nil {
 		return platformVideoState{}, false
 	}

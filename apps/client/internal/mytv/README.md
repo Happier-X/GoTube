@@ -1,0 +1,28 @@
+# GoTube 的 MyDouyin TVBox 适配层
+
+代码来自 [margbug01/MyDouyin](https://github.com/margbug01/MyDouyin/tree/ce63a428cf4fbb03c6d3b5d3a0dc38506abf4a57/internal/tvbox)，基线为 `ce63a428cf4fbb03c6d3b5d3a0dc38506abf4a57`。Apache 2.0 许可和变更说明见本目录的 LICENSE、NOTICE，分发用声明见 ../../resources/TVBox-NOTICES.txt。
+
+保留上游 internal/tvbox 的 32 个实现文件和 23 个测试文件。依赖独立伴侣配对服务器的 loopback_relay_test.go 未移入。辅助包仅覆盖本次移植需要的依赖，companion 只提供投屏相关接口，plugin 只提供预热逻辑。
+
+## GoTube 调用路径
+
+- 站点继续管理订阅、账号和用户组。客户端根据授权配置创建片源，使用 tvbox/managed.go 中的 Lookup 调用 Client.Search 和 Detail，传输由 GoTube 控制。保留 GoTube 片名、年份、类型核对和失败换线逻辑。
+- mytv_script.go 核验 JS 入口，Android 可使用设备已固定的指纹。moejs 仅开放已核验的入口和内置 catvod 模块。每个片源独立保存状态，脚本在客户端进程内执行。Windows 不加载 Android 插件。
+- Android 隔离服务按授权配置、片源和插件信息复用 JAR 实例，首次播放结果为空时可补查详情。最多保留 3 个空闲实例，90 秒后回收。每次调用重新分配请求额度。传统 JS 和 DRPY 继续使用 Rhino。
+- PlaybackMetadata 解析播放返回值。媒体地址、请求头、备用清晰度和字幕仍须经过 GoTube 校验。字幕按需下载。
+
+## 播放与浏览
+
+tvbox_browse.go 使用上游分类、筛选和推荐数据。tvbox_library.go 复用 BrowseRemote、SearchRemote 和 PlayRemote，入口限免登录公网 HTTPS。Android 在线字幕使用 ManagedSubtitles，Windows 外部播放器复用 DetectExternalPlayers 与 LaunchExternalPlayer。
+
+media 选取同一基线的 internal/media 中 MKV、PGS、FLAC 和 MP4 相关代码，boxes.go 只保留复用到的辅助函数。stream.go 负责单文件回环服务，tvbox_mkv.go 管理播放生命周期。安装 FFmpeg 和 ffprobe 后，`go test ./internal/mytv/media -run TestMKVStream -v` 会生成 20 秒双音轨样片并验证转封装、字幕和解码。
+
+Android 和 Windows 播放页调用 DiscoverCastDevices、CastPlay 和 CastStop。DLNA 仅发送可直接访问的外部 HTTPS 地址。T4 请求由 GoTube 服务端发起，沿用站点的授权和地址校验，未启用客户端直连 T4。
+
+Android 的网盘登录由 MoonDriveCompanion 在本机独立进程中处理。用户确认本次配对后，网盘官方页面使用独立 WebView 配置。没有向片源插件、站点、局域网或外部伴侣导出凭据的接口。上游 quark_auth.go 仅保留为 quark_auth_upstream_test.go，供兼容性测试使用。
+
+Windows 的可选本机 T3 伴侣使用 LocalEngine 和 tvbox_engine.go，仅启用站点授权与本地名单的交集。启动时不启用额外的 Go 代理、自动修复或临时文件清理。Windows 不使用 Android 网盘窗口。站点直播、播放器和后台管理保留 GoTube 现有实现。
+
+tvbox_live.go 通过 LoadLiveSubscription 和 LoadLive 读取 JSON 订阅、远程 M3U 和 TVBox TXT。直播入口复用 decoder.go 的 loadDepots、parseLives 和上游分组去重逻辑。多仓按 urls、storeHouse 顺序合并，自动切换限于顶层仓库。首次自动选择时每仓最多尝试 10 秒，受页面 20 秒总时限和单次 HTTP 请求 5 秒时限约束。每个仓库单独校验公网 HTTPS 地址，外部列表仅在选中后向对应主机发送 GET。禁止降级和重定向，不写入站点频道缓存或观影室。
+
+在 apps/client 执行 `go test ./...`。用 `go test -v ./internal/mytv/tvbox` 查看当前平台跳过的伴侣、Java 和 unidbg 相关测试。

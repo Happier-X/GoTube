@@ -1,0 +1,208 @@
+package dev.mygo
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.os.Bundle
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.webkit.*
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import java.util.UUID
+
+// A private, explicit component. No JS bridge, shared browser profile,
+// arbitrary recipient or cookie export. A pairing lasts for one window only.
+internal class MoonDriveCompanion : Activity() {
+    companion object {
+        private const val PREFIX = "gotube_drive_"
+        private var initialized = false
+        private val live = mutableSetOf<String>()
+
+        fun pair(activity: ComponentActivity, raw: String, reply: PluginReply) {
+            val provider = MoonDriveTarget.provider(raw) ?: return reply.failure(PluginFailure("Invalid", "Invalid drive"))
+            val host = java.net.URI.create(raw).host
+            activity.runOnUiThread {
+                if (activity.isFinishing || activity.isDestroyed) {
+                    reply.success("")
+                    return@runOnUiThread
+                }
+                AlertDialog.Builder(activity)
+                    .setTitle("与本机网盘伴侣配对")
+                    .setMessage("接收方为本机 GoTube 内置伴侣（" + activity.packageName +
+                        "）。\n\n将打开" + provider + "官方网页（" + host +
+                        "）。分享链接如含提取码也会一并打开。登录会话只在这次伴侣窗口中使用，不会传给站长、片源插件或其他设备。关闭窗口即解除配对。")
+                    .setOnCancelListener { reply.success("") }
+                    .setNegativeButton("取消") { _, _ -> reply.success("") }
+                    .setPositiveButton("仅本次配对并打开") { _, _ ->
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            lateinit var launcher: androidx.activity.result.ActivityResultLauncher<Intent>
+                            val observer = object : DefaultLifecycleObserver {
+                                override fun onDestroy(owner: LifecycleOwner) {
+                                    launcher.unregister()
+                                    reply.success("")
+                                }
+                            }
+                            val key = "drive-" + UUID.randomUUID()
+                            launcher = activity.activityResultRegistry.register(key,
+                                ActivityResultContracts.StartActivityForResult()) { result ->
+                                launcher.unregister()
+                                activity.lifecycle.removeObserver(observer)
+                                val uri = result.data?.data
+                                reply.success(if (result.resultCode == RESULT_OK && uri?.scheme == "content" &&
+                                    uri.authority == activity.packageName + ".gotube.drive") uri.toString() else "")
+                            }
+                            activity.lifecycle.addObserver(observer)
+                            runCatching {
+                                launcher.launch(Intent(activity, MoonDriveCompanion::class.java).putExtra("target", raw))
+                            }.onFailure {
+                                launcher.unregister()
+                                activity.lifecycle.removeObserver(observer)
+                                reply.success("")
+                            }
+                        } else reply.success("")
+                    }.show()
+            }
+        }
+    }
+
+    private var browser: WebView? = null
+    private val profile = PREFIX + UUID.randomUUID()
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val raw = intent.getStringExtra("target").orEmpty()
+        intent.removeExtra("target")
+        val provider = MoonDriveTarget.provider(raw)
+        if (provider == null || state != null) {
+            finish()
+            return
+        }
+        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val status = TextView(this).apply { setPadding(24, 16, 24, 16) }
+        layout.addView(Button(this).apply {
+            text = "关闭并解除本次配对"
+            setOnClickListener { finish() }
+        })
+        layout.addView(status)
+        val play = Button(this).apply { text = "用 GoTube 播放当前视频" }
+        layout.addView(play)
+        setContentView(layout)
+        runCatching {
+            if (!initialized) {
+                if (android.os.Build.VERSION.SDK_INT >= 28) WebView.setDataDirectorySuffix("gotube_drive")
+                else error("separate WebView storage unavailable")
+                initialized = true
+            }
+            check(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+            WebView.setWebContentsDebuggingEnabled(false)
+            val store = ProfileStore.getInstance()
+            for (name in store.allProfileNames) {
+                if (name.startsWith(PREFIX) && name !in live) runCatching { store.deleteProfile(name) }
+            }
+            live.add(profile)
+            val web = WebView(this)
+            browser = web
+            WebViewCompat.setProfile(web, profile)
+            WebViewCompat.getProfile(web).cookieManager.setAcceptThirdPartyCookies(web, false)
+            web.settings.apply {
+                allowFileAccess = false
+                allowContentAccess = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                javaScriptCanOpenWindowsAutomatically = false
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                setGeolocationEnabled(false)
+                mediaPlaybackRequiresUserGesture = true
+                cacheMode = WebSettings.LOAD_NO_CACHE
+            }
+            web.webViewClient = object : WebViewClient() {
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                    if (request.isForMainFrame) status.text = "网页加载失败，请关闭窗口并改用网盘应用"
+                }
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    if (!request.isForMainFrame) return request.url.scheme != "https"
+                    if (MoonDriveTarget.allows(provider, request.url.toString())) return false
+                    status.text = "已阻止离开" + provider + "的跳转"
+                    return true
+                }
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    if (request.isForMainFrame && !MoonDriveTarget.allows(provider, request.url.toString()))
+                        return WebResourceResponse("text/plain", "utf-8", null)
+                    return null
+                }
+                override fun onPageStarted(view: WebView, url: String, icon: android.graphics.Bitmap?) {
+                    if (!MoonDriveTarget.allows(provider, url)) {
+                        view.stopLoading()
+                        finish()
+                        return
+                    }
+                    status.text = "本机伴侣 · " + android.net.Uri.parse(url).host
+                }
+            }
+            fun offer(url: String) {
+                if (!MoonDriveTarget.media(provider, url)) {
+                    status.text = "请先在网页中播放视频，或选择下载。加密视频和分段网页流请在网页观看。"
+                    return
+                }
+                AlertDialog.Builder(this).setTitle("用 GoTube 播放？")
+                    .setMessage("本机伴侣将从 " + java.net.URI.create(url).host +
+                        " 读取所选视频。仅向播放器提供本次观看的临时文件，不传递登录信息。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("播放") { _, _ ->
+                        play.isEnabled = false
+                        status.text = "正在检查视频是否支持拖动播放"
+                        Thread {
+                            val uri = runCatching { MoonDriveStream.prepare(applicationContext, provider, url) }.getOrNull()
+                            runOnUiThread {
+                                if (isDestroyed || isFinishing) {
+                                    if (uri != null) MoonDriveStream.revoke(uri)
+                                } else if (uri == null) {
+                                    play.isEnabled = true
+                                    status.text = "当前视频不能直接读取，请继续在网页观看"
+                                } else {
+                                    setResult(RESULT_OK, Intent().setData(uri))
+                                    finish()
+                                }
+                            }
+                        }.start()
+                    }.show()
+            }
+            play.setOnClickListener {
+                web.evaluateJavascript("""(function(){const v=Array.from(document.querySelectorAll('video'));
+                    const p=v.find(x=>!x.paused)||v[0];return p?p.currentSrc:''})()""") { result ->
+                    if (!isFinishing && !isDestroyed) offer(runCatching {
+                        org.json.JSONTokener(result).nextValue() as String
+                    }.getOrDefault(""))
+                }
+            }
+            web.setDownloadListener { url, _, _, _, _ ->
+                if (play.isEnabled) offer(url)
+            }
+            layout.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            web.loadUrl(raw)
+        }.onFailure {
+            status.text = "无法创建独立登录窗口，请更新 Android 系统 WebView 或使用网盘应用。"
+        }
+    }
+
+    override fun onDestroy() {
+        browser?.let { web ->
+            (web.parent as? ViewGroup)?.removeView(web)
+            web.stopLoading()
+            web.destroy()
+        }
+        browser = null
+        if (live.remove(profile)) runCatching { ProfileStore.getInstance().deleteProfile(profile) }
+        super.onDestroy()
+    }
+}

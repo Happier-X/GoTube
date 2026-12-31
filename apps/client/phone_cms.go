@@ -5,18 +5,21 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
 )
 
 type cmsSite struct {
@@ -86,7 +89,10 @@ type cmsLine struct {
 	Play string `xml:",chardata"`
 }
 
+type cmsAlternative struct{ url, flag string }
+
 type cmsVideo struct {
+	routes   []tvbox.PlayRoute
 	ID       cmsValue  `json:"vod_id" xml:"id"`
 	Title    string    `json:"vod_name" xml:"name"`
 	Poster   string    `json:"vod_pic" xml:"pic"`
@@ -129,6 +135,21 @@ func bonusEpisode(title string) bool {
 
 type episodeCoverage struct {
 	main, total int
+	direct      int
+}
+
+// Adapted from MyDouyin internal/tvbox/client.go PickDefaultRoute
+// (Apache-2.0, third_party/mydouyin/LICENSE). Only break coverage ties.
+// Plugin IDs must still pass through playerContent even if they look like URLs.
+func directRoutePriority(flag, first string) int {
+	raw, _ := splitInlineHeaders(first)
+	if !cmsEpisodeLink(raw) || !directVideoLike(raw) {
+		return 0
+	}
+	if strings.Contains(strings.ToLower(flag), "m3u8") {
+		return 2
+	}
+	return 1
 }
 
 func lineCoverage(flag string, titles []string) episodeCoverage {
@@ -158,8 +179,10 @@ func (score episodeCoverage) betterThan(old episodeCoverage) bool {
 	if score.main == 0 {
 		return score.total > old.total
 	}
-	// Prefer a clean list on equal coverage; preserve source order on ties.
-	return score.total < old.total
+	if score.total != old.total {
+		return score.total < old.total
+	}
+	return score.direct > old.direct
 }
 
 // Display helpers supply positional labels. Invented numbers here would
@@ -194,28 +217,18 @@ func (v cmsVideo) result(site cmsSite) searchResult {
 	if cmsMediaURL(v.Poster) {
 		d.Poster = v.Poster
 	}
-	lines := v.Lines
-	if v.Play != "" {
-		flags := strings.Split(v.From, "$$$")
-		for i, play := range strings.Split(v.Play, "$$$") {
-			line := cmsLine{Play: play}
-			if i < len(flags) {
-				line.Flag = flags[i]
-			}
-			lines = append(lines, line)
-		}
+	lines := v.routes
+	for _, xmlLine := range v.Lines {
+		lines = append(lines, tvbox.ManagedRoutes(xmlLine.Flag, xmlLine.Play)...)
 	}
+	lines = append(lines, tvbox.ManagedRoutes(v.From, v.Play)...)
 	var best episodeCoverage
 	var selectedFlag string
+	var alternatives []searchResult
 	for _, line := range lines {
 		var urls, titles []string
-		for part := range strings.SplitSeq(line.Play, "#") {
-			title, link, ok := strings.Cut(part, "$")
-			if !ok {
-				link = part
-				title = ""
-			}
-			link = strings.TrimSpace(link)
+		for _, ep := range line.Episodes {
+			title, link := ep.Name, ep.URL
 			if !cmsEpisodeLink(link) {
 				continue
 			}
@@ -224,6 +237,12 @@ func (v cmsVideo) result(site cmsSite) searchResult {
 		}
 		if len(lines) > 1 {
 			score := lineCoverage(line.Flag, titles)
+			if score.main > 0 {
+				score.direct = directRoutePriority(line.Flag, urls[0])
+			}
+			if score.main > 0 && len(alternatives) < 16 {
+				alternatives = append(alternatives, searchResult{Episodes: urls, EpisodeTitles: titles, cmsFlag: line.Flag})
+			}
 			if !score.betterThan(best) {
 				continue
 			}
@@ -233,26 +252,131 @@ func (v cmsVideo) result(site cmsSite) searchResult {
 		d.EpisodeTitles = titles
 		selectedFlag = line.Flag
 	}
+	d.matchCMSBackups(alternatives)
+	d.cmsFlag = selectedFlag
+	if len(d.cmsBackup) > 0 || len(site.Parses) > 0 {
+		d.cmsBackupAPI = site.API
+	}
 	d.EpisodeTitles = providerTitles(d.EpisodeTitles, selectedFlag)
 	return d
 }
 
+// Match by unique episode labels, never by playlist position. Backup URLs
+// stay local to this detail and are resolved only after a playback failure.
+func (d *searchResult) matchCMSBackups(lines []searchResult) {
+	if len(lines) == 0 || len(d.Episodes) == 0 || (len(lines) == 1 && &lines[0].Episodes[0] == &d.Episodes[0]) {
+		return
+	}
+	primary := uniqueSpiderLabels(d.EpisodeTitles)
+	for _, line := range lines {
+		if &line.Episodes[0] == &d.Episodes[0] {
+			continue
+		}
+		for key, j := range uniqueSpiderLabels(line.EpisodeTitles) {
+			i, ok := primary[key]
+			if !ok || i < 0 || j < 0 || bonusEpisode(d.EpisodeTitles[i]) || bonusEpisode(line.EpisodeTitles[j]) {
+				continue
+			}
+			raw := line.Episodes[j]
+			if raw == d.Episodes[i] || len(d.cmsBackup[i]) >= 2 || slices.ContainsFunc(d.cmsBackup[i], func(alt cmsAlternative) bool { return alt.url == raw }) {
+				continue
+			}
+			if d.cmsBackup == nil {
+				d.cmsBackup = make(map[int][]cmsAlternative)
+			}
+			d.cmsBackup[i] = append(d.cmsBackup[i], cmsAlternative{raw, line.cmsFlag})
+		}
+	}
+}
+
+func (c *apiClient) cmsBackupAllowed(item searchResult) bool {
+	if !c.directEnabled() || item.cmsBackupAPI == "" {
+		return false
+	}
+	c.direct.mu.Lock()
+	defer c.direct.mu.Unlock()
+	if c.direct.plan == nil {
+		return false
+	}
+	s := c.direct.plan.site(item.Source)
+	return s != nil && s.Plugin == nil && s.API == item.cmsBackupAPI
+}
+
+func (c *apiClient) resolveCMSBackup(ctx context.Context, d *searchResult, index int, failed map[string]bool) error {
+	remaining := maps.Clone(d.cmsBackup)
+	d.cmsBackup = remaining
+	for len(remaining[index]) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		alt := remaining[index][0]
+		raw := alt.url
+		remaining[index] = remaining[index][1:]
+		if failed[androidMediaKey(raw)] {
+			continue
+		}
+		d.setEpisodeMedia(index, raw)
+		flag := d.cmsFlag
+		d.cmsFlag = alt.flag
+		err := c.resolveTVBoxEpisode(ctx, d, index)
+		d.cmsFlag = flag
+		if err == nil && ctx.Err() == nil {
+			media := d.Episodes[index]
+			if mediaURLProblem(media, c.base) != "" {
+				wrapped, err := c.preparePlayableMedia(ctx, media, nil)
+				if err != nil || mediaURLProblem(wrapped, c.base) != "" {
+					continue
+				}
+				d.Episodes[index] = wrapped
+			}
+			return nil
+		}
+	}
+	return errCMS
+}
+
+func managedVideos(rows []tvbox.VodDetail) []cmsVideo {
+	items := make([]cmsVideo, 0, len(rows))
+	for _, row := range rows {
+		v := row.Vod
+		if v.Action != "" || v.Folder {
+			continue
+		}
+		items = append(items, cmsVideo{ID: cmsValue(v.ID), Title: v.Title, Poster: v.CoverURL, Year: cmsValue(v.Year), Type: v.TypeName, Class: v.Class, Remarks: v.Remarks, Desc: v.Content, Director: cmsValue(v.Director), Actors: cmsValue(v.Actor), Area: cmsValue(v.Area), Douban: cmsValue(v.DoubanID), routes: row.Routes})
+	}
+	return items
+}
+
 func decodeCMS(data []byte) ([]cmsVideo, int, error) {
+	rows, count, err := managedCatalog(data, "")
+	return managedVideos(rows), count, err
+}
+
+func managedCatalog(data []byte, detailID string) ([]tvbox.VodDetail, int, error) {
 	data = bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(data), []byte("\xef\xbb\xbf")))
 	if len(data) == 0 {
 		return nil, 0, errCMS
 	}
+	if rows, count, err := tvbox.DecodeCatalog(data); err == nil {
+		return rows, count, nil
+	}
+	list, count, err := alternateCatalog(data)
+	if err != nil && detailID != "" {
+		list, err = singleSpiderDetail(data, detailID)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	rows := make([]tvbox.VodDetail, 0, len(list))
+	for _, v := range list {
+		rows = append(rows, tvbox.VodDetail{Vod: tvbox.Vod{ID: string(v.ID), Title: v.Title, CoverURL: v.Poster, Year: string(v.Year), TypeName: v.Type, Class: v.Class, Remarks: v.Remarks, Content: v.Desc, Director: string(v.Director), Actor: string(v.Actors), Area: string(v.Area), DoubanID: string(v.Douban)}, Routes: tvbox.ManagedRoutes(v.From, v.Play)})
+	}
+	return rows, count, nil
+}
+
+func alternateCatalog(data []byte) ([]cmsVideo, int, error) {
 	if data[0] == '<' {
-		var doc struct {
-			List *struct {
-				Pages int        `xml:"pagecount,attr"`
-				Items []cmsVideo `xml:"video"`
-			} `xml:"list"`
-		}
-		if err := xml.Unmarshal(data, &doc); err != nil || doc.List == nil {
-			return nil, 0, errCMS
-		}
-		return doc.List.Items, doc.List.Pages, nil
+		return nil, 0, errCMS
 	}
 	var doc struct {
 		List  []cmsVideo `json:"list"`
@@ -331,30 +455,36 @@ func (d *directCatalog) fetch(ctx context.Context, site cmsSite, plan *cmsPlan, 
 	var results []searchResult
 	pages := 1
 	for page := 1; page <= pages; page++ {
-		params := url.Values{"ac": {"videolist"}, field: {value}}
-		if page > 1 {
-			params.Set("pg", strconv.Itoa(page))
+		kind := tvbox.SiteCMSXML
+		if strings.HasPrefix(site.Key, "tb_cms_") {
+			kind = tvbox.SiteCMSJSON
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, site.API+"?"+params.Encode(), nil)
-		if err != nil {
-			return nil, errCMS
-		}
-		req.Header.Set("User-Agent", "okhttp/4.12.0")
-		res, err := d.http.Do(req)
-		if err != nil {
-			return nil, errCMS
-		}
-		if res.StatusCode != 200 {
+		rows, count, err := tvbox.Lookup(ctx, tvbox.Site{Key: site.Key, Name: site.Name, Type: kind}, field == "ids", value, page, func(ctx context.Context, params url.Values) ([]tvbox.VodDetail, int, error) {
+			if page == 1 && !strings.HasPrefix(site.Key, "tb_") {
+				params.Del("pg")
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, site.API+"?"+params.Encode(), nil)
+			if err != nil {
+				return nil, 0, errCMS
+			}
+			req.Header.Set("User-Agent", "okhttp/4.12.0")
+			res, err := d.http.Do(req)
+			if err != nil {
+				return nil, 0, errCMS
+			}
+			if res.StatusCode != 200 {
+				res.Body.Close()
+				return nil, 0, errCMS
+			}
+			const limit = 2 << 20
+			b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 			res.Body.Close()
-			return nil, errCMS
-		}
-		const limit = 2 << 20
-		b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-		res.Body.Close()
-		if err != nil || len(b) > limit {
-			return nil, errCMS
-		}
-		list, count, err := decodeCMS(b)
+			if err != nil || len(b) > limit {
+				return nil, 0, errCMS
+			}
+			return managedCatalog(b, "")
+		})
+		list := managedVideos(rows)
 		if err != nil {
 			return nil, err
 		}

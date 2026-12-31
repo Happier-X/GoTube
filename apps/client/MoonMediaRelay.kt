@@ -649,7 +649,7 @@ object MoonMediaRelay {
     private fun isPublicHostName(host: String): Boolean =
         host.matches(Regex("^[a-z0-9.-]+\\.[a-z]{2,}$")) && !host.endsWith(".local") && !host.endsWith(".internal") && !host.contains("..")
 
-    private fun isPublicAddress(ip: InetAddress): Boolean {
+    internal fun isPublicAddress(ip: InetAddress): Boolean {
         if (ip.isSiteLocalAddress || ip.isLoopbackAddress || ip.isLinkLocalAddress || ip.isAnyLocalAddress || ip.isMulticastAddress) return false
         val b = ip.address
         val a = b[0].toInt() and 255

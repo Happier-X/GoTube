@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -52,6 +53,59 @@ func (v videoSelection) videos() ([]pickedVideo, string) {
 		return out, "已跳过重复或无法读取的文件"
 	}
 	return out, ""
+}
+
+func (a *app) pairDriveButton(label, link string, allowed func() bool) {
+	t := a.task()
+	ui.Button(label).Style(touchStyle).Disabled(t.busy).OnClick(func() {
+		if t.busy.Peek() || a.api.currentToken() == "" || (allowed != nil && !allowed()) {
+			return
+		}
+		t.busy.Set(true)
+		t.status.Set("")
+		ctx, cancel := context.WithTimeout(t.ctx, 30*time.Minute)
+		a.runRequest(ctx, cancel, func(ctx context.Context, _ *apiClient) func() {
+			var uri string
+			err := mygo.Native(moonAndroidPlugin).Call(ctx, "pairDrive", map[string]string{"url": link}, &uri)
+			return func() {
+				t.busy.Set(false)
+				if err != nil {
+					t.status.Set("无法打开本机伴侣")
+				} else if uri != "" && (allowed == nil || allowed()) && validDriveStream(uri) {
+					a.driveStream = uri
+					a.router.Push("/drive-watch")
+				}
+			}
+		})
+	})
+	t.feedback()
+}
+
+var privateDriveURI = regexp.MustCompile(`^content://com\.moontvplus\.(phone|mygo\.preview)\.gotube\.drive/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`)
+
+func validDriveStream(raw string) bool { return privateDriveURI.MatchString(raw) }
+
+func (a *app) driveWatch() {
+	uri := a.driveStream
+	if !validDriveStream(uri) {
+		ui.Text("本次播放已结束，请重新选择视频").Style(mutedStyle)
+		return
+	}
+	ui.OnCleanup(func() {
+		if a.driveStream == uri {
+			a.driveStream = ""
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = mygo.Native(moonAndroidPlugin).Call(ctx, "releaseDrive", map[string]string{"uri": uri}, nil)
+		}()
+	})
+	prefs := a.store.loadSettings()
+	prefs.IntroSeconds, prefs.OutroSeconds = 0, 0
+	ui.Column().Style(pageStyle, a.playPageStyle()).Children(func() {
+		a.playVerifiedMedia(uri, 0, prefs, false, nil, androidPlayback{title: "网盘视频"}, func(videoState) {})
+	})
 }
 
 func (a *app) driveVideos() {
@@ -105,6 +159,13 @@ func (a *app) driveVideos() {
 							ui.Text("在系统文件列表中选择视频，长按可多选。找不到网盘时，请先在网盘应用里下载视频。").Style(mutedStyle)
 						}
 						ui.PrimaryButton("选择视频").Style(touchStyle).OnClick(pick)
+						if i < 0 {
+							ui.Text("本机网盘伴侣").Style(titleStyle)
+							ui.Button("OpenList / WebDAV 媒体库").Style(touchStyle).OnClick(func() { a.router.Push("/tvbox-library") })
+							a.pairDriveButton("夸克网盘", "https://pan.quark.cn/", nil)
+							a.pairDriveButton("UC 网盘", "https://drive.uc.cn/", nil)
+							a.pairDriveButton("阿里云盘", "https://www.alipan.com/", nil)
+						}
 						t.feedback()
 						for j, file := range files {
 							if i == j {

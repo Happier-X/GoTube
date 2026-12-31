@@ -10,10 +10,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
+var spiderGeneration atomic.Uint64
+
 type cmsPlan struct {
+	generation    uint64
 	byKey         map[string]*cmsSite
 	fromDisk      bool
 	Version       int
@@ -43,6 +47,9 @@ func (p *cmsPlan) site(key string) *cmsSite {
 }
 
 type directCatalog struct {
+	engine                    *desktopEngine
+	desktop                   bool
+	scripts                   map[string]*managedScript
 	nativeFailures            map[pluginArtifact]bool
 	runSpider                 spiderRunner
 	spiderSlots               chan struct{}
@@ -240,6 +247,7 @@ func (c *apiClient) refreshDirectPlan(ctx context.Context, first, disk *cmsPlan)
 	if !enabled || err != nil || plan.Unchanged {
 		d.cancelLookupsLocked()
 		d.plan = nil
+		clear(d.scripts)
 		clear(d.cache)
 		clear(d.cooldown)
 		if enabled {
@@ -257,6 +265,11 @@ func (c *apiClient) installPlanLocked(plan cmsPlan) *cmsPlan {
 	previous := d.plan
 	d.cancelLookupsLocked()
 	d.plan = nil
+	defer func() {
+		if d.plan == nil {
+			clear(d.scripts)
+		}
+	}()
 	d.expires = time.Now().Add(2 * time.Minute)
 	if len(plan.Sources) == 0 && len(plan.ServerPlugins) == 0 {
 		return nil
@@ -265,6 +278,20 @@ func (c *apiClient) installPlanLocked(plan cmsPlan) *cmsPlan {
 	complete := plan.Version == 2 && len(plan.Sources) == plan.Total
 	if !legacy && !complete {
 		return nil
+	}
+	if d.desktop {
+		// A previous server can return Android-only plugins. Never execute
+		// them on the desktop or let them suppress the server fallback.
+		kept := slices.DeleteFunc(slices.Clone(plan.Sources), func(site cmsSite) bool {
+			return site.Plugin != nil && (site.Plugin.DevicePin || !managedScriptEngine(site.Plugin.Engine) && !d.engine.allowed(*site.Plugin))
+		})
+		if len(kept) != len(plan.Sources) {
+			plan.Sources = kept
+			plan.Total = len(kept)
+			plan.Server = true
+			plan.Revision = ""
+			plan.Blocks = nil
+		}
 	}
 	seen := make(map[string]*cmsSite, len(plan.Sources))
 	spiders, pins := c.spiderEnabled(), c.devicePinsEnabled()
@@ -288,12 +315,18 @@ func (c *apiClient) installPlanLocked(plan cmsPlan) *cmsPlan {
 		seen[s.Key] = s
 	}
 	plan.byKey = seen
+	for key, script := range d.scripts {
+		if site := seen[key]; site == nil || site.cacheIdentity() != script.identity {
+			delete(d.scripts, key)
+		}
+	}
 	for _, key := range plan.ServerPlugins {
 		if plan.Version != 2 || !plan.Server || !spiderKey.MatchString(key) || seen[key] != nil || c.scope.special(key) {
 			return nil
 		}
 	}
 	clear(d.nativeFailures)
+	plan.generation = spiderGeneration.Add(1)
 	d.plan = &plan
 	for key, report := range d.spiderStatus {
 		if site := seen[key]; site == nil || site.Plugin == nil || site.cacheIdentity() != report.identity {
@@ -389,8 +422,8 @@ func (d *directCatalog) searchSite(ctx context.Context, p *cmsPlan, site cmsSite
 	if site.Plugin == nil || err != nil || !broaden || ctx.Err() != nil {
 		return items, err
 	}
-	wanted := watchTitleKey(query)
-	matches := func(row searchResult) bool { return watchTitleKey(row.Title) == wanted }
+	wanted := playbackTitleKey(query)
+	matches := func(row searchResult) bool { return wanted != "" && playbackTitleKey(row.Title) == wanted }
 	if slices.ContainsFunc(items, matches) {
 		return items, nil
 	}
@@ -460,6 +493,11 @@ func (d *directCatalog) finishLookupLocked(ctx context.Context, p *cmsPlan, s cm
 	size := 0
 	for _, item := range items {
 		size += len(item.Title) + len(item.Desc) + len(item.Poster) + len(item.Remarks) + len(item.ID) + 256
+		for _, urls := range item.cmsBackup {
+			for _, raw := range urls {
+				size += len(raw.url) + len(raw.flag) + 48
+			}
+		}
 		for i, ep := range item.Episodes {
 			size += len(ep) + 32
 			if i < len(item.EpisodeTitles) {

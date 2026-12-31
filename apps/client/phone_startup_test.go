@@ -83,6 +83,15 @@ func TestPlayFromDirectSearchWhileBusy(t *testing.T) {
 			t.Fatal("reused after sign-out")
 		}
 		c.setToken("user")
+		if _, ok := c.takeSearchEpisode(item, 0); ok {
+			t.Fatal("reused a previous session's search after login")
+		}
+		// Sign-out discards the source plan and all cached episode URLs.
+		items, err = c.search(t.Context(), "剧")
+		if err != nil || len(items) != 1 || hits.Load() != 2 {
+			t.Fatal("fresh search after login", items, err, hits.Load())
+		}
+		item = items[0]
 		cancelled, stop := context.WithCancel(t.Context())
 		stop()
 		if _, err := c.episodeDetails(cancelled, item, 0); err != context.Canceled {
@@ -100,7 +109,7 @@ func TestPlayFromDirectSearchWhileBusy(t *testing.T) {
 			t.Fatal("missing episode")
 		}
 		start := time.Now()
-		for want := int32(1); want <= 2; want++ {
+		for want := int32(2); want <= 3; want++ {
 			d, err := c.episodeDetails(t.Context(), item, 0)
 			if err != nil || !hasPlaybackEpisode(d, 0) || hits.Load() != want || time.Since(start) != 0 {
 				t.Fatal(d, err, hits.Load(), time.Since(start))

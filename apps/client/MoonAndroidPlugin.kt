@@ -353,6 +353,12 @@ class MoonAndroidPlugin : MyGoPlugin {
         val activity = PluginHost.activity as? ComponentActivity
             ?: return reply.failure(PluginFailure("NoActivity", "No activity"))
         val intent = when (method) {
+            "pairDrive" -> {
+                val raw = args.optString("url")
+                if (MoonDriveTarget.provider(raw) == null)
+                    return reply.failure(PluginFailure("Invalid", "Invalid drive target"))
+                return MoonDriveCompanion.pair(activity, raw, reply)
+            }
             "siteLogin" -> {
                 val base = Uri.parse(args.optString("base"))
                 if (base.scheme != "https" || base.host.isNullOrEmpty() || base.userInfo != null ||
@@ -509,8 +515,15 @@ class MoonAndroidPlugin : MyGoPlugin {
             }
             "saveVideoFrame" -> return saveVideoFrame(reply)
             "pickVideos" -> return pickVideos(reply)
+            "releaseDrive" -> {
+                val app = PluginHost.activity?.applicationContext
+                val uri = Uri.parse(args.optString("uri"))
+                if (app != null && uri.scheme == "content" && uri.authority == app.packageName + ".gotube.drive")
+                    Thread { runCatching { app.contentResolver.delete(uri, null, null) } }.start()
+                return reply.success(null)
+            }
             "pickSubtitle" -> return pickSubtitle(reply)
-            "castSettings", "telegram", "telegramBind", "openLive", "siteLogin" -> return launchAction(method, args, reply)
+            "pairDrive", "castSettings", "telegram", "telegramBind", "openLive", "siteLogin" -> return launchAction(method, args, reply)
             "fullscreen" -> setFullscreen(args.optBoolean("enabled"))
             else -> return reply.failure(PluginFailure("NoMethod", method))
         }

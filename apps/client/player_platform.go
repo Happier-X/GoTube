@@ -12,6 +12,8 @@ type platformVideoState = videoplayer.State
 
 type platformPlayer struct{ *videoplayer.Player }
 
+func (p *platformPlayer) setCaption(string) {}
+
 func configurePlatform() {}
 
 func platformMediaURLProblem(source, site string) string { return mediaURLProblem(source, site) }

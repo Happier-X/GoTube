@@ -314,18 +314,9 @@ const (
 )
 
 var (
-	searchTitleNoise    = regexp.MustCompile(`[\s\x{3000}]`)
-	searchTitleBrackets = regexp.MustCompile(`[()（）\[\]【】{}「」『』<>《》]`)
-	searchTitleIgnore   = regexp.MustCompile(`[^\w\x{4e00}-\x{9fa5}]`)
 	searchEpisodeNumber = regexp.MustCompile(`(?i)第\d+集|第\d+话|EP?\d+`)
 	searchYearPattern   = regexp.MustCompile(`^\d{4}$`)
 )
-
-func normalizeSearchTitle(title string) string {
-	title = searchTitleNoise.ReplaceAllString(title, "")
-	title = searchTitleBrackets.ReplaceAllString(title, "")
-	return searchTitleIgnore.ReplaceAllString(title, "")
-}
 
 func searchResultType(item searchResult) string {
 	typeName := strings.ToLower(item.TypeName)
@@ -553,6 +544,15 @@ func compareSearchYears(a, b, order string) int {
 
 func sortSearchResults(items []searchResult, query, order string) {
 	if order == "" || order == defaultOrder {
+		q := normalizeSearchTitle(query)
+		if q == "" || len(items) < 2 {
+			return
+		}
+		ranks := make(map[string]int, len(items))
+		for _, v := range items {
+			ranks[v.Title] = titleRank(normalizeSearchTitle(v.Title), q)
+		}
+		slices.SortStableFunc(items, func(a, b searchResult) int { return cmp.Compare(ranks[a.Title], ranks[b.Title]) })
 		return
 	}
 	query = strings.TrimSpace(query)
@@ -577,6 +577,7 @@ func sortSearchResults(items []searchResult, query, order string) {
 
 func sortSearchGroups(groups []searchGroup, query, order string) {
 	if order == "" || order == defaultOrder {
+		rankTVBoxGroups(groups, query)
 		return
 	}
 	query = strings.TrimSpace(query)

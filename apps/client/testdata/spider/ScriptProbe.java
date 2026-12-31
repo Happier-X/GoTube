@@ -7,9 +7,14 @@ import org.json.JSONObject;
 public final class ScriptProbe {
     private static JSONObject run(String engine, String code, String op, String value) throws Exception {
         JSONObject plugin = new JSONObject().put("engine",engine).put("ext","fixture");
-        JSONObject args = new JSONObject().put("plugin",plugin).put("op",op).put("flag","hls").put("value",value);
+        String flag = op.equals("category") ? "1\n{}" : "hls";
+        JSONObject args = new JSONObject().put("plugin",plugin).put("op",op).put("flag",flag).put("value",value);
         String json = MoonScriptEngine.run(code.getBytes(StandardCharsets.UTF_8),args,url -> {
             switch (url) {
+                case "https://demo.example/":
+                    return "<a href='/cat/2'>电影</a><a href='/cat/2'>重复</a>";
+                case "https://demo.example/first/2?year=2026":
+                    return "<a href='/show/3'>首屏</a>";
                 case "https://demo.example/long":
                     StringBuilder html = new StringBuilder("<p>简介</p><li><a href='javascript:void(0)'>广告</a></li>");
                     for (int i=1; i<=1001; i++)
@@ -44,6 +49,25 @@ public final class ScriptProbe {
     }
     private static void check(boolean ok) { if (!ok) throw new AssertionError(); }
     public static void main(String[] args) throws Exception {
+        sessionProbe();
+        driveProbe();
+        String home = "module.exports={home:function(){return {class:[{type_id:7,type_name:'剧集'}]}}}";
+        check(run("js",home,"home","").getJSONArray("class").length()==1);
+        String drpyHome = "var rule={host:'https://demo.example',class_name:'电影&剧集',class_url:'5&7',searchUrl:'/long',url:'/long',一级:'li;span&&Text;;;a&&href'}";
+        check(run("drpy",drpyHome,"home","").getJSONArray("class").length()==2);
+        StringBuilder calls = new StringBuilder();
+        String replay = MoonSpiderPlayback.resolve("剧/7", () -> {
+            calls.append("play");
+            return calls.indexOf("剧/7") < 0 ? "{}" : "media";
+        }, id -> {calls.append(id); return "detail";});
+        check("media".equals(replay) && "play剧/7play".equals(calls.toString()));
+        for (String reply : new String[]{"media", "{\"parse\":1}", "{\"error\":\"unavailable\"}"}) {
+            check(reply.equals(MoonSpiderPlayback.resolve("7", () -> reply, id -> {throw new AssertionError();})));
+        }
+        calls.setLength(0);
+        MoonSpiderPlayback.resolve("7", () -> {calls.append("p");return "";}, id -> "detail");
+        check("pp".equals(calls.toString()));
+        check("".equals(MoonSpiderPlayback.resolve("", () -> "", id -> {throw new AssertionError();})));
         String longRule = """
             var rule = {host:'https://demo.example',searchUrl:'/long',
                 搜索:'li;span&&Text;;;a&&href',二级:{content:'p&&Text',lists:'li',list_text:'span&&Text',list_url:'a&&href'}};
@@ -67,6 +91,14 @@ public final class ScriptProbe {
         JSONObject episodes = first(run("drpy",table,"detail",row.getString("vod_id")));
         String second = episodes.getString("vod_play_url").split("第2集[$]")[1];
         check(run("drpy",table,"play",second).getString("url").equals("https://demo.example/ep2"));
+        String browsing = """
+            var rule={host:'https://demo.example',class_parse:'a;Text;href;/cat/(.+)',
+                url:'/page/fypage[/first/fyclass?fyfilter]',filter_url:"year={{fl.year or '2026'}}",
+                一级:'a;Text;;;href'};
+            """;
+        var classes = run("drpy",browsing,"home","").getJSONArray("class");
+        check(classes.length()==1 && classes.getJSONObject(0).getString("type_id").equals("2"));
+        check(first(run("drpy",browsing,"category","2")).getString("vod_name").equals("首屏"));
         String jsonRule = """
             var rule = {host:'https://demo.example',searchUrl:'/list/fypage',detailUrl:'/show/fyid',
                 搜索:'json:$.data.items[*];name;images[0].src;;id',二级:{lists:'a'}};
@@ -138,6 +170,58 @@ public final class ScriptProbe {
         JSONObject media = run("js",compat,"play","abc");
         check(media.getInt("parse")==0 && media.getInt("jx")==0);
         check(run("js",compat.replace("parse:false","parse:true"),"play","abc").getBoolean("parse"));
+        String factory = """
+            export default function() {
+                return Promise.resolve({
+                    init:function(ext){
+                        var self=this;
+                        return Promise.resolve(ext).then(function(v){self.key=v;});
+                    },
+                    searchContent:function(q){return Promise.resolve([{vod_id:this.key,vod_name:q}]);},
+                    detailContent:function(ids){return {vod_id:ids[0],vod_name:this.key,vod_play_url:'1$abc'};},
+                    playerContent:function(flag,id){
+                        return Promise.resolve({url:[{name:flag,url:'https://video.example/'+this.key+'/'+id+'.mp4'}]});
+                    }
+                });
+            }
+            """;
+        check(first(run("js",factory,"search","电影")).getString("vod_id").equals("fixture"));
+        String catvod = """
+            import { net } from 'catvod';
+            export default {
+                search: function(q) {
+                    return net.req('https://demo.example/list/1').then(function(r){
+                        var row = JSON.parse(r.content).data.items[2];
+                        return [{vod_id:row.id,vod_name:row.name}];
+                    });
+                },
+                play: function(flag,id) {
+                    return net.http('https://demo.example/play/1').then(function(r){
+                        return {url:pdfh(r.content,'#clip&&video-src')};
+                    });
+                }
+            };
+            """;
+        check(first(run("js",catvod,"search","剧")).getInt("vod_id")==13);
+        check(run("js",catvod,"play","1").getString("url").equals("https://video.example/1.mp4"));
+        for (String arg : new String[]{"'file:///test'", "'https://blocked.example/',{method:'POST'}",
+                                       "'https://blocked.example/',{buffer:2}"}) {
+            try {
+                run("js","module.exports={play:function(){return http("+arg+");}}","play","1");
+                throw new AssertionError("invalid HTTP request accepted");
+            } catch (IllegalArgumentException expected) {}
+        }
+        check(first(run("js",factory,"detail","7")).getString("vod_id").equals("7"));
+        check(run("js",factory,"play","abc").getJSONArray("url").getJSONObject(0)
+            .getString("url").equals("https://video.example/fixture/abc.mp4"));
+        check(run("js","export const play = function(flag,id){return 'https://video.example/'+id;};",
+            "play","abc").getString("url").equals("https://video.example/abc"));
+        for (String failed : new String[]{"Promise.reject('failed')", "new Promise(function(){})"}) {
+            try {
+                run("js","module.exports={play:function(){return "+failed+";}}","play","abc");
+                throw new AssertionError("unresolved play result accepted");
+            } catch (IllegalArgumentException expected) {}
+        }
         try {
             run("js","function search(){fetch('file:///etc/test')}","search","a");
             throw new AssertionError();
@@ -147,5 +231,63 @@ public final class ScriptProbe {
             throw new AssertionError();
         } catch (MoonScriptEngine.Timeout expected) {}
         System.out.println("SCRIPT_PROBE_OK");
+    }
+    private static void driveProbe() {
+        if (MoonDriveTarget.rangeSize("bytes 0-0/123", 0, 0) != 123 ||
+            MoonDriveTarget.rangeSize("bytes 99-122/123", 99, 122) != 123 ||
+            MoonDriveTarget.rangeSize("bytes 1-5/123", 0, 5) != -1 ||
+            MoonDriveTarget.rangeSize("bytes 1-5/5", 1, 5) != -1 ||
+            MoonDriveTarget.rangeSize("bytes 0-0/*", 0, 0) != -1)
+            throw new AssertionError("unexpected range accepted");
+        if (!MoonDriveTarget.media("夸克网盘", "https://dl.quark.cn/one.mp4?t=test") ||
+            MoonDriveTarget.media("UC 网盘", "https://dl.quark.cn/one.mp4") ||
+            MoonDriveTarget.media("夸克网盘", "https://dl.quark.cn.evil.example/one.mp4") ||
+            MoonDriveTarget.media("夸克网盘", "https://user@dl.quark.cn/one.mp4"))
+            throw new AssertionError("unexpected media authority");
+        String provider = MoonDriveTarget.provider("https://pan.quark.cn/s/abcdef?passcode=ab&pwd=cd");
+        if (provider == null || !MoonDriveTarget.allows(provider, "https://pan.quark.cn/login")) throw new AssertionError();
+        for (String invalid : new String[] {
+                "http://pan.quark.cn/", "https://pan.quark.cn@evil.example/",
+                "https://pan.quark.cn.evil.example/", "https://127.0.0.1:9978/",
+                "https://pan.quark.cn:9443/", "file:///data/data/", "intent://pan.quark.cn/",
+                "https://user@pan.quark.cn/", "https://pan.quark.cn%2eevil.example/"
+        }) {
+            if (MoonDriveTarget.provider(invalid) != null || MoonDriveTarget.allows(provider, invalid))
+                throw new AssertionError(invalid);
+        }
+        for (String path : new String[]{"/s/x?redirect=evil", "/s/%2f", "/s/a#x", "/s/a?pwd=x&pwd=y", "/?pwd=x"}) {
+            if (MoonDriveTarget.provider("https://pan.quark.cn" + path) != null) throw new AssertionError(path);
+        }
+        for (String home : new String[]{"https://drive.uc.cn/", "https://www.alipan.com/"}) {
+            if (MoonDriveTarget.provider(home) == null || MoonDriveTarget.allows(provider, home)) throw new AssertionError(home);
+        }
+    }
+
+    private static void sessionProbe() throws Exception {
+        class Provider implements AutoCloseable {
+            final java.util.concurrent.CountDownLatch closed = new java.util.concurrent.CountDownLatch(1);
+            public void close() { closed.countDown(); }
+        }
+        var timer = new java.util.concurrent.ScheduledThreadPoolExecutor(1);
+        try {
+            var sessions = new MoonSpiderSessions<Provider>(1, 30000, timer);
+            var first = sessions.acquire("a", 100, Provider::new);
+            try {
+                sessions.acquire("a", 2, Provider::new);
+                throw new AssertionError("concurrent use");
+            } catch (java.util.concurrent.TimeoutException expected) { }
+            sessions.release("a", first, true);
+            if (sessions.acquire("a", 100, Provider::new) != first) throw new AssertionError("lost state");
+            var other = sessions.acquire("b", 100, Provider::new);
+            sessions.release("a", first, true);
+            sessions.release("b", other, true);
+            if (first.closed.getCount() != 0 || other.closed.getCount() != 1) throw new AssertionError("eviction");
+            sessions.release("b", sessions.acquire("b", 100, Provider::new), false);
+            if (other.closed.getCount() != 0) throw new AssertionError("failure retained");
+            var shortLived = new MoonSpiderSessions<Provider>(1, 5, timer);
+            var temporary = shortLived.acquire("a", 100, Provider::new);
+            shortLived.release("a", temporary, true);
+            if (!temporary.closed.await(2, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("expiry");
+        } finally { timer.shutdownNow(); }
     }
 }

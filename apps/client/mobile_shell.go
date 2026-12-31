@@ -152,6 +152,7 @@ func (a *app) phoneProfile() {
 
 		ui.Show(func() bool { c := cfg.Get(); return c.canAdmin() && c.StorageType != "localstorage" }, func() { link("管理面板", "/admin/users") })
 		ui.Show(func() bool { return cfg.Get().downloads() }, func() { link("离线下载", "/downloads") })
+		link("影视片源", "/tvbox-browse")
 		link("网盘与本机视频", "/drive-video")
 		link("电视访问", "/tv-access")
 		a.ecoApps()

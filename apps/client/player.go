@@ -95,6 +95,14 @@ func (a *app) playVideoWithSettings(episode string, position int64, prefs settin
 
 // Call only after the network URL policy or the private download catalog has validated the source.
 func (a *app) playVerifiedMedia(episode string, position int64, prefs settings, live bool, openPicker func(), chrome androidPlayback, save func(videoState)) {
+	if !live && mkvCandidate(episode) && (runtime.GOOS == "windows" || runtime.GOOS == "android") {
+		a.mkvPlayer(episode, position, prefs, openPicker, chrome, save)
+		return
+	}
+	a.playResolvedMedia(episode, position, prefs, live, openPicker, chrome, save)
+}
+
+func (a *app) playResolvedMedia(episode string, position int64, prefs settings, live bool, openPicker func(), chrome androidPlayback, save func(videoState)) {
 	attempt := ui.NewSignal(0)
 	var rate *ui.Signal[int]
 	if live {
@@ -656,6 +664,9 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		return
 	}
 
+	if chrome.embeddedCaption != nil {
+		ui.Effect(func() { player.setCaption(chrome.embeddedCaption(state.Get().Position.Milliseconds())) })
+	}
 	ui.WebView(player.view()).Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
 		if a.fullscreen.Get() {
 			return s.Of(s.Grow(1), s.MinHeight(0))

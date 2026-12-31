@@ -1,0 +1,277 @@
+package tvbox
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/MoeForge/moejs"
+)
+
+var errEnvelope = errors.New("alternate TVBox envelope")
+
+// ManagedFetch is bound to one authorized GoTube source. It provides no
+// arbitrary URL access to the upstream client or to plugin code.
+type ManagedFetch func(context.Context, url.Values) ([]VodDetail, int, error)
+
+func (c *Client) managedResult(ctx context.Context, params url.Values) (*result, error) {
+	rows, count, err := c.managed(ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	r := &result{pageCount: count, items: make([]Vod, len(rows)), routes: make([][]PlayRoute, len(rows))}
+	for i, row := range rows {
+		r.items[i] = row.Vod
+		r.routes[i] = row.Routes
+	}
+	return r, nil
+}
+
+func Lookup(ctx context.Context, site Site, detail bool, value string, page int, fetch ManagedFetch) ([]VodDetail, int, error) {
+	if fetch == nil || (site.Type != SiteCMSJSON && site.Type != SiteCMSXML && site.Type != SiteSpider) {
+		return nil, 0, errEnvelope
+	}
+	c := &Client{managed: fetch}
+	if detail {
+		row, err := c.Detail(ctx, site, value)
+		if err != nil {
+			return nil, 0, err
+		}
+		return []VodDetail{*row}, 1, nil
+	}
+	result, err := c.Search(ctx, site, value, page)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows := make([]VodDetail, len(result.Items))
+	for i, v := range result.Items {
+		rows[i] = VodDetail{Vod: v, Routes: result.routes[i]}
+	}
+	return rows, result.PageCount, nil
+}
+
+// DecodeCatalog is the client entry for signed-in, already fetched sources.
+// Keep the original episode labels, including missing ones, for safe recovery.
+func DecodeCatalog(data []byte) ([]VodDetail, int, error) {
+	var r *result
+	var err error
+	if bytes.HasPrefix(data, []byte("<")) {
+		if !bytes.Contains(data, []byte("<list")) {
+			return nil, 0, errEnvelope
+		}
+		r, err = parseXMLCatalog(Site{Type: SiteCMSXML}, data, true)
+	} else {
+		r, err = parseJSONCatalog(Site{Type: SiteCMSJSON}, data, true)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	rows := make([]VodDetail, len(r.items))
+	for i, v := range r.items {
+		rows[i] = VodDetail{Vod: v, Routes: r.routes[i]}
+	}
+	return rows, r.pageCount, nil
+}
+
+func ParseHeaders(data json.RawMessage) map[string]string { return parseHeaderValue(data) }
+
+// NewLibraryReader uses the host application's restricted public HTTP transport.
+// It has no stored account, companion or subscription state.
+func NewLibraryReader(api *http.Client) *Client {
+	return &Client{api: api}
+}
+
+// LivePolicy separates configuration and playlist URLs from stream URLs.
+type LivePolicy struct {
+	AllowList    func(string) bool
+	AllowChannel func(string) bool
+}
+
+// LoadLiveSubscription shares the subscription decoder's depot selection and
+// fallback without activating sites, spiders or saved playback rules.
+func (c *Client) LoadLiveSubscription(ctx context.Context, endpoint, depotURL string, policy LivePolicy) (*LoadedConfig, error) {
+	if !isHTTP(endpoint) || policy.AllowList == nil || policy.AllowChannel == nil || !policy.AllowList(endpoint) {
+		return nil, ErrNotSubscription
+	}
+	return configLoader{Client: c, live: &policy}.loadConfig(ctx, endpoint, depotURL, "", 0, false)
+}
+
+func (c configLoader) parseLiveConfig(ctx context.Context, text, base, depotURL string, depth int) (*LoadedConfig, error) {
+	var sources []LiveSource
+	if strings.HasPrefix(text, "{") {
+		var cfg struct {
+			URLs, StoreHouse []rawDepot
+			Sites, Lives     []json.RawMessage
+		}
+		if err := json.Unmarshal([]byte(stripJSONComments(text)), &cfg); err != nil {
+			return nil, err
+		}
+		if entries := append(cfg.URLs, cfg.StoreHouse...); len(entries) > 0 && len(cfg.Sites) == 0 {
+			return c.loadDepots(ctx, entries, base, depotURL, "", depth, false)
+		}
+		sources = parseLives(cfg.Lives, base, false, nil)
+	} else {
+		sources = []LiveSource{{Channels: parsePlaylist(text, nil, false), Remote: true}}
+	}
+	// Reject unusable leaves while the parent can still try another depot.
+	// External playlists remain lazy until the user selects one.
+	usable := sources[:0]
+	for _, src := range sources {
+		if src.URL != "" {
+			if c.live.AllowList(src.URL) {
+				usable = append(usable, src)
+			}
+			continue
+		}
+		for _, ch := range src.Channels {
+			if slices.ContainsFunc(ch.URLs, c.live.AllowChannel) {
+				usable = append(usable, src)
+				break
+			}
+		}
+	}
+	if len(usable) == 0 {
+		return nil, ErrNotSubscription
+	}
+	return &LoadedConfig{SourceURL: base, Lives: usable}, nil
+}
+
+// Keep subtitle lookups on the caller's restricted transport. This entry
+// never loads profile credentials or starts a companion.
+func ManagedSubtitles(ctx context.Context, client *http.Client, q OnlineSubQuery) ([]SubtitleTrack, error) {
+	if client == nil || client.Transport == nil || q.WyzieKey != "" || q.TMDBKey != "" {
+		return nil, errEnvelope
+	}
+	return (&Client{api: client}).SearchOnlineSubtitles(ctx, q)
+}
+
+// DecodeBrowse uses Home's category filters with the authorized transport.
+func DecodeBrowse(data []byte) ([]Category, []VodDetail, int, error) {
+	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	var r *result
+	var err error
+	if bytes.HasPrefix(data, []byte("<")) {
+		r, err = parseXMLCatalog(Site{Type: SiteCMSXML}, data, false)
+	} else {
+		r, err = parseJSONCatalog(Site{Type: SiteCMSJSON}, data, false)
+	}
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	for i, cat := range r.classes {
+		r.classes[i].Filters = r.filters[cat.ID]
+	}
+	rows := make([]VodDetail, len(r.items))
+	for i, v := range r.items {
+		rows[i].Vod = v
+	}
+	return r.classes, rows, r.pageCount, nil
+}
+
+// The application streams large URL arrays separately and applies its own
+// strict parse/jx and header policy before any URL reaches a player.
+func PlaybackMetadata(data []byte) (*PlayResult, error) {
+	return parsePlayerResponse(Site{}, data, true)
+}
+
+// ManagedJS runs a reviewed module with the caller's scoped HTTP client.
+// The compiled module and ENV/local state belong to exactly one subscription
+// entry in one signed-in session. No profile, local files or desktop RPC.
+type ManagedJS struct {
+	engine *jsSpiders
+	site   Site
+}
+
+func CompileManagedJS(site Site, source string) (*ManagedJS, error) {
+	m, err := moejs.Compile(site.API, source)
+	if err != nil {
+		return nil, err
+	}
+	site.LocalDir = ""
+	return &ManagedJS{site: site, engine: &jsSpiders{
+		pinned: true, modules: map[string]*moejs.Module{site.API: m}, stored: map[string]map[string]string{},
+	}}, nil
+}
+
+func (m *ManagedJS) Invoke(ctx context.Context, client *http.Client, op, value, flag string) (string, error) {
+	var method string
+	fields := map[string]string{"id": value, "flag": flag}
+	switch op {
+	case "home":
+		method, fields["filter"] = "homeContent", "true"
+	case "homeVod":
+		method = "homeVideoContent"
+	case "category":
+		method, fields["tid"], fields["filter"] = "categoryContent", value, "true"
+		fields["pg"], fields["extend"], _ = strings.Cut(flag, "\n")
+	case "search":
+		method = "searchContent"
+		fields["wd"] = value
+	case "detail":
+		method = "detailContent"
+	case "play":
+		method = "playerContent"
+	default:
+		return "", errors.New("unsupported spider method")
+	}
+	ctx, cancel := context.WithTimeout(ctx, jsCallTimeout)
+	defer cancel()
+	return m.engine.run(ctx, client, m.site, jsCalls(method, fields))
+}
+
+// Expose the upstream comparison for GoTube's year- and type-aware groups.
+func TitleRank(key, q string) int { return titleRank(key, q) }
+
+// LocalEngine has no external engine URL, cookie bridge or installer.
+type LocalEngine struct{ client *Client }
+
+func OpenLocalEngine(dir string) *LocalEngine {
+	if strings.TrimSpace(dir) == "" {
+		return nil
+	}
+	c := New(Config{})
+	c.localEngineOnly = true
+	c.companionHTTP().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	status := c.ConfigureCompanion(dir, "", "")
+	if !status.Installed || status.JavaPath == "" {
+		return nil
+	}
+	return &LocalEngine{client: c}
+}
+func (l *LocalEngine) Close() error { return l.client.Close() }
+func (l *LocalEngine) Invoke(ctx context.Context, site Site, op, value, flag string) (string, error) {
+	var method string
+	f := map[string]string{}
+	switch op {
+	case "search":
+		method = "searchContent"
+		f["wd"], f["quick"], f["pg"] = value, "false", "1"
+	case "home":
+		method, f["filter"] = "homeContent", "true"
+	case "homeVod":
+		method = "homeVideoContent"
+	case "category":
+		method, f["tid"], f["filter"] = "categoryContent", value, "true"
+		f["pg"], f["extend"], _ = strings.Cut(flag, "\n")
+	case "detail":
+		method, f["id"] = "detailContent", value
+	case "play":
+		method, f["id"], f["flag"] = "playerContent", value, flag
+	default:
+		return "", errEnvelope
+	}
+	u, parseErr := url.Parse(site.Jar)
+	if site.Type != SiteSpider || !strings.HasPrefix(site.API, "csp_") || parseErr != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errEnvelope
+	}
+	reply, err := l.client.spiderCall(ctx, site, method, f)
+	if err != nil || len(reply) == 0 || len(reply) > 192<<10 {
+		return "", errEnvelope
+	}
+	return string(reply), nil
+}

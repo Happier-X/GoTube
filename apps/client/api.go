@@ -53,6 +53,11 @@ type searchResult struct {
 	directors, actors, area string
 	spiderEpisodes          []spiderEpisode
 	spiderBackup            [2][]spiderEpisode
+	spiderDetailID          string                   // original plugin ID, never sent to the server
+	cmsBackup               map[int][]cmsAlternative // immutable after parsing, indexed by primary episode
+	cmsFlag                 string
+	tvSubtitles             []tvSubtitle
+	cmsBackupAPI            string
 	spiderNext              int
 	spiderQuality           spiderQuality
 	spiderPreferred         int
@@ -259,6 +264,12 @@ func (c *apiClient) setToken(token string) {
 	c.mu.Lock()
 	c.token = token
 	c.mu.Unlock()
+	if token == "" && c.direct != nil {
+		c.resetSpiderPlan()
+		if c.direct.engine != nil {
+			go c.direct.engine.close()
+		}
+	}
 	c.historyMu.Lock()
 	c.historyProgress = nil
 	c.historyRead++

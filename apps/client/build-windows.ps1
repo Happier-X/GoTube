@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$OutputDirectory = (Join-Path $env:LOCALAPPDATA "GoTubeBuilds\Windows-amd64"),
     [string]$Go = "go"
 )
@@ -23,6 +23,8 @@ try {
     }
     Get-Content -Path "windows-player/LICENSE", "windows-player/LICENSE-APACHE-2.0" |
         Set-Content -Encoding utf8 -Path (Join-Path $OutputDirectory "HLS.js-LICENSE.txt")
+    Copy-Item -LiteralPath "resources/TVBox-NOTICES.txt" -Destination $OutputDirectory -Force
+    Copy-Item -LiteralPath "WINDOWS.md" -Destination $OutputDirectory -Force
     Write-Output $exe
 } finally {
     $env:GOOS, $env:GOARCH, $env:CGO_ENABLED = $previousGOOS, $previousGOARCH, $previousCGO
