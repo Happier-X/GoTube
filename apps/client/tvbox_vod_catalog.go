@@ -124,6 +124,7 @@ func vodEpisode(ctx context.Context, site tvbox.Site, ep tvbox.Episode, base str
 		if err != nil {
 			return nil, errors.New("无法准备播放，请切换线路")
 		}
+		video.remote = video.media
 		video.media = media
 	}
 	return video, nil
@@ -172,6 +173,8 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 	driveFile := ui.NewSignal("")
 	route := ui.NewSignal(0)
 	var recovery *vodRecovery
+	var tryExternal bool
+	aiOptions := newSubtitleOptions()
 	var prefs settings
 	var resume int64
 	var controls androidPlayback
@@ -221,6 +224,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 			return
 		}
 		cursor = c
+		tryExternal = cast.target.Peek().ControlURL == ""
 		detail.Set(c.film)
 		video.Set(nil)
 		route.Set(c.route)
@@ -326,138 +330,171 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 			return
 		}
 		if v := video.Get(); v != nil {
-			chrome := controls
-			chrome.title = v.title
-			line := recovery.current
-			playing := cursor.playing(line)
-			ref := playing.film.bookmark()
-			global := prefs
-			prefs := m.skipSettings(global, ref.SiteKey, ref.VodID)
-			prev, hasPrev := playing.step(-1)
-			next, hasNext := playing.step(1)
-			chrome.vodSkip = &vodPlaybackSkip{hasNext: hasNext, seconds: prefs.OutroSeconds}
-			recorder := vodRecorder{store: m.watch, entry: playing.checkpoint(recovery.resolver.qualityLabel())}
-			active := func() bool { return video.Peek() == v && t.ctx.Err() == nil && !t.busy.Peek() }
-			if hasNext {
-				if runtime.GOOS == "android" && prefs.NextEpisodePreCache {
-					chrome.buffer = m.nextBuffer(next, recorder.entry.Quality)
+			launchPrefs := prefs
+			if !tryExternal {
+				launchPrefs.VODExternal = ""
+			}
+			tryExternal = false
+			t.a.defaultPlayer(launchPrefs, v, func() { video.Set(nil) }, func() {
+				chrome := controls
+				chrome.title = v.title
+				line := recovery.current
+				playing := cursor.playing(line)
+				ref := playing.film.bookmark()
+				global := prefs
+				prefs := m.skipSettings(global, ref.SiteKey, ref.VodID)
+				prev, hasPrev := playing.step(-1)
+				next, hasNext := playing.step(1)
+				chrome.vodSkip = &vodPlaybackSkip{hasNext: hasNext, seconds: prefs.OutroSeconds}
+				recorder := vodRecorder{store: m.watch, entry: playing.checkpoint(recovery.resolver.qualityLabel())}
+				active := func() bool { return video.Peek() == v && t.ctx.Err() == nil && !t.busy.Peek() }
+				if hasNext {
+					if runtime.GOOS == "android" && prefs.NextEpisodePreCache && prefs.VODProxy == "" {
+						chrome.buffer = m.nextBuffer(next, recorder.entry.Quality)
+					}
+					chrome.nextEpisode = func() {
+						if active() {
+							handoff = chrome.buffer.takeVOD(t.a, next)
+							play(next, 0)
+						}
+					}
+					chrome.canAdvance = func() bool { return !t.busy.Get() }
 				}
-				chrome.nextEpisode = func() {
-					if active() {
-						handoff = chrome.buffer.takeVOD(t.a, next)
-						play(next, 0)
+				if recovery.auto {
+					chrome.recovery = &androidRecoveryHooks{warm: func() {}, quiet: func() {}, watch: func(time.Time) {}, fail: func(_ string, eligible bool) {
+						if !eligible || video.Peek() != v || t.busy.Peek() || t.ctx.Err() != nil {
+							return
+						}
+						video.Set(nil)
+						advance(nil)
+						t.status.Set("播放失败，正在尝试其他地址或同集片源…")
+					}}
+				}
+				ai := t.a.newVODAI(aiOptions, chrome.subtitles)
+				save := func(state videoState) {
+					if ai.session != nil && state.Ready {
+						ai.session.UpdatePlayhead(time.Duration(state.PositionMS)*time.Millisecond, !chrome.quality.play.Peek())
+					}
+					chrome.vodSkip.last = state
+					changed := recorder.record(state, time.Now())
+					if (changed && state.Ended) || (state.Checkpoint && !recorder.entry.UpdatedAt.IsZero()) {
+						go func() {
+							err := m.watch.FlushHistory()
+							view.Post(func() {
+								if t.ctx.Err() != nil {
+									return
+								}
+								m.refreshWatch()
+								if err != nil {
+									t.status.Set("观看进度未能写入本机，请检查存储空间")
+								}
+							})
+						}()
+					}
+					if video.Peek() != v || t.ctx.Err() != nil {
+						return
+					}
+					if !state.Ended {
+						resume = chrome.rememberProgress(resume, state)
+					}
+					if recorder.advance(state, prefs.AutoNext, hasNext) {
+						view.Post(func() {
+							if active() && recorder.ended && !chrome.quality.play.Peek() {
+								chrome.nextEpisode()
+							}
+						})
 					}
 				}
-				chrome.canAdvance = func() bool { return !t.busy.Get() }
-			}
-			if recovery.auto {
-				chrome.recovery = &androidRecoveryHooks{warm: func() {}, quiet: func() {}, watch: func(time.Time) {}, fail: func(_ string, eligible bool) {
-					if !eligible || video.Peek() != v || t.busy.Peek() || t.ctx.Err() != nil {
+				picker := m.playerPicker(playing, line, &chrome, play)
+				selected := ui.NewSignal(v.media)
+				castSource := selected
+				if len(v.headers) > 0 {
+					castSource = ui.NewSignal("")
+				}
+				overseas := t.a.newVOD4K()
+				ui.Dynamic(func() {
+					current, raw, local := overseas.playback(v, selected.Get(), chrome)
+					ui.OnCleanup(func() {
+						if ai.session != nil {
+							ai.stop()
+							ai.t.status.Set("播放线路已改变，已停止识别")
+						}
+					})
+					t.a.playVODMedia(current, raw, resume, prefs, func() { picker.show(false) }, local, save)
+				})
+				back := func() {
+					if entry.cursor.film != nil && playing.film.hit.source.sel == entry.cursor.film.hit.source.sel {
+						t.a.androidBack()
 						return
 					}
 					video.Set(nil)
-					advance(nil)
-					t.status.Set("播放失败，正在尝试其他地址或同集片源…")
-				}}
-			}
-			save := func(state videoState) {
-				chrome.vodSkip.last = state
-				changed := recorder.record(state, time.Now())
-				if (changed && state.Ended) || (state.Checkpoint && !recorder.entry.UpdatedAt.IsZero()) {
-					go func() {
-						err := m.watch.FlushHistory()
-						view.Post(func() {
-							if t.ctx.Err() != nil {
-								return
-							}
-							m.refreshWatch()
-							if err != nil {
-								t.status.Set("观看进度未能写入本机，请检查存储空间")
-							}
-						})
-					}()
 				}
-				if video.Peek() != v || t.ctx.Err() != nil {
-					return
-				}
-				if !state.Ended {
-					resume = chrome.rememberProgress(resume, state)
-				}
-				if recorder.advance(state, prefs.AutoNext, hasNext) {
-					view.Post(func() {
-						if active() && recorder.ended && !chrome.quality.play.Peek() {
-							chrome.nextEpisode()
+				tools := func() {
+					m.skipButtons(ref, global, chrome.vodSkip)
+					overseas.tools(m, playing, cast)
+					ui.Show(func() bool { return overseas.active.Get() == nil }, func() {
+						if m.queue != nil && playing.film.bookmark().VodID != "" && line.source.sel == playing.film.hit.source.sel && line.flag == playing.line().Flag {
+							ui.Button("缓存本集").Style(touchStyle).Disabled(t.busy).OnClick(func() { m.queueRange(playing, playing.index+1, recovery.resolver.qualityLabel()) })
+						}
+						t.feedback()
+						m.qualityButtons(recovery, video)
+						if len(v.headers) == 0 {
+							t.a.variantPicker(v.media, selected, true)
+						}
+					})
+					lookup := playing.lookup()
+					m.commentTools(comments, lookup, v.danmaku)
+					if runtime.GOOS == "android" {
+						t.a.audioButton()
+					}
+					ai.tools(func() (*libraryPlayback, string) {
+						if alt := overseas.active.Peek(); alt != nil {
+							return alt, alt.media
+						}
+						return v, selected.Peek()
+					}, prefs, chrome.quality)
+					ui.Dynamic(func() {
+						current := overseas.active.Get()
+						if current == nil {
+							current = v
+						}
+						t.a.subtitleTools(chrome.subtitles, chrome.subtitleDelay, nil, current.tracks, lookup)
+						if current != v {
+							return
+						}
+						title := strings.TrimSpace(lookup.Title + " · " + watchText(playing.episode().Name))
+						t.a.castPanel(castSource, title, cast.target, cast, chrome.quality)
+						if runtime.GOOS == "windows" && len(v.headers) == 0 {
+							t.a.externalPlayers(selected.Peek(), v.title)
 						}
 					})
 				}
-			}
-			picker := m.playerPicker(playing, line, &chrome, play)
-			selected := ui.NewSignal(v.media)
-			castSource := selected
-			if len(v.headers) > 0 {
-				castSource = ui.NewSignal("")
-			}
-			ui.Dynamic(func() {
-				if runtime.GOOS == "windows" && len(v.headers) > 0 {
-					t.a.playHeaderMediaAt(v, prefs, chrome, resume, save)
-				} else {
-					t.a.playVideoWithSettings(selected.Get(), resume, prefs, false, func() { picker.show(false) }, chrome, save)
+				picker.render(m, ref, tools, back)
+				if runtime.GOOS != "android" {
+					ui.Show(func() bool { return !t.a.fullscreen.Get() }, func() {
+						vodScroll(func() {
+							ui.Text(line.source.sel.sub.Name + " · " + line.source.page.site.Name + " · " + line.flag).Style(mutedStyle)
+							ui.Text(playing.film.hit.item.Title + " · " + playing.episode().Name).Style(titleStyle)
+							ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
+								if hasPrev {
+									ui.Button("上一集").Style(touchStyle).Disabled(t.busy).OnClick(func() {
+										if active() {
+											play(prev, 0)
+										}
+									})
+								}
+								ui.PrimaryButton("选集 / 换源").Style(touchStyle).OnClick(func() { picker.show(false) })
+								if hasNext {
+									ui.Button("下一集").Style(touchStyle).Disabled(t.busy).OnClick(chrome.nextEpisode)
+								}
+							})
+							m.favoriteButton(ref)
+
+							tools()
+						})
+					})
 				}
 			})
-			back := func() {
-				if entry.cursor.film != nil && playing.film.hit.source.sel == entry.cursor.film.hit.source.sel {
-					t.a.androidBack()
-					return
-				}
-				video.Set(nil)
-			}
-			tools := func() {
-				m.skipButtons(ref, global, chrome.vodSkip)
-				if m.queue != nil && playing.film.bookmark().VodID != "" && line.source.sel == playing.film.hit.source.sel && line.flag == playing.line().Flag {
-					ui.Button("缓存本集").Style(touchStyle).Disabled(t.busy).OnClick(func() { m.queueRange(playing, playing.index+1, recovery.resolver.qualityLabel()) })
-				}
-				t.feedback()
-				m.qualityButtons(recovery, video)
-				if len(v.headers) == 0 {
-					t.a.variantPicker(v.media, selected, true)
-				}
-				lookup := playing.lookup()
-				m.commentTools(comments, lookup, v.danmaku)
-				if runtime.GOOS == "android" {
-					t.a.audioButton()
-				}
-				t.a.subtitleTools(chrome.subtitles, chrome.subtitleDelay, nil, v.tracks, lookup)
-				title := strings.TrimSpace(lookup.Title + " · " + watchText(playing.episode().Name))
-				t.a.castPanel(castSource, title, cast.target, cast, chrome.quality)
-				if runtime.GOOS == "windows" && len(v.headers) == 0 {
-					t.a.externalPlayers(selected.Peek(), v.title)
-				}
-			}
-			picker.render(m, ref, tools, back)
-			if runtime.GOOS != "android" {
-				ui.Show(func() bool { return !t.a.fullscreen.Get() }, func() {
-					vodScroll(func() {
-						ui.Text(line.source.sel.sub.Name + " · " + line.source.page.site.Name + " · " + line.flag).Style(mutedStyle)
-						ui.Text(playing.film.hit.item.Title + " · " + playing.episode().Name).Style(titleStyle)
-						ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
-							if hasPrev {
-								ui.Button("上一集").Style(touchStyle).Disabled(t.busy).OnClick(func() {
-									if active() {
-										play(prev, 0)
-									}
-								})
-							}
-							ui.PrimaryButton("选集 / 换源").Style(touchStyle).OnClick(func() { picker.show(false) })
-							if hasNext {
-								ui.Button("下一集").Style(touchStyle).Disabled(t.busy).OnClick(chrome.nextEpisode)
-							}
-						})
-						m.favoriteButton(ref)
-
-						tools()
-					})
-				})
-			}
 			return
 		}
 		d := detail.Get()

@@ -52,11 +52,11 @@ type libraryPage struct {
 }
 
 type libraryPlayback struct {
-	danmaku      string
-	title, media string
-	headers      map[string]string
-	tracks       []tvSubtitle
-	live         bool
+	danmaku              string
+	title, media, remote string
+	headers              map[string]string
+	tracks               []tvSubtitle
+	live                 bool
 }
 
 func publicLibrary(raw string, kind tvbox.RemoteKind) (tvbox.RemoteLibrary, error) {
@@ -204,36 +204,38 @@ func (a *app) libraryBrowserFor(liveOnly bool, hit *vodFileHit) {
 				}
 				prefs := a.store.loadSettings()
 				prefs.IntroSeconds, prefs.OutroSeconds = 0, 0
-				chrome := libraryChrome(video.title)
-				selected := ui.NewSignal(video.media)
-				if runtime.GOOS == "windows" && video.live && len(video.headers) > 0 {
-					a.playHeaderMedia(video, prefs, chrome)
-				} else if !video.live {
-					chrome.quality = &episodeQuality{play: ui.NewSignal(true)}
-					ui.Dynamic(func() {
-						a.playVideoWithSettings(selected.Get(), 0, prefs, false, nil, chrome, func(st videoState) {
-							if st.Ready && !st.Ended {
-								chrome.quality.remember(st.PositionMS)
-							}
+				a.defaultPlayer(prefs, video, func() { play.Set(nil) }, func() {
+					chrome := libraryChrome(video.title)
+					selected := ui.NewSignal(video.media)
+					if runtime.GOOS == "windows" && video.live && len(video.headers) > 0 {
+						a.playHeaderMedia(video, prefs, chrome)
+					} else if !video.live {
+						chrome.quality = &episodeQuality{play: ui.NewSignal(true)}
+						ui.Dynamic(func() {
+							a.playVODMedia(video, selected.Get(), 0, prefs, nil, chrome, func(st videoState) {
+								if st.Ready && !st.Ended {
+									chrome.quality.remember(st.PositionMS)
+								}
+							})
 						})
-					})
-				} else {
-					a.playVideoWithSettings(video.media, 0, prefs, video.live, nil, chrome, func(videoState) {})
-				}
-				ui.Show(func() bool { return !a.fullscreen.Get() }, func() {
-					ui.ScrollView().Style(scrollBodyStyle).Children(func() {
-						ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(8)).Children(func() {
-							ui.Button("返回目录").Style(touchStyle).OnClick(func() { play.Set(nil) })
-							ui.Text(video.title).Style(titleStyle)
-							if video.live {
-								return
-							}
-							a.variantPicker(video.media, selected, true)
-							a.libraryTracks(chrome, video.tracks)
-							if runtime.GOOS == "windows" {
-								a.externalPlayers(video.media, video.title)
-							}
-							a.castTools(ui.NewSignal(video.media), video.title, newCastTarget())
+					} else {
+						a.playVideoWithSettings(video.media, 0, prefs, video.live, nil, chrome, func(videoState) {})
+					}
+					ui.Show(func() bool { return !a.fullscreen.Get() }, func() {
+						ui.ScrollView().Style(scrollBodyStyle).Children(func() {
+							ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(8)).Children(func() {
+								ui.Button("返回目录").Style(touchStyle).OnClick(func() { play.Set(nil) })
+								ui.Text(video.title).Style(titleStyle)
+								if video.live {
+									return
+								}
+								a.variantPicker(video.media, selected, true)
+								a.libraryTracks(chrome, video.tracks)
+								if runtime.GOOS == "windows" {
+									a.externalPlayers(video.media, video.title)
+								}
+								a.castTools(ui.NewSignal(video.media), video.title, newCastTarget())
+							})
 						})
 					})
 				})

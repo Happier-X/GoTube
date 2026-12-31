@@ -53,6 +53,9 @@ type settings struct {
 	LastQuery              string         `json:"last_query"`
 	Theme                  string         `json:"theme,omitempty"`
 	DisableAutoSource      bool           `json:"disable_auto_source,omitempty"`
+	VODExternal            string         `json:"vod_external,omitempty"`
+	VODPlayerPath          string         `json:"vod_player_path,omitempty"`
+	VODProxy               string         `json:"vod_proxy,omitempty"`
 	DisableDirectCMS       bool           `json:"disable_direct_cms,omitempty"`
 	TrustedSpiderSite      string         `json:"trusted_spider_site,omitempty"`
 	DevicePinSite          string         `json:"device_pin_site,omitempty"`

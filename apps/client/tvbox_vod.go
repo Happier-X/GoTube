@@ -145,7 +145,7 @@ func (a *app) newVODManager(withDownloads bool) *vodManager {
 		ui.Text("本机存储不可用").Style(dangerStyle)
 		return nil
 	}
-	m := &vodManager{task: t, profile: vodProfile{dir: dir, http: newCMSHTTP(), api: a.api}, state: ui.NewSignal[*tvbox.State](nil), selection: ui.NewSignal[*vodSelection](nil), report: ui.NewSignal[*vodReport](nil)}
+	m := &vodManager{task: t, profile: vodProfile{dir: dir, http: vodHTTP(a.store.loadSettings().VODProxy, false), api: a.api}, state: ui.NewSignal[*tvbox.State](nil), selection: ui.NewSignal[*vodSelection](nil), report: ui.NewSignal[*vodReport](nil)}
 	ui.OnCleanup(m.profile.http.CloseIdleConnections)
 	if withDownloads {
 		m.queue = a.downloadsFor(m.profile)

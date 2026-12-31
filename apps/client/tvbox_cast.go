@@ -42,8 +42,9 @@ func (a *app) externalPlayers(media, title string) {
 		}
 		t.busy.Set(true)
 		ctx, cancel := context.WithTimeout(t.ctx, 5*time.Second)
+		store := a.store
 		a.runRequest(ctx, cancel, func(context.Context, *apiClient) func() {
-			options := tvbox.DetectExternalPlayers("")
+			options := tvbox.DetectExternalPlayers(store.loadSettings().VODPlayerPath)
 			return func() {
 				t.busy.Set(false)
 				players.Set(options)

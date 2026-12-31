@@ -145,7 +145,7 @@ func (a *app) discoverPanel(dir string, home bool, search func(string)) {
 	})
 	ui.Show(expanded, func() {
 		t := a.task()
-		m := &vodManager{task: t, profile: vodProfile{dir: dir, http: newCMSHTTP(), api: a.api}}
+		m := &vodManager{task: t, profile: vodProfile{dir: dir, http: vodHTTP(a.store.loadSettings().VODProxy, false), api: a.api}}
 		ui.OnCleanup(m.profile.http.CloseIdleConnections)
 		selected := ui.NewSignal(discoverQuery{category: "movie_hot"})
 		m.discoverFilters(selected)

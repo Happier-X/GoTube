@@ -25,16 +25,16 @@ func localEpisodeData(v tvbox.Vod, line tvbox.PlayRoute) searchResult {
 // Selecting a line manually preserves progress only for the same unambiguous
 // episode. The source selector uses opaque indices, not plugin payloads.
 func (c vodCursor) matchingLines(d *vodFilm) []vodCursor {
-	key := vodLabel(c.episode())
-	if _, ok := uniqueVODEpisode(c.line(), key); !ok {
+	if _, ok := matchingVODEpisode(c.episode(), c.line(), false); !ok {
 		return nil
 	}
 	var out []vodCursor
+	_, _, _, series := c.film.lookupTitle()
 	for i, r := range d.detail.Routes {
 		if d == c.film && i == c.route {
 			continue
 		}
-		if ep, ok := uniqueVODEpisode(r, key); ok {
+		if ep, ok := matchingVODEpisode(c.episode(), r, !series && len(c.line().Episodes) == 1); ok {
 			out = append(out, vodCursor{d, i, slices.Index(r.Episodes, ep)})
 		}
 	}

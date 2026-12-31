@@ -16,7 +16,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/media"
 	"github.com/egoist/mygo/ui"
@@ -29,10 +28,12 @@ func (a *app) playHeaderMedia(video *libraryPlayback, prefs settings, chrome and
 func (a *app) playHeaderMediaAt(video *libraryPlayback, prefs settings, chrome androidPlayback, position int64, save func(videoState)) {
 	life, stop := context.WithCancel(context.Background())
 	ui.OnCleanup(stop)
-	client := newCMSHTTP()
-	// A continuous stream may outlive a normal API request.
-	client.Timeout = 0
-	client.Transport.(*http.Transport).ResponseHeaderTimeout = 12 * time.Second
+	proxy := prefs.VODProxy
+	if video.live {
+		proxy = ""
+	}
+	client := vodHTTP(proxy, true)
+	ui.OnCleanup(client.CloseIdleConnections)
 	source, err := openLiveRelay(life, client, video.media, video.headers)
 	if err != nil {
 		ui.Text("无法启动本机播放中继，请返回目录重试").Style(dangerStyle)

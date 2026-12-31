@@ -94,6 +94,10 @@ func (a *app) playbackOptions(phone bool) {
 		})
 	}
 	if phone || runtime.GOOS == "windows" {
+		if runtime.GOOS == "windows" && !phone {
+			a.externalPreferences(prefs, save)
+		}
+		vodProxyPreferences(prefs, save)
 		disabled := ui.NewSignal(prefs.DisableAutoSource)
 		ui.Button(func() string {
 			if disabled.Get() {

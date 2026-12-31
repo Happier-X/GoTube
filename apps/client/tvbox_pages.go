@@ -351,7 +351,7 @@ func (a *app) subscriptionSearch(query *ui.Signal[string], auto bool) {
 		return
 	}
 	dir := vodProfileDir(a.store, a.api.base, a.username.Peek())
-	m := &vodManager{task: t, profile: vodProfile{dir: dir, http: newCMSHTTP(), api: a.api}}
+	m := &vodManager{task: t, profile: vodProfile{dir: dir, http: vodHTTP(a.store.loadSettings().VODProxy, false), api: a.api}}
 	ui.OnCleanup(m.profile.http.CloseIdleConnections)
 	view := ui.Current()
 	submitted := ui.NewSignal("")

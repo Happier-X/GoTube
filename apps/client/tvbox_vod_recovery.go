@@ -21,7 +21,8 @@ type vodRecovery struct {
 	preferred    string
 	state        tvbox.State
 	original     vodHit
-	key          string
+	requested    tvbox.Episode
+	movie        bool
 	auto, search bool
 	hits         []vodHit
 	lines        []vodLine
@@ -61,13 +62,14 @@ func newVODRecovery(st tvbox.State, film *vodFilm, flag string, ep tvbox.Episode
 	if !auto || ep.GeneratedName {
 		return r
 	}
-	key := vodLabel(ep)
 	for _, route := range film.detail.Routes {
 		if route.Flag != flag {
 			continue
 		}
-		if matched, ok := uniqueVODEpisode(route, key); ok && matched.URL == ep.URL {
-			r.key = key
+		if matched, ok := matchingVODEpisode(ep, route, false); ok && matched.URL == ep.URL {
+			r.requested = ep
+			_, _, _, series := film.lookupTitle()
+			r.movie = !series && len(route.Episodes) == 1
 			r.addRoutes(film, flag)
 			if identifiable(film.hit.item) && film.hit.source.page.site.Changeable != 0 {
 				r.hits = film.alternatives
@@ -85,16 +87,25 @@ func (r *vodRecovery) addRoutes(film *vodFilm, skip string) {
 		return
 	}
 	first := tvbox.PickDefaultRoute(routes, "")
+	transcode := preferredTranscode(routes, skip, r.requested, r.movie)
 	add := func(route tvbox.PlayRoute) {
 		if route.Flag != skip {
-			if ep, ok := uniqueVODEpisode(route, r.key); ok {
+			if ep, ok := matchingVODEpisode(r.requested, route, r.movie); ok {
 				r.lines = append(r.lines, vodLine{film.hit.source, film.detail.Vod.ID, route.Flag, ep})
 			}
 		}
 	}
-	add(routes[first])
+	if transcode >= 0 {
+		add(routes[transcode])
+	}
+	// A regular source may have only transcode backups. Restrict group matching
+	// to original-quality failures, where a different drive is not a counterpart.
+	original := tvOriginalRoute.MatchString(skip) && !tvTranscodeRoute(skip)
+	if !original || !tvTranscodeRoute(routes[first].Flag) {
+		add(routes[first])
+	}
 	for i, route := range routes[:min(16, len(routes))] {
-		if i != first {
+		if i != first && (!original || !tvTranscodeRoute(route.Flag)) {
 			add(route)
 		}
 	}
