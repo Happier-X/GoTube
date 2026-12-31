@@ -154,6 +154,7 @@ func (p vodProfile) resolveEpisode(ctx context.Context, cfg *tvbox.LoadedConfig,
 // Keep the untried qualities and parsers for this episode only. A player
 // failure can then advance without calling playerContent a second time.
 type vodResolver struct {
+	download  bool
 	preferred string
 	choices   []streamQuality
 	selected  string
@@ -262,6 +263,9 @@ func (r *vodResolver) candidate(ctx context.Context, raw, base string) (*library
 	ep, site := r.ep, r.page.site
 	ep.URL = raw
 	site.Headers = mergeHeaderMaps(r.headers, r.reply.headers)
+	if r.download {
+		return vodMedia(site, ep, base)
+	}
 	v, err := vodEpisode(ctx, site, ep, base)
 	if err != nil {
 		return nil, err

@@ -28,6 +28,7 @@ type phoneMovie struct {
 	Size, Saved       int64
 	Resume            int64 `json:"-"`
 	Server, Special   bool
+	VOD               *vodOfflineInfo `json:",omitempty"`
 }
 
 func phoneKey(parts ...any) string {
@@ -313,6 +314,10 @@ func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 	return out, nil
 }
 func writePhoneMovie(ctx context.Context, raw string, fetch movieFetch, out io.Writer, progress func(int64)) (int64, error) {
+	return writeMovie(ctx, raw, fetch, out, progress, nil)
+}
+
+func writeMovie(ctx context.Context, raw string, fetch movieFetch, out io.Writer, progress func(int64), vod *vodOfflineInfo) (int64, error) {
 	var total int64
 	var parts []hlsPart
 	for range 4 {
@@ -331,7 +336,14 @@ func writePhoneMovie(ctx context.Context, raw string, fetch movieFetch, out io.W
 			if !mediaHeader(head) {
 				return total, errors.New("无法识别的媒体文件")
 			}
-			return io.Copy(&phoneWriter{out: out, progress: progress}, r)
+			if vod != nil && !vod.acceptFile(head) {
+				return total, errors.New("当前设备不支持缓存此格式")
+			}
+			n, err := io.Copy(&phoneWriter{out: out, progress: progress}, r)
+			if vod != nil && err != nil {
+				return n, errors.New("文件下载中断，请检查网络和本机空间")
+			}
+			return n, err
 		}
 		playlist, err := parseMoviePlaylist(resp.Request.URL, r)
 		resp.Body.Close()
@@ -349,6 +361,13 @@ func writePhoneMovie(ctx context.Context, raw string, fetch movieFetch, out io.W
 		return 0, errors.New("播放列表嵌套过多")
 	}
 	var reader partReader
+	if vod != nil {
+		for _, part := range parts {
+			if part.key != "" || part.ticks <= 0 {
+				return 0, errors.New("仅支持未加密且时长完整的点播清单")
+			}
+		}
+	}
 	if slices.ContainsFunc(parts, func(part hlsPart) bool { return part.discontinuity }) {
 		reader.timeline = new(tsTimeline)
 	}
@@ -373,6 +392,9 @@ func writePhoneMovie(ctx context.Context, raw string, fetch movieFetch, out io.W
 			return total, err
 		}
 		total += n
+		if vod != nil {
+			vod.Parts = append(vod.Parts, vodOfflinePart{n, part.ticks, part.discontinuity})
+		}
 		progress(total)
 	}
 	return total, nil
@@ -419,7 +441,12 @@ func (m phoneMovie) save(ctx context.Context, dir, raw string, fetch movieFetch,
 		return errors.New("无法写入本机存储")
 	}
 	defer os.Remove(f.Name())
-	size, err := writePhoneMovie(ctx, raw, fetch, f, progress)
+	if m.VOD != nil {
+		info := *m.VOD
+		info.Parts = nil
+		m.VOD = &info
+	}
+	size, err := writeMovie(ctx, raw, fetch, f, progress, m.VOD)
 	closed := f.Close()
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -436,7 +463,7 @@ func (m phoneMovie) save(ctx context.Context, dir, raw string, fetch movieFetch,
 		return errors.New("保存媒体失败")
 	}
 	os.Remove(name + ".position")
-	if err := os.WriteFile(name+".json", b, 0600); err != nil {
+	if err := writePhoneFile(name+".json", b); err != nil {
 		os.Remove(name + ".media")
 		os.Remove(name + ".json")
 		return errors.New("写入记录失败")

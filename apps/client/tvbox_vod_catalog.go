@@ -104,14 +104,21 @@ func (p vodProfile) browse(ctx context.Context, sel *vodSelection, q vodPage) (*
 	return &q, nil
 }
 
-func vodEpisode(ctx context.Context, site tvbox.Site, ep tvbox.Episode, base string) (*libraryPlayback, error) {
+func vodMedia(site tvbox.Site, ep tvbox.Episode, base string) (*libraryPlayback, error) {
 	raw, inline := splitInlineHeaders(ep.URL)
 	if !cmsMediaURL(raw) || platformMediaURLProblem(raw, base) != "" {
 		return nil, errors.New("此分集没有可直连的 HTTPS 地址，请切换线路")
 	}
-	video := &libraryPlayback{title: ep.Name, media: raw, headers: mergeHeaderMaps(site.Headers, inline)}
+	return &libraryPlayback{title: ep.Name, media: raw, headers: mergeHeaderMaps(site.Headers, inline)}, nil
+}
+
+func vodEpisode(ctx context.Context, site tvbox.Site, ep tvbox.Episode, base string) (*libraryPlayback, error) {
+	video, err := vodMedia(site, ep, base)
+	if err != nil {
+		return nil, err
+	}
 	if runtime.GOOS == "android" && len(video.headers) > 0 {
-		media, err := (&apiClient{}).preparePlayableMedia(ctx, raw, video.headers)
+		media, err := (&apiClient{}).preparePlayableMedia(ctx, video.media, video.headers)
 		if err != nil {
 			return nil, errors.New("无法准备播放，请切换线路")
 		}
@@ -126,6 +133,7 @@ func (m *vodManager) catalog(sel *vodSelection) {
 	detail := ui.NewSignal[*vodFilm](nil)
 	search := vodSearchView{ui.NewSignal(""), ui.NewSignal[*vodSearchResult](nil), ui.NewSignal[*searchGroup](nil)}
 	video := ui.NewSignal[*libraryPlayback](nil)
+	showDownloads := ui.NewSignal(false)
 	share := ui.NewSignal(driveShare{})
 	driveFile := ui.NewSignal("")
 	route := ui.NewSignal(0)
@@ -177,6 +185,8 @@ func (m *vodManager) catalog(sel *vodSelection) {
 			}, err
 		})
 	}
+	var handoff *preparedEpisode
+	ui.OnCleanup(func() { handoff.release(); controls.prepared.release() })
 	play := func(c vodCursor, at time.Duration) {
 		if t.busy.Peek() {
 			return
@@ -190,6 +200,17 @@ func (m *vodManager) catalog(sel *vodSelection) {
 		controls.quality = &episodeQuality{play: ui.NewSignal(true), position: at}
 		share.Set(driveShare{})
 		st, auto := *m.state.Peek(), !prefs.DisableAutoSource
+		if p := handoff; p != nil {
+			handoff = nil
+			if p.vod.cursor == c && at == 0 {
+				controls.prepared = p
+				recovery = p.vod.activate(st, auto)
+				t.status.Set("")
+				video.Set(p.vod.video)
+				return
+			}
+			p.release()
+		}
 		h, _ := m.history(c.film.bookmark())
 		advance(func() *vodRecovery {
 			session := newVODRecovery(st, c.film, flag, ep, auto)
@@ -254,6 +275,10 @@ func (m *vodManager) catalog(sel *vodSelection) {
 		})
 	}
 	ui.Dynamic(func() {
+		if showDownloads.Get() {
+			m.downloads(func() { showDownloads.Set(false) })
+			return
+		}
 		if path := driveFile.Get(); path != "" {
 			t.a.selectedDrivePlayer(driveFile, path, "返回选集")
 			return
@@ -263,13 +288,21 @@ func (m *vodManager) catalog(sel *vodSelection) {
 			chrome.title = v.title
 			line := recovery.current
 			playing := cursor.playing(line)
+			ref := playing.film.bookmark()
+			global := prefs
+			prefs := m.skipSettings(global, ref.SiteKey, ref.VodID)
 			prev, hasPrev := playing.step(-1)
 			next, hasNext := playing.step(1)
+			chrome.vodSkip = &vodPlaybackSkip{hasNext: hasNext, seconds: prefs.OutroSeconds}
 			recorder := vodRecorder{store: m.watch, entry: playing.checkpoint(recovery.resolver.qualityLabel())}
 			active := func() bool { return video.Peek() == v && t.ctx.Err() == nil && !t.busy.Peek() }
 			if hasNext {
+				if runtime.GOOS == "android" && prefs.NextEpisodePreCache {
+					chrome.buffer = m.nextBuffer(next, recorder.entry.Quality)
+				}
 				chrome.nextEpisode = func() {
 					if active() {
+						handoff = chrome.buffer.takeVOD(t.a, next)
 						play(next, 0)
 					}
 				}
@@ -286,6 +319,7 @@ func (m *vodManager) catalog(sel *vodSelection) {
 				}}
 			}
 			save := func(state videoState) {
+				chrome.vodSkip.last = state
 				changed := recorder.record(state, time.Now())
 				if (changed && state.Ended) || (state.Checkpoint && !recorder.entry.UpdatedAt.IsZero()) {
 					go func() {
@@ -310,7 +344,7 @@ func (m *vodManager) catalog(sel *vodSelection) {
 				if recorder.advance(state, prefs.AutoNext, hasNext) {
 					view.Post(func() {
 						if active() && recorder.ended && !chrome.quality.play.Peek() {
-							play(next, 0)
+							chrome.nextEpisode()
 						}
 					})
 				}
@@ -340,7 +374,11 @@ func (m *vodManager) catalog(sel *vodSelection) {
 							ui.Button("下一集").Style(touchStyle).Disabled(t.busy).OnClick(chrome.nextEpisode)
 						}
 					})
-					m.favoriteButton(playing.film.bookmark())
+					m.favoriteButton(ref)
+					m.skipButtons(ref, global, chrome.vodSkip)
+					if m.queue != nil && playing.film.bookmark().VodID != "" && line.source.sel == playing.film.hit.source.sel && line.flag == playing.line().Flag {
+						ui.Button("缓存本集").Style(touchStyle).Disabled(t.busy).OnClick(func() { m.queueRange(playing, playing.index+1, recovery.resolver.qualityLabel()) })
+					}
 					t.feedback()
 					m.qualityButtons(recovery, video)
 					if len(v.headers) == 0 {
@@ -374,6 +412,10 @@ func (m *vodManager) catalog(sel *vodSelection) {
 				ui.Text(d.hit.source.sel.sub.Name + " · " + d.hit.source.page.site.Name).Style(mutedStyle)
 				m.favoriteButton(d.bookmark())
 				m.resumeButtons(d, play)
+				m.skipButtons(d.bookmark(), prefs, nil)
+				if m.queue != nil && d.bookmark().VodID != "" && len(d.detail.Routes) > 0 {
+					m.downloadButtons(d, route, showDownloads)
+				}
 				ui.Dynamic(func() {
 					target := share.Get()
 					if target.link == "" {

@@ -43,6 +43,8 @@ type androidPlayback struct {
 	subtitleDelay      *ui.Signal[int64]
 	quick              int64
 	buffer             *episodeBuffer
+	prepared           *preparedEpisode
+	vodSkip            *vodPlaybackSkip
 	buffered           *ui.Signal[int]
 	boost              func(bool)
 	level              func(string, float64)

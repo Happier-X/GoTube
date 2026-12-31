@@ -174,16 +174,26 @@ func serveDriveFile(ctx context.Context, root, path string) (string, error) {
 	if mime == "" || !localDriveRoot(root) || !filepath.IsLocal(path) {
 		return "", errors.New("请选择本机视频文件")
 	}
+	return serveLocalVideo(ctx, root, path, mime, "", 0)
+}
+
+func serveLocalVideo(ctx context.Context, root, path, mime, playlist string, size int64) (string, error) {
 	f, err := os.OpenInRoot(root, path)
 	if err != nil {
 		return "", errors.New("无法读取视频，请确认文件已下载")
 	}
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || size > 0 && info.Size() != size {
 		f.Close()
 		return "", errors.New("所选文件不可播放")
 	}
 	base, err := media.ServeLocal(ctx, newCMSHTTP(), "live", func(w http.ResponseWriter, r *http.Request, leaf string) {
+		if leaf == "stream.m3u8" && playlist != "" && ctx.Err() == nil {
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			w.Header().Set("Cache-Control", "no-store")
+			http.ServeContent(w, r, "", info.ModTime(), strings.NewReader(playlist))
+			return
+		}
 		if leaf != "stream" || ctx.Err() != nil {
 			http.NotFound(w, r)
 			return
@@ -197,6 +207,9 @@ func serveDriveFile(ctx context.Context, root, path string) (string, error) {
 		return "", errors.New("无法打开本机视频")
 	}
 	context.AfterFunc(ctx, func() { f.Close() })
+	if playlist != "" {
+		return base + "stream.m3u8", nil
+	}
 	return base + "stream", nil
 }
 
@@ -224,9 +237,7 @@ func (a *app) driveDesktopPlayer(root, path string) {
 			chrome := libraryChrome(filepath.Base(path))
 			if strings.EqualFold(filepath.Ext(path), ".mkv") {
 				// Only the loopback URL just created for this file can reach this client.
-				a.mkvPlayerWithClient(url, 0, prefs, nil, chrome, func(videoState) {}, func() *http.Client {
-					return &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-				})
+				a.mkvPlayerWithClient(url, 0, prefs, nil, chrome, func(videoState) {}, localVideoClient)
 			} else {
 				a.playResolvedMedia(url, 0, prefs, false, nil, chrome, func(videoState) {})
 			}

@@ -143,9 +143,12 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	var player *platformPlayer
 	var err error
 	var prepared platformVideoState
+	p := chrome.prepared
 	if chrome.recovery != nil && chrome.recovery.prepared != nil {
-		p := chrome.recovery.prepared
+		p = chrome.recovery.prepared
 		chrome.recovery.prepared = nil
+	}
+	if p != nil && p.player != nil {
 		if p.media == episode && p.state.Error == "" {
 			player, prepared = p.player, p.state
 			p.player = nil
@@ -177,7 +180,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		return
 	}
 	var attachBuffer func()
-	if runtime.GOOS == "android" && (chrome.render != nil || !live && chrome.recovery != nil) {
+	if runtime.GOOS == "android" && (chrome.render != nil || !live && (chrome.recovery != nil || chrome.buffer != nil)) {
 		chrome.buffered, attachBuffer = watchVideoBuffer(chrome.render, live)
 	}
 	state := ui.NewSignal(platformVideoState{})
@@ -215,7 +218,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			chrome.recovery.quiet()
 		}
 	}
-	if chrome.recovery != nil {
+	if chrome.recovery != nil || chrome.buffer != nil {
 		ui.Watch(func() bool {
 			return scrubbing.Get() || !wantPlay.Get() || (chrome.picking != nil && chrome.picking.Get())
 		}, func(blocked, wasBlocked bool) {
@@ -521,6 +524,9 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			firstPlay = false
 			if !live && current.Duration > 0 {
 				intro := time.Duration(prefs.IntroSeconds) * time.Second
+				if chrome.vodSkip != nil && (resume > 0 || current.Duration <= intro+15*time.Second) {
+					intro = 0
+				}
 				to, manual := chrome.initialSeek(resume, intro, current.Duration)
 				if manual || (to > 0 && to < current.Duration) {
 					progress.Set(float64(to) / float64(current.Duration))
@@ -590,7 +596,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		if boosted {
 			speed = 3
 		}
-		skipOutro := chrome.recovery.effectiveOutro(outro, current.Duration)
+		skipOutro := chrome.recovery.effectiveOutro(chrome.vodSkip.outro(outro, current.Duration), current.Duration)
 		if chrome.buffer != nil && active && !a.inPip() && !closed && !current.Ended && wantPlay.Peek() && !scrubbing.Peek() && (chrome.picking == nil || !chrome.picking.Peek()) && chrome.buffered != nil {
 			chrome.buffer.tick(a, current, chrome.buffered.Peek(), speed, skipOutro)
 		}

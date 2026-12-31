@@ -45,6 +45,7 @@ func (c *apiClient) playbackEpisodeList(ctx context.Context, item searchResult, 
 }
 
 type preparedEpisode struct {
+	vod     *vodStage
 	client  *apiClient
 	detail  searchResult
 	index   int
@@ -88,6 +89,7 @@ func (a *app) takePrepared(item searchResult, index int) *preparedEpisode {
 }
 
 type episodeBuffer struct {
+	vod        func(context.Context) *vodStage
 	target     int // -1 when no eligible next episode exists
 	view       *ui.Context
 	current    searchResult
@@ -255,7 +257,16 @@ func (b *episodeBuffer) tick(a *app, cur platformVideoState, buffered int, speed
 	go func() {
 		work, stop := context.WithTimeout(ctx, androidSourceTimeout)
 		defer stop()
-		d, media := client.preloadMedia(work, item, index)
+		var d searchResult
+		var media string
+		var stage *vodStage
+		if b.vod == nil {
+			d, media = client.preloadMedia(work, item, index)
+		} else if wifiForVideo(work) {
+			if stage = b.vod(work); stage != nil && wifiForVideo(work) {
+				media = stage.video.media
+			}
+		}
 		view.Post(func() {
 			if ctx.Err() != nil {
 				return
@@ -274,6 +285,7 @@ func (b *episodeBuffer) tick(a *app, cur platformVideoState, buffered int, speed
 				return
 			}
 			p := &preparedEpisode{client: client, detail: d, index: index, media: media, player: player, expires: time.Now().Add(5 * time.Minute), readyBy: time.Now().Add(12 * time.Second)}
+			p.vod = stage
 			player.OnState(func(st platformVideoState) {
 				if p.player != nil {
 					p.state = st

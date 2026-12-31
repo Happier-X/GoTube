@@ -16,6 +16,7 @@ import (
 )
 
 type vodManager struct {
+	queue        *vodQueue
 	watch        *tvbox.Store
 	shelf        *ui.Signal[string]
 	revision     *ui.Signal[int]
@@ -132,6 +133,7 @@ func (a *app) boxVOD() {
 	}
 	m := &vodManager{task: t, profile: vodProfile{dir: dir, http: newCMSHTTP(), api: a.api}, state: ui.NewSignal[*tvbox.State](nil), selection: ui.NewSignal[*vodSelection](nil), report: ui.NewSignal[*vodReport](nil)}
 	ui.OnCleanup(m.profile.http.CloseIdleConnections)
+	m.queue = a.downloadsFor(m.profile)
 	m.searching = ui.NewSignal(false)
 	m.shelf = ui.NewSignal("")
 	m.revision = ui.NewSignal(0)
@@ -139,9 +141,18 @@ func (a *app) boxVOD() {
 	ctx, cancel := context.WithCancel(t.ctx)
 	a.runRequest(ctx, cancel, func(context.Context, *apiClient) func() {
 		state := tvbox.NewStore(dir).LoadState()
+		movies := phoneMovies(m.queue.dir)
 		watch := a.vodWatch.open(dir)
 		hide := settingsStore.loadSettings().HideContinueWatching
-		return func() { m.watch = watch; m.hideContinue = hide; m.state.Set(&state); t.busy.Set(false) }
+		return func() {
+			for _, movie := range movies {
+				m.queue.saved[movie.key()] = true
+			}
+			m.watch = watch
+			m.hideContinue = hide
+			m.state.Set(&state)
+			t.busy.Set(false)
+		}
 	})
 	ui.Column().Style(pageStyle, a.playPageStyle()).Children(func() {
 		if runtime.GOOS != "android" {
@@ -149,6 +160,10 @@ func (a *app) boxVOD() {
 		}
 		ui.Dynamic(func() {
 			selected := m.selection.Get()
+			if m.shelf.Get() == vodDownloads {
+				m.downloads(func() { m.shelf.Set("") })
+				return
+			}
 			if selected != nil || m.searching.Get() || m.shelf.Get() != "" {
 				m.catalog(selected)
 				return
@@ -185,6 +200,9 @@ func (m *vodManager) controls() {
 		mode.Set(kind)
 	}
 	ui.Text("本机点播订阅").Style(titleStyle)
+	if m.queue != nil {
+		ui.Button(vodDownloads).Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.shelf.Set(vodDownloads) })
+	}
 	if m.shelf != nil {
 		ui.Dynamic(func() {
 			if m.state.Get() != nil {

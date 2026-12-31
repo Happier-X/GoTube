@@ -1,0 +1,67 @@
+package main
+
+import (
+	"context"
+	"time"
+
+	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
+	"github.com/egoist/mygo/ui"
+)
+
+type vodStage struct {
+	cursor  vodCursor
+	video   *libraryPlayback
+	session *vodRecovery
+}
+
+// Stage only the selected route. No cross-subscription searches or alternate
+// sites until the viewer actually tries to play this episode. Plugin grants
+// need a fresh interactive check and must not be carried by a paused player.
+func (p vodProfile) stageVOD(ctx context.Context, c vodCursor, quality string) *vodStage {
+	src := c.film.hit.source
+	if ctx.Err() != nil || src.page.grant != nil || src.page.site.Type == tvbox.SiteSpider || c.film.bookmark().VodID == "" {
+		return nil
+	}
+	session := newVODRecovery(tvbox.State{}, c.film, c.line().Flag, c.episode(), false)
+	session.preferred = quality
+	v, err := session.next(ctx, p, p.api.base)
+	if err != nil || ctx.Err() != nil || !supportedPreload(v.media, p.api.base) || mkvCandidate(v.media) {
+		return nil
+	}
+	return &vodStage{c, v, session}
+}
+func (m *vodManager) nextBuffer(c vodCursor, quality string) *episodeBuffer {
+	p := m.profile
+	b := &episodeBuffer{target: c.index, client: p.api, view: ui.Current(), staged: ui.NewSignal[*preparedEpisode](nil), vod: func(ctx context.Context) *vodStage { return p.stageVOD(ctx, c, quality) }}
+	b.watchNetwork(m.task.a.preloadWifi)
+	ui.OnCleanup(b.drop)
+	return b
+}
+func (b *episodeBuffer) takeVOD(a *app, c vodCursor) *preparedEpisode {
+	if b == nil || b.target != c.index || a.preloadWifi == nil || !a.preloadWifi.Peek() {
+		return nil
+	}
+	p := b.staged.Peek()
+	if p == nil || p.client != a.api || p.vod == nil || p.vod.cursor != c || p.media != p.vod.video.media || p.player == nil || !p.state.Ready || p.state.Playing || p.state.Ended || p.state.Error != "" || p.state.Duration <= 0 || !time.Now().Before(p.expires) {
+		return nil
+	}
+	b.staged.Set(nil)
+	b.drop()
+	if p.stop != nil {
+		p.stop()
+		p.stop = nil
+	}
+	return p
+}
+func (s *vodStage) activate(st tvbox.State, auto bool) *vodRecovery {
+	r := s.session
+	if !auto {
+		return r
+	}
+	// Attach normal failover candidates without resolving the first URL twice.
+	c := s.cursor
+	full := newVODRecovery(st, c.film, c.line().Flag, c.episode(), true)
+	full.lines = full.lines[1:]
+	full.resolver, full.seen, full.current, full.preferred, full.share = r.resolver, r.seen, r.current, r.preferred, r.share
+	return full
+}

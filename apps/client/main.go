@@ -50,6 +50,7 @@ type app struct {
 	inboxRevision   int
 	episodeHistory  *episodeHistory
 	vodWatch        vodWatchCache
+	vodQueue        *vodQueue
 	pip             *phonePip
 	loginBackground *ui.Signal[string]
 	categories      *ui.Signal[[]customCategory]
@@ -216,6 +217,12 @@ func (a *app) fullscreenBackShortcut(platform string) {
 }
 
 func (a *app) signedInRoutes() {
+	ui.OnCleanup(func() {
+		if a.vodQueue != nil {
+			a.vodQueue.close()
+			a.vodQueue = nil
+		}
+	})
 	if runtime.GOOS == "android" {
 		a.chats = make(map[string][]chatLine)
 		ui.OnCleanup(func() { a.chats = nil; a.chatKeys = nil })
