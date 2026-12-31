@@ -23,6 +23,10 @@ import (
 )
 
 func (a *app) playHeaderMedia(video *libraryPlayback, prefs settings, chrome androidPlayback) {
+	a.playHeaderMediaAt(video, prefs, chrome, 0, func(videoState) {})
+}
+
+func (a *app) playHeaderMediaAt(video *libraryPlayback, prefs settings, chrome androidPlayback, position int64, save func(videoState)) {
 	life, stop := context.WithCancel(context.Background())
 	ui.OnCleanup(stop)
 	client := newCMSHTTP()
@@ -32,10 +36,13 @@ func (a *app) playHeaderMedia(video *libraryPlayback, prefs settings, chrome and
 	source, err := openLiveRelay(life, client, video.media, video.headers)
 	if err != nil {
 		ui.Text("无法启动本机播放中继，请返回目录重试").Style(dangerStyle)
+		if chrome.recovery != nil {
+			ui.Current().Post(func() { chrome.recovery.fail("无法启动本机播放中继", a.playbackActive()) })
+		}
 		return
 	}
 	// The original URL passed platformMediaURLProblem before this view opened.
-	a.playResolvedMedia(source, 0, prefs, video.live, nil, chrome, func(videoState) {})
+	a.playResolvedMedia(source, position, prefs, video.live, nil, chrome, save)
 }
 
 type liveRelay struct {

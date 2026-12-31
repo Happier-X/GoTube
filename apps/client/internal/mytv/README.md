@@ -29,6 +29,8 @@ tvbox_subscriptions.go 按站点和账号创建独立的 tvbox.Store，复用 Ad
 
 tvbox_vod_store.go 参考上游 internal/core/tvbox_import_1514.go 和 mode_tvbox_sources.go，复用 ListSubscriptions、SaveInlineConfig、Store 和 loadDepots。校验批次期间只更新内存副本，最终一次保存。每个账号的本机点播配置独立于直播。tvbox_vod_catalog.go 使用上游 Home、Category、Search、Detail 和 PickDefaultRoute。CMS 和 T4 请求限定在选中的公网 HTTPS 接口，只有 T4 的长 extend 可用表单 POST。
 
-tvbox_vod_engines.go 将 T3、JS 和 DRPY 描述与账号下发的插件配置匹配。NewSpiderReader 将上游调用转给受限的 invokeSpider。PlayerResponse 返回原始播放结果，客户端按 parse、jx 和线路标识调用一次 JSON 解析器，过滤请求头后交给播放器。本机导入不会授予插件运行权限或更改插件的解析服务。
+tvbox_vod_engines.go 将 T3、JS 和 DRPY 描述与账号下发的插件配置匹配。NewSpiderReader 将上游调用转给受限的 invokeSpider。PlayerResponse 返回原始播放结果，客户端按 parse、jx 和线路标识依次尝试匹配的 JSON 解析器，过滤请求头后交给播放器。本机导入不会授予插件运行权限或更改插件的解析服务。
+
+tvbox_vod_search.go 参考上游 SearchFiltered 和 SearchSites，按本机账号聚合多个订阅。每个结果保留所属仓库、站点、解析器和插件授权。tvbox_vod_recovery.go 在单集内记录已尝试的地址，复用 GoTube 的影片身份、分集匹配和播放进度检查，按候选地址、解析器、本站线路、其他站点的顺序恢复播放。
 
 在 apps/client 执行 `go test ./...`。用 `go test -v ./internal/mytv/tvbox` 查看当前平台跳过的伴侣、Java 和 unidbg 相关测试。

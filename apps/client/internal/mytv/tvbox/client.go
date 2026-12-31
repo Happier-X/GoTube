@@ -2183,10 +2183,11 @@ func splitEpisodes(s string, managed bool) []Episode {
 		if u == "" {
 			continue
 		}
-		if name == "" && !managed {
+		generated := name == "" && !managed
+		if generated {
 			name = fmt.Sprintf("第%d集", len(eps)+1)
 		}
-		eps = append(eps, Episode{Name: name, URL: u, Index: len(eps)})
+		eps = append(eps, Episode{Name: name, URL: u, Index: len(eps), GeneratedName: generated})
 	}
 	return eps
 }

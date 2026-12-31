@@ -92,6 +92,8 @@ func (a *app) playbackOptions(phone bool) {
 				quick.Set(next)
 			}
 		})
+	}
+	if phone || runtime.GOOS == "windows" {
 		disabled := ui.NewSignal(prefs.DisableAutoSource)
 		ui.Button(func() string {
 			if disabled.Get() {
@@ -104,7 +106,7 @@ func (a *app) playbackOptions(phone bool) {
 				disabled.Set(next)
 			}
 		})
-		if a.api != nil {
+		if phone && a.api != nil {
 			a.api.playbackStatsPanel()
 		}
 	}

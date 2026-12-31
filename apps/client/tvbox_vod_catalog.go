@@ -123,8 +123,12 @@ func vodEpisode(ctx context.Context, site tvbox.Site, ep tvbox.Episode, base str
 func (m *vodManager) catalog(sel *vodSelection) {
 	t := m.task
 	page := ui.NewSignal[*vodPage](nil)
-	detail := ui.NewSignal[*tvbox.VodDetail](nil)
+	detail := ui.NewSignal[*vodFilm](nil)
+	search := vodSearchView{ui.NewSignal(""), ui.NewSignal[*vodSearchResult](nil), ui.NewSignal[*searchGroup](nil)}
 	video := ui.NewSignal[*libraryPlayback](nil)
+	var recovery *vodRecovery
+	var prefs settings
+	var resume int64
 	query := ui.NewSignal("")
 	load := func(q vodPage) {
 		m.run(20*time.Second, func(ctx context.Context) (func(), error) {
@@ -137,50 +141,100 @@ func (m *vodManager) catalog(sel *vodSelection) {
 			}, err
 		})
 	}
-	showDetail := func(q vodPage, v tvbox.Vod) {
+	showDetail := func(h vodHit, alternatives []vodHit) {
+		store := t.a.store
 		m.run(20*time.Second, func(ctx context.Context) (func(), error) {
-			reader, err := m.profile.reader(ctx, &q)
-			if err != nil {
-				return nil, err
-			}
-			d, err := reader.Detail(ctx, q.site, v.ID)
-			if err != nil {
-				return nil, vodRequestError(err, errors.New("无法读取影片详情，请更换片源"))
-			}
-			return func() { detail.Set(d) }, nil
+			settings := store.loadSettings()
+			d, err := m.profile.film(ctx, h)
+			return func() { prefs = settings; d.alternatives = alternatives; detail.Set(d) }, err
 		})
 	}
-	play := func(q vodPage, id, flag string, ep tvbox.Episode) {
+	advance := func(start func() *vodRecovery) {
 		base := t.a.api.base
-		m.run(20*time.Second, func(ctx context.Context) (func(), error) {
-			v, err := m.profile.resolveEpisode(ctx, sel.cfg, q, id, flag, ep, base)
-			return func() { video.Set(v) }, err
+		session := recovery
+		m.run(androidRecoveryLimit, func(ctx context.Context) (func(), error) {
+			if start != nil {
+				session = start()
+			}
+			v, err := session.next(ctx, m.profile, base)
+			return func() {
+				if ctx.Err() == nil {
+					recovery = session
+					t.status.Set("")
+					video.Set(v)
+				}
+			}, err
 		})
+	}
+	play := func(d *vodFilm, flag string, ep tvbox.Episode) {
+		if t.busy.Peek() {
+			return
+		}
+		resume = 0
+		st, auto := *m.state.Peek(), !prefs.DisableAutoSource
+		advance(func() *vodRecovery { return newVODRecovery(st, d, flag, ep, auto) })
 	}
 	ui.Dynamic(func() {
 		if v := video.Get(); v != nil {
-			prefs := t.a.store.loadSettings()
 			chrome := androidPlayback{title: v.title, subtitles: ui.NewSignalFunc([]subtitleCue(nil), nil), subtitleDelay: ui.NewSignal(int64(0))}
-			if runtime.GOOS == "windows" && len(v.headers) > 0 {
-				t.a.playHeaderMedia(v, prefs, chrome)
-			} else {
-				t.a.playVideoWithSettings(v.media, 0, prefs, false, nil, chrome, func(videoState) {})
+			line := recovery.current
+			if recovery.auto {
+				chrome.recovery = &androidRecoveryHooks{warm: func() {}, quiet: func() {}, watch: func(time.Time) {}, fail: func(_ string, eligible bool) {
+					if !eligible || video.Peek() != v || t.busy.Peek() || t.ctx.Err() != nil {
+						return
+					}
+					video.Set(nil)
+					advance(nil)
+					t.status.Set("播放失败，正在尝试其他地址或同集片源…")
+				}}
 			}
-			ui.Show(func() bool { return !t.a.fullscreen.Get() }, func() { ui.Button("返回选集").Style(touchStyle).OnClick(func() { video.Set(nil) }) })
+			save := func(state videoState) {
+				if state.Ready && !state.Ended && state.PositionMS > 0 {
+					resume = state.PositionMS / 1000
+				}
+			}
+			if runtime.GOOS == "windows" && len(v.headers) > 0 {
+				t.a.playHeaderMediaAt(v, prefs, chrome, resume, save)
+			} else {
+				t.a.playVideoWithSettings(v.media, resume, prefs, false, nil, chrome, save)
+			}
+			ui.Show(func() bool { return !t.a.fullscreen.Get() }, func() {
+				ui.Text(line.source.sel.sub.Name + " · " + line.source.page.site.Name + " · " + line.flag).Style(mutedStyle)
+				ui.Button("返回选集").Style(touchStyle).OnClick(func() { video.Set(nil) })
+			})
 			return
 		}
 		current, d := page.Get(), detail.Get()
 		active := m.state.Get().ActiveSiteKey
 		vodScroll(func() {
 			t.feedback()
+			ui.Show(t.busy, func() {
+				ui.Button("取消操作").Style(touchStyle).OnClick(func() {
+					if m.cancel != nil {
+						m.cancel()
+					}
+				})
+			})
 			if d != nil {
-				ui.Button("返回影片列表").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); detail.Set(nil) })
-				vodEpisodes(d, t.busy, func(flag string, ep tvbox.Episode) { play(*current, d.Vod.ID, flag, ep) })
+				back := "返回影片列表"
+				if sel == nil {
+					back = "返回片源列表"
+				}
+				ui.Button(back).Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); detail.Set(nil) })
+				ui.Text(d.hit.source.sel.sub.Name + " · " + d.hit.source.page.site.Name).Style(mutedStyle)
+				if !prefs.DisableAutoSource {
+					ui.Text("自动换源已开启。播放失败时可按片名搜索本机其他订阅，匹配同一集继续播放。").Style(mutedStyle)
+				}
+				vodEpisodes(d.detail, t.busy, func(flag string, ep tvbox.Episode) { play(d, flag, ep) })
+				return
+			}
+			if sel == nil {
+				m.searchView(search, showDetail)
 				return
 			}
 			if current != nil {
 				ui.Button("切换站点").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); query.Set(""); page.Set(nil) })
-				vodItems(current, query, t.busy, load, func(v tvbox.Vod) { showDetail(*current, v) })
+				vodItems(current, query, t.busy, load, func(v tvbox.Vod) { showDetail(vodHit{vodSource{sel, *current}, vodIdentity(v)}, nil) })
 				return
 			}
 			ui.Button("返回订阅管理").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.selection.Set(nil) })

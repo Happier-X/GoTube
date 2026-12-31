@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"reflect"
 	"strings"
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
@@ -143,6 +144,25 @@ func validVODParser(raw string) bool {
 }
 
 func (p vodProfile) resolveEpisode(ctx context.Context, cfg *tvbox.LoadedConfig, q vodPage, detailID, flag string, ep tvbox.Episode, base string) (*libraryPlayback, error) {
+	r, err := p.episodeResolver(ctx, cfg, q, detailID, flag, ep)
+	if err != nil {
+		return nil, err
+	}
+	return r.next(ctx, p, base, map[string]bool{})
+}
+
+// Keep the untried qualities and parsers for this episode only. A player
+// failure can then advance without calling playerContent a second time.
+type vodResolver struct {
+	page    vodPage
+	ep      tvbox.Episode
+	input   string
+	headers map[string]string
+	reply   playbackReply
+	parsers []boxParse
+}
+
+func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig, q vodPage, detailID, flag string, ep tvbox.Episode) (*vodResolver, error) {
 	site := q.site
 	raw, inline := splitInlineHeaders(ep.URL)
 	headers := mergeHeaderMaps(site.Headers, inline)
@@ -175,43 +195,80 @@ func (p vodProfile) resolveEpisode(ctx context.Context, cfg *tvbox.LoadedConfig,
 			rules = append(rules, boxParse(r))
 		}
 	}
-	rule := pickBoxParse(rules, flag, reply.playURL)
+	r := &vodResolver{page: q, ep: ep, headers: headers, reply: reply}
 	clean, extra := splitInlineHeaders(reply.urls[0])
 	// T4 and playerContent explicitly indicate when the returned URL needs
 	// parsing. A signed media endpoint may have no filename extension.
 	cmsPage := (site.Type == tvbox.SiteCMSJSON || site.Type == tvbox.SiteCMSXML) && !directVideoLike(clean)
-	parse := reply.needsParse || strings.HasPrefix(reply.playURL, "json:") || (cmsPage && rule != nil)
-	if parse {
-		if _, share := parseDriveShare(clean); share || (!cmsMediaURL(clean) && !cmsID.MatchString(clean)) || rule == nil || !validVODParser(rule.URL) {
-			return nil, errVODParse
+	if !reply.needsParse && !strings.HasPrefix(reply.playURL, "json:") && (!cmsPage || pickBoxParse(rules, flag, "") == nil) {
+		return r, nil
+	}
+	if _, share := parseDriveShare(clean); share || (!cmsMediaURL(clean) && !cmsID.MatchString(clean)) {
+		return nil, errVODParse
+	}
+	r.input, r.reply = clean, playbackReply{}
+	r.headers = mergeHeaderMaps(mergeHeaderMaps(headers, reply.headers), extra)
+	seen := map[string]bool{}
+	add := func(rule *boxParse) {
+		if rule == nil || !validVODParser(rule.URL) {
+			return
 		}
-		endpoint := parserRequestURL(rule.URL, clean)
-		if !validParseEndpoint(endpoint) {
-			return nil, errVODParse
+		// Deduplicate equivalent parameter templates before expanding the input.
+		endpoint := parserRequestURL(rule.URL, "{url}")
+		if seen[endpoint] || !validParseEndpoint(endpoint) {
+			return
 		}
-		data, err := fetchJSONParse(ctx, p.http, endpoint, rule.Headers)
-		if err != nil {
-			return nil, errVODParse
+		seen[endpoint] = true
+		r.parsers = append(r.parsers, *rule)
+	}
+	add(pickBoxParse(nil, flag, reply.playURL))
+	for i := range rules {
+		add(pickBoxParse(rules[i:i+1], flag, ""))
+	}
+	return r, nil
+}
+
+func (r *vodResolver) next(ctx context.Context, p vodProfile, base string, seen map[string]bool) (*libraryPlayback, error) {
+	if r.page.grant != nil {
+		old := r.page.grant
+		if _, err := p.reader(ctx, &r.page); err != nil {
+			return nil, err
 		}
-		headers = mergeHeaderMaps(mergeHeaderMaps(headers, reply.headers), extra)
-		var ok bool
-		reply, ok = decodePlayback(data)
-		if !ok || reply.needsParse {
-			return nil, errVODParse
+		if !reflect.DeepEqual(old.Parses, r.page.grant.Parses) {
+			return nil, errVODChanged
 		}
 	}
-	site.Headers = mergeHeaderMaps(headers, reply.headers)
-	for _, candidate := range reply.urls {
-		clean, _ := splitInlineHeaders(candidate)
-		if _, share := parseDriveShare(clean); share {
+	for ctx.Err() == nil {
+		if len(r.reply.urls) == 0 {
+			if len(r.parsers) == 0 {
+				return nil, errVODParse
+			}
+			rule := r.parsers[0]
+			r.parsers = r.parsers[1:]
+			data, err := fetchJSONParse(ctx, p.http, parserRequestURL(rule.URL, r.input), rule.Headers)
+			if err != nil {
+				continue
+			}
+			reply, ok := decodePlayback(data)
+			if !ok || reply.needsParse {
+				continue
+			}
+			r.reply = reply
+		}
+		ep, site := r.ep, r.page.site
+		ep.URL, r.reply.urls = r.reply.urls[0], r.reply.urls[1:]
+		clean, _ := splitInlineHeaders(ep.URL)
+		key := androidMediaKey(clean)
+		if _, share := parseDriveShare(clean); share || seen[key] {
 			continue
 		}
-		ep.URL = candidate
-		if v, err := vodEpisode(ctx, site, ep, base); err == nil {
+		site.Headers = mergeHeaderMaps(r.headers, r.reply.headers)
+		if v, err := vodEpisode(ctx, site, ep, base); err == nil && ctx.Err() == nil {
+			seen[key] = true
 			return v, nil
 		}
 	}
-	return nil, errVODParse
+	return nil, ctx.Err()
 }
 
 func vodRequestError(err, fallback error) error {

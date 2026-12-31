@@ -38,7 +38,7 @@ func TestVODParserLimits(t *testing.T) {
 		}
 		return `{"data":{"jx":1,"url":"https://video.example/another"}}`
 	})
-	sel := openVODFixture(t, p, `{"sites":[{"key":"one","type":1,"api":"https://cms.example/api","playUrl":"json:https://json.example/parse?url="}],"parses":[{"url":"https://other.example/parse","type":1}]}`)
+	sel := openVODFixture(t, p, `{"sites":[{"key":"one","type":1,"api":"https://cms.example/api","playUrl":"json:https://json.example/parse?url="}],"parses":[{"url":"https://other.example/parse","type":1,"ext":{"flag":["other"]}}]}`)
 	play := func(input string) (*libraryPlayback, error) {
 		return p.resolveEpisode(t.Context(), sel.cfg, vodPage{site: sel.cfg.Sites[0]}, "7", "line", tvbox.Episode{URL: input}, "https://site.example")
 	}

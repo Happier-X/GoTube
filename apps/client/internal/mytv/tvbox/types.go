@@ -293,9 +293,10 @@ type PageResult struct {
 
 // Episode is one playable item inside a PlayRoute.
 type Episode struct {
-	Name  string
-	URL   string
-	Index int
+	Name          string
+	URL           string
+	Index         int
+	GeneratedName bool `json:"-"` // Display-only labels must not match across routes.
 }
 
 // PlayRoute groups episodes under one line/flag (e.g. "夸克原画", "115直连", "线路1").

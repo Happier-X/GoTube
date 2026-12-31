@@ -157,18 +157,18 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		player, err = newPlatformPlayer(a.win, episode)
 	}
 	if err != nil {
+		if chrome.recovery != nil {
+			// A retry or quality selection can replace this view before
+			// its queued failure reaches the UI thread.
+			disposed := false
+			ui.OnCleanup(func() { disposed = true })
+			a.win.Update(func() {
+				if !disposed {
+					chrome.recovery.fail("内嵌播放不可用", chrome.canRecoverStart(a.playbackActive()))
+				}
+			})
+		}
 		if runtime.GOOS == "android" {
-			if chrome.recovery != nil {
-				// A retry or quality selection can replace this view before
-				// its queued failure reaches the UI thread.
-				disposed := false
-				ui.OnCleanup(func() { disposed = true })
-				a.win.Update(func() {
-					if !disposed {
-						chrome.recovery.fail("内嵌播放不可用", chrome.canRecoverStart(a.playbackActive()))
-					}
-				})
-			}
 			a.androidPlaybackProblem(chrome, "内嵌播放不可用", openPicker, retry)
 			return
 		}
@@ -467,7 +467,12 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 				checkpoint()
 			}
 			if runtime.GOOS == "windows" {
-				problem.Set("媒体加载或解码失败，请重试，或换用允许跨域访问的 HTTPS 片源。")
+				const reason = "媒体加载或解码失败，请重试，或换用允许跨域访问的 HTTPS 片源。"
+				if chrome.recovery != nil {
+					fail(reason)
+				} else {
+					problem.Set(reason)
+				}
 			} else if runtime.GOOS == "android" {
 				if chrome.recovery != nil {
 					fail(androidPlaybackFailure(current.Error))

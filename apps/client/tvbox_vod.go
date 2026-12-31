@@ -20,6 +20,7 @@ type vodManager struct {
 	profile   vodProfile
 	state     *ui.Signal[*tvbox.State]
 	selection *ui.Signal[*vodSelection]
+	searching *ui.Signal[bool]
 	report    *ui.Signal[*vodReport]
 	cancel    context.CancelFunc
 }
@@ -126,6 +127,7 @@ func (a *app) boxVOD() {
 	}
 	m := &vodManager{task: t, profile: vodProfile{dir: dir, http: newCMSHTTP(), api: a.api}, state: ui.NewSignal[*tvbox.State](nil), selection: ui.NewSignal[*vodSelection](nil), report: ui.NewSignal[*vodReport](nil)}
 	ui.OnCleanup(m.profile.http.CloseIdleConnections)
+	m.searching = ui.NewSignal(false)
 	ctx, cancel := context.WithCancel(t.ctx)
 	a.runRequest(ctx, cancel, func(context.Context, *apiClient) func() {
 		state := tvbox.NewStore(dir).LoadState()
@@ -137,7 +139,7 @@ func (a *app) boxVOD() {
 		}
 		ui.Dynamic(func() {
 			selected := m.selection.Get()
-			if selected != nil {
+			if selected != nil || m.searching.Get() {
 				m.catalog(selected)
 				return
 			}
@@ -225,6 +227,7 @@ func (m *vodManager) controls() {
 			return
 		}
 		ui.Text(fmt.Sprintf("已保存 %d 条", len(st.Subscriptions))).Style(mutedStyle)
+		ui.Button("跨订阅搜索").Style(primaryStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.searching.Set(true) })
 		vodRows(st.Subscriptions, func(sub tvbox.Subscription) {
 			label := sub.Name
 			if lib, err := publicLibrary(sub.URL, livePlaylist); err == nil && label != lib.Name {
