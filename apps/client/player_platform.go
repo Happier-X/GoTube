@@ -14,6 +14,9 @@ type platformPlayer struct{ *videoplayer.Player }
 
 func (p *platformPlayer) setCaption(string) {}
 
+// Android uses the MediaPlayer track picker in mobile_audio.go.
+func (p *platformPlayer) audioTools() {}
+
 func configurePlatform() {}
 
 func platformMediaURLProblem(source, site string) string { return mediaURLProblem(source, site) }

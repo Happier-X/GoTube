@@ -154,6 +154,7 @@ func (p vodProfile) resolveEpisode(ctx context.Context, cfg *tvbox.LoadedConfig,
 // Keep the untried qualities and parsers for this episode only. A player
 // failure can then advance without calling playerContent a second time.
 type vodResolver struct {
+	danmaku   string
 	download  bool
 	preferred string
 	choices   []streamQuality
@@ -201,7 +202,7 @@ func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig
 			rules = append(rules, boxParse(r))
 		}
 	}
-	r := &vodResolver{page: q, ep: ep, headers: headers, reply: reply, subs: reply.subs}
+	r := &vodResolver{page: q, ep: ep, headers: headers, reply: reply, subs: reply.subs, danmaku: reply.danmaku}
 	r.rememberShare(reply)
 	clean, extra := splitInlineHeaders(reply.urls[0])
 	// T4 and playerContent explicitly indicate when the returned URL needs
@@ -271,6 +272,7 @@ func (r *vodResolver) candidate(ctx context.Context, raw, base string) (*library
 		return nil, err
 	}
 	v.tracks = r.reply.subs
+	v.danmaku = firstNonempty(r.reply.danmaku, r.danmaku)
 	if len(v.tracks) == 0 {
 		v.tracks = r.subs
 	}

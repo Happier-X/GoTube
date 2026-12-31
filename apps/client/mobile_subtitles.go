@@ -15,6 +15,7 @@ import (
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -190,7 +191,40 @@ func pickDesktopSubtitle() (string, error) {
 	return string(data), err
 }
 
+func subtitleQuery(q tvbox.OnlineSubQuery, title, season, episode string) (tvbox.OnlineSubQuery, bool) {
+	name := watchText(title)
+	if name == "" {
+		return tvbox.OnlineSubQuery{}, false
+	}
+	if name != q.Title {
+		q.Title = name
+		q.Year = ""
+		q.TMDBID = ""
+		q.IMDbID = ""
+	}
+	if q.IsTV {
+		q.Season = atoi(strings.TrimSpace(season))
+		q.Episode = atoi(strings.TrimSpace(episode))
+		if q.Season < 1 || q.Season > 999 || q.Episode < 1 || q.Episode > 99999 {
+			return tvbox.OnlineSubQuery{}, false
+		}
+	}
+	return q, true
+}
+
 func (a *app) projectionTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int64], render *phoneRender, detail *searchResult, index int) {
+	var query tvbox.OnlineSubQuery
+	if detail.Title != "" && !detail.live && !detail.short && a.api.inPlaybackScope(detail.Source, false) {
+		query = tvbox.OnlineSubQuery{Title: detail.Title, Year: detail.Year, IsTV: len(detail.Episodes) > 1}
+		if query.IsTV {
+			_, query.Season, _ = tvbox.ParseVodTitle(detail.Title)
+			query.Episode = index + 1
+		}
+	}
+	a.subtitleTools(cues, delay, render, detail.tvSubtitles, query)
+}
+
+func (a *app) subtitleTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int64], render *phoneRender, tracks []tvSubtitle, lookup tvbox.OnlineSubQuery) {
 	t := a.task()
 	run := func(method string) {
 		t.busy.Set(true)
@@ -252,11 +286,13 @@ func (a *app) projectionTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[i
 			})
 		})
 	}
-	for _, track := range detail.tvSubtitles {
+	for _, track := range tracks {
 		showTrack("片源字幕 · ", track)
 	}
-	if detail.Title != "" && !detail.live && !detail.short && a.api.inPlaybackScope(detail.Source, false) {
+	if lookup.Title != "" {
 		online := ui.NewSignalFunc([]tvSubtitle(nil), nil)
+		name := ui.NewSignal(lookup.Title)
+		season, episode := ui.NewSignal(strconv.Itoa(max(1, lookup.Season))), ui.NewSignal(strconv.Itoa(lookup.Episode))
 		ui.Button("在线字幕").Style(touchStyle).Disabled(t.busy).OnClick(func() {
 			if len(online.Peek()) > 0 {
 				online.Set(nil)
@@ -277,10 +313,18 @@ func (a *app) projectionTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[i
 				}
 				return
 			}
+			ui.TextInput(name).ReadOnly(t.busy).Label("字幕搜索片名").Style(s.Width(s.Fill))
+			if lookup.IsTV {
+				ui.Row().Style(rowStyle).Children(func() {
+					ui.TextInput(season).ReadOnly(t.busy).Label("季号").Style(s.Grow(1), s.MinWidth(0))
+					ui.TextInput(episode).ReadOnly(t.busy).Label("集号").Style(s.Grow(1), s.MinWidth(0))
+				})
+			}
 			ui.Button("确认搜索").Style(touchStyle).Disabled(t.busy).OnClick(func() {
-				query := tvbox.OnlineSubQuery{Title: detail.Title, Year: detail.Year, IsTV: len(detail.Episodes) > 1}
-				if query.IsTV {
-					query.Episode = index + 1
+				query, ok := subtitleQuery(lookup, name.Peek(), season.Peek(), episode.Peek())
+				if !ok {
+					t.status.Set("请检查片名和季集编号")
+					return
 				}
 				t.busy.Set(true)
 				t.status.Set("")
@@ -297,11 +341,13 @@ func (a *app) projectionTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[i
 							t.status.Set("字幕服务暂时不可用")
 							return
 						}
-						if len(matches) == 0 {
+						available := subtitleTracks(matches)
+						if len(available) == 0 {
 							t.status.Set("未找到匹配字幕")
 							return
 						}
-						online.Set(subtitleTracks(matches))
+						online.Set(available)
+						t.status.Set("")
 					}
 				})
 			})

@@ -17,8 +17,9 @@ type cinemaActions struct {
 }
 
 type episodeQuality struct {
-	play     *ui.Signal[bool]
-	position time.Duration
+	pauseLocal func()
+	play       *ui.Signal[bool]
+	position   time.Duration
 }
 
 func (q *episodeQuality) remember(positionMS int64) {
@@ -58,6 +59,7 @@ type androidPlayback struct {
 	follow             *ui.Signal[roomVideo]
 	short              bool
 	comments           *ui.Signal[[]timedComment]
+	hideComments       *ui.Signal[bool]
 	title, episode     string
 	picking            *ui.Signal[bool]
 	recovery           *androidRecoveryHooks
@@ -250,17 +252,7 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 		if chrome.subtitles != nil {
 			ui.Show(func() bool { return chrome.render == nil || !chrome.render.advanced.Get() }, func() { phoneSubtitles(chrome, state) })
 		}
-		if chrome.comments != nil {
-			comments := chrome.comments.Get
-			if a.store != nil {
-				limit := a.store.loadSettings().commentLimit()
-				src := chrome.comments
-				if limit > 0 {
-					comments = ui.NewMemoFunc(func() []timedComment { return limitComments(src.Get(), limit) }, nil).Get
-				}
-			}
-			renderComments(state, chrome, rate, comments)
-		}
+		a.commentLayer(state, chrome, rate)
 		surface := ui.ButtonBase().Style(videoOverlay).Label(func() string {
 			if visible.Get() {
 				return "隐藏播放控件"

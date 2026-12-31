@@ -876,6 +876,7 @@ func (v spiderPlayback) playbackHeaders() map[string]string {
 }
 
 type playbackReply struct {
+	danmaku    string
 	subs       []tvSubtitle
 	labels     map[string]string
 	urls       []string
@@ -907,6 +908,9 @@ func decodePlayback(data []byte) (playbackReply, bool) {
 	}
 	if metadata, err := tvbox.PlaybackMetadata(data); err == nil {
 		reply.subs = subtitleTracks(metadata.Subs)
+		if raw := strings.TrimSpace(metadata.DanmakuURL); len(raw) <= 8192 && cmsMediaURL(raw) {
+			reply.danmaku = raw
+		}
 		if metadata.URL != "" {
 			reply.urls = []string{metadata.URL}
 		}

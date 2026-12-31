@@ -71,6 +71,44 @@ func (a *app) externalPlayers(media, title string) {
 }
 
 func (a *app) castTools(media *ui.Signal[string], title string, target *ui.Signal[tvbox.CastDevice]) {
+	a.castPanel(media, title, target, nil, nil)
+}
+
+// A target belongs to the selected film. Following manual episode or quality
+// changes is opt-in and never makes header-bound media eligible for casting.
+type vodCast struct {
+	target *ui.Signal[tvbox.CastDevice]
+	follow *ui.Signal[bool]
+	sent   string
+}
+
+func newVODCast() *vodCast { return &vodCast{target: newCastTarget(), follow: ui.NewSignal(false)} }
+func (c *vodCast) close() {
+	dev := c.target.Peek()
+	if dev.ControlURL == "" {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = tvbox.CastStop(ctx, dev)
+	}()
+}
+
+func (c *vodCast) shouldSend(raw, base string) bool {
+	return c != nil && c.follow.Peek() && c.target.Peek().ControlURL != "" && raw != c.sent && castMedia(raw, base)
+}
+
+func (c *vodCast) connected(dev tvbox.CastDevice, raw string) {
+	if prev := c.target.Peek(); prev.ControlURL != dev.ControlURL {
+		c.close()
+		c.follow.Set(false)
+	}
+	c.sent = raw
+	c.target.Set(dev)
+}
+
+func (a *app) castPanel(media *ui.Signal[string], title string, target *ui.Signal[tvbox.CastDevice], session *vodCast, local *episodeQuality) {
 	t := a.task()
 	devices := ui.NewSignalFunc([]tvbox.CastDevice(nil), nil)
 	base := a.api.base
@@ -96,9 +134,12 @@ func (a *app) castTools(media *ui.Signal[string], title string, target *ui.Signa
 			}
 		})
 	})
-	send := func(dev tvbox.CastDevice, stop bool) {
+	send := func(dev tvbox.CastDevice, action string) {
+		if t.busy.Peek() {
+			return
+		}
 		raw := media.Peek()
-		if !stop && !castMedia(raw, base) {
+		if action == "send" && !castMedia(raw, base) {
 			t.status.Set("当前线路无法直连投屏")
 			return
 		}
@@ -107,33 +148,80 @@ func (a *app) castTools(media *ui.Signal[string], title string, target *ui.Signa
 		ctx, cancel := context.WithTimeout(t.ctx, 12*time.Second)
 		a.runRequest(ctx, cancel, func(ctx context.Context, _ *apiClient) func() {
 			var err error
-			if stop {
+			switch action {
+			case "stop":
 				err = tvbox.CastStop(ctx, dev)
-			} else {
+			case "pause":
+				err = tvbox.CastPause(ctx, dev)
+			case "resume":
+				err = tvbox.CastResume(ctx, dev)
+			case "send":
 				err = tvbox.CastPlay(ctx, dev, raw, title)
 			}
 			return func() {
 				t.busy.Set(false)
 				if err != nil {
 					t.status.Set("设备未响应或不支持当前线路")
-				} else if stop {
+					return
+				}
+				switch action {
+				case "stop":
 					target.Set(tvbox.CastDevice{})
+					if session != nil {
+						session.sent = ""
+						session.follow.Set(false)
+					}
 					t.status.Set("已停止投屏")
-				} else {
-					target.Set(dev)
+				case "pause":
+					t.status.Set("电视已暂停")
+				case "resume":
+					t.status.Set("电视已继续播放")
+				case "send":
+					if session != nil {
+						session.connected(dev, raw)
+					} else {
+						target.Set(dev)
+					}
+					if local != nil && media.Peek() == raw {
+						if local.pauseLocal != nil {
+							local.pauseLocal()
+						} else {
+							local.play.Set(false)
+						}
+					}
 					devices.Set(nil)
 					t.status.Set("已发送到 " + dev.Name)
 				}
 			}
 		})
 	}
+	if session != nil {
+		view := ui.Current()
+		ui.Watch(media.Get, func(raw, _ string) {
+			view.Post(func() {
+				if t.ctx.Err() == nil && raw == media.Peek() && session.shouldSend(raw, base) {
+					send(target.Peek(), "send")
+				}
+			})
+		})
+	}
 	t.feedback()
 	ui.Dynamic(func() {
 		for _, dev := range devices.Get() {
-			ui.Button("投屏到 " + dev.Name + " · " + dev.Host).Style(touchStyle).Disabled(t.busy).OnClick(func() { send(dev, false) })
+			ui.Button("投屏到 " + dev.Name + " · " + dev.Host).Style(touchStyle).Disabled(t.busy).OnClick(func() { send(dev, "send") })
 		}
 		if dev := target.Get(); dev.ControlURL != "" {
-			ui.Button("停止投屏").Style(touchStyle).Disabled(t.busy).OnClick(func() { send(dev, true) })
+			if session != nil {
+				ui.Text("已连接 · " + dev.Name).Style(mutedStyle)
+				if !castMedia(media.Get(), base) {
+					ui.Text("此线路无法直连，电视仍保留上次投送的内容").Style(mutedStyle)
+				}
+				ui.Checkbox(session.follow, "切集或切换画质时向此设备发送新直链").Disabled(t.busy)
+				ui.Button("投送当前集").Style(touchStyle).Disabled(t.busy).OnClick(func() { send(dev, "send") })
+				ui.Button("暂停电视").Style(touchStyle).Disabled(t.busy).OnClick(func() { send(dev, "pause") })
+				ui.Button("继续电视播放").Style(touchStyle).Disabled(t.busy).OnClick(func() { send(dev, "resume") })
+			}
+			ui.Button("停止投屏").Style(touchStyle).Disabled(t.busy).OnClick(func() { send(dev, "stop") })
 		}
 	})
 }

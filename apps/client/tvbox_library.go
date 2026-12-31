@@ -52,6 +52,7 @@ type libraryPage struct {
 }
 
 type libraryPlayback struct {
+	danmaku      string
 	title, media string
 	headers      map[string]string
 	tracks       []tvSubtitle

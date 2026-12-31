@@ -141,6 +141,17 @@ func (m *vodManager) catalog(sel *vodSelection) {
 	var prefs settings
 	var resume int64
 	var controls androidPlayback
+	var comments *vodComments
+	cast := newVODCast()
+	ui.OnCleanup(func() { cast.close() })
+	// An unsuccessful switch can leave the catalog on the episode picker
+	// without going through its Back button. End the previous cast there too.
+	ui.Watch(func() bool { return video.Get() == nil && !t.busy.Get() }, func(idle, _ bool) {
+		if idle && cast.target.Peek().ControlURL != "" {
+			cast.close()
+			cast = newVODCast()
+		}
+	})
 	var cursor vodCursor
 	view := ui.Current()
 	shelf := ""
@@ -197,6 +208,7 @@ func (m *vodManager) catalog(sel *vodSelection) {
 		ep, flag := c.episode(), c.line().Flag
 		resume = int64(at / time.Second)
 		controls = libraryChrome(ep.Name)
+		comments = newVODComments(&controls, prefs)
 		controls.quality = &episodeQuality{play: ui.NewSignal(true), position: at}
 		share.Set(driveShare{})
 		st, auto := *m.state.Peek(), !prefs.DisableAutoSource
@@ -350,6 +362,10 @@ func (m *vodManager) catalog(sel *vodSelection) {
 				}
 			}
 			selected := ui.NewSignal(v.media)
+			castSource := selected
+			if len(v.headers) > 0 {
+				castSource = ui.NewSignal("")
+			}
 			ui.Dynamic(func() {
 				if runtime.GOOS == "windows" && len(v.headers) > 0 {
 					t.a.playHeaderMediaAt(v, prefs, chrome, resume, save)
@@ -384,7 +400,14 @@ func (m *vodManager) catalog(sel *vodSelection) {
 					if len(v.headers) == 0 {
 						t.a.variantPicker(v.media, selected, true)
 					}
-					t.a.libraryTracks(chrome, v.tracks)
+					lookup := playing.lookup()
+					m.commentTools(comments, lookup, v.danmaku)
+					if runtime.GOOS == "android" {
+						t.a.audioButton()
+					}
+					t.a.subtitleTools(chrome.subtitles, chrome.subtitleDelay, nil, v.tracks, lookup)
+					title := strings.TrimSpace(lookup.Title + " · " + watchText(playing.episode().Name))
+					t.a.castPanel(castSource, title, cast.target, cast, chrome.quality)
 				})
 			})
 			return

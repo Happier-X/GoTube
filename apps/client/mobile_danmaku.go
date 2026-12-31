@@ -89,7 +89,7 @@ func commentLanes(items []timedComment, second int, opt commentOptions) [5]timed
 	return lanes
 }
 func renderComments(state *ui.Signal[platformVideoState], chrome androidPlayback, rate *ui.Signal[int], comments func() []timedComment) {
-	ui.Show(func() bool { return len(comments()) > 0 }, func() {
+	ui.Show(func() bool { return (chrome.hideComments == nil || !chrome.hideComments.Get()) && len(comments()) > 0 }, func() {
 		opt := chrome.commentStyle
 		ctx := ui.Current()
 		size := ctx.Size()
@@ -123,7 +123,7 @@ func renderComments(state *ui.Signal[platformVideoState], chrome androidPlayback
 			ui.OnCleanup(func() { cancel() })
 		})
 		sec := ui.NewMemo(func() int { return int(current.Get() / time.Second) })
-		ui.Box().Style(videoOverlay, s.Overflow(s.Clip)).Children(func() {
+		ui.Box().PassThrough(true).Style(videoOverlay, s.Overflow(s.Clip)).Children(func() {
 			ui.Dynamic(func() {
 				style := opt.Get()
 				rows := commentLanes(comments(), sec.Get(), style)
@@ -148,6 +148,10 @@ func renderComments(state *ui.Signal[platformVideoState], chrome androidPlayback
 	})
 }
 func (a *app) commentSettings(d *searchResult, style *ui.Signal[commentOptions], track *commentTrack) {
+	a.commentSettingsWithMatch(d.Title, style, track, track.load)
+}
+
+func (a *app) commentSettingsWithMatch(title string, style *ui.Signal[commentOptions], track *commentTrack, matched func(commentBatch)) {
 	open := ui.NewSignal(false)
 	ui.Button("弹幕设置").Style(touchStyle).OnClick(func() { open.Set(true) })
 	mobile.Sheet(open, mobile.SheetOptions{Label: "弹幕设置", Detents: []float32{.82}}, func() {
@@ -196,7 +200,7 @@ func (a *app) commentSettings(d *searchResult, style *ui.Signal[commentOptions],
 				a.commentRuleEditor(track)
 				ui.Text("手动匹配弹幕").Style(titleStyle)
 				selected := ui.NewSignal(0)
-				draft, query := ui.NewSignal(d.Title), ui.NewSignal("")
+				draft, query := ui.NewSignal(title), ui.NewSignal("")
 				ui.Row().Style(rowStyle).Children(func() {
 					ui.TextInput(draft).Style(equalCellStyle, s.MinHeight(44))
 					ui.Button("搜索").OnClick(func() { selected.Set(0); query.Set(strings.TrimSpace(draft.Peek())) })
@@ -247,7 +251,7 @@ func (a *app) commentSettings(d *searchResult, style *ui.Signal[commentOptions],
 												t.status.Set(humanError(err))
 												return
 											}
-											track.load(items)
+											matched(items)
 											open.Set(false)
 										}
 									})

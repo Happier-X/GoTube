@@ -207,6 +207,7 @@ func (m *vodManager) controls() {
 		ui.Dynamic(func() {
 			if m.state.Get() != nil {
 				m.watchLinks()
+				m.commentSource()
 			}
 		})
 	}

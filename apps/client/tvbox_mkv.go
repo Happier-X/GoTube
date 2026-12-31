@@ -96,8 +96,16 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 							sub.Set(track.TrackNum)
 						})
 					}
-					ui.Show(func() bool { return sub.Get() != 0 }, func() {
-						ui.Button("关闭内嵌字幕").Style(touchStyle).OnClick(func() { sub.Set(0) })
+					ui.Show(func() bool { return sub.Get() != 0 && len(current.subtitles.Get()) == 0 }, func() {
+						if current.subtitleDelay != nil {
+							subtitleTiming(current.subtitleDelay)
+						}
+						ui.Button("关闭内嵌字幕").Style(touchStyle).OnClick(func() {
+							sub.Set(0)
+							if current.subtitleDelay != nil {
+								current.subtitleDelay.Set(0)
+							}
+						})
 					})
 					ui.Button("播放原文件").Style(touchStyle).OnClick(func() { direct.Set(true) })
 				})

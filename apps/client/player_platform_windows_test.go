@@ -1,6 +1,24 @@
 package main
 
-import "testing"
+import (
+	"github.com/egoist/mygo/ui"
+	"testing"
+	"time"
+)
+
+func TestWindowsVODAudioSelection(t *testing.T) {
+	p := &platformPlayer{audio: ui.NewSignalFunc([]webAudioTrack{{"汉语", true}, {"英语", false}}, nil)}
+	tt := newTestUI(t, func() { ui.Column().Children(p.audioTools) }, 470, 540)
+	defer tt.Close()
+	if tt.Click("音轨 2 · 英语") != nil || len(p.pending) != 1 || p.pending[0].Name != "audio" || p.pending[0].Value != 1 {
+		t.Fatal(tt.Texts(), p.pending)
+	}
+	p.audio.Set(nil)
+	tt.Advance(time.Second)
+	if tt.HasText("音轨 2 · 英语") {
+		t.Fatal(tt.Texts())
+	}
+}
 
 func TestWindowsMediaURL(t *testing.T) {
 	const site = "https://tv.example/base"

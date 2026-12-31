@@ -337,7 +337,16 @@ func CastPlay(ctx context.Context, dev CastDevice, mediaURL, title string) error
 	if err != nil {
 		return err
 	}
+	return CastResume(ctx, dev)
+}
+
+// CastResume continues the renderer's current item without replacing its URI.
+func CastResume(ctx context.Context, dev CastDevice) error {
 	return soapCall(ctx, dev, "Play", "<InstanceID>0</InstanceID><Speed>1</Speed>")
+}
+
+func CastPause(ctx context.Context, dev CastDevice) error {
+	return soapCall(ctx, dev, "Pause", "<InstanceID>0</InstanceID>")
 }
 
 // CastStop sends UPnP AVTransport Stop to dev.

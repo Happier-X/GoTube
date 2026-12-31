@@ -320,7 +320,7 @@ func subtitleTiming(delay *ui.Signal[int64]) {
 		for _, option := range []struct {
 			label string
 			step  int64
-		}{{"提前", -500}, {"复位", 0}, {"延后", 500}} {
+		}{{"提前", -500}, {"提前 0.1 秒", -100}, {"复位", 0}, {"延后 0.1 秒", 100}, {"延后", 500}} {
 			ui.Button(option.label).Style(touchStyle).OnClick(func() {
 				value := int64(0)
 				if option.step != 0 {

@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -54,12 +57,41 @@ type playerCommand struct {
 }
 
 type playerReport struct {
+	Audio                 []webAudioTrack
 	Ready, Playing, Ended bool
 	Position, Duration    float64
 	Error                 string
 }
 
+type webAudioTrack struct {
+	Label    string
+	Selected bool
+}
+
+func (p *platformPlayer) audioTools() {
+	ui.Dynamic(func() {
+		tracks := p.audio.Get()
+		if len(tracks) < 2 {
+			return
+		}
+		ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
+			for i, t := range tracks {
+				label := "音轨 " + strconv.Itoa(i+1) + " · " + firstNonempty(watchText(t.Label), "未知语言")
+				if t.Selected {
+					label += "  ✓"
+				}
+				ui.Button(label).Style(touchStyle).Disabled(t.Selected).OnClick(func() {
+					if slices.Equal(tracks, p.audio.Peek()) {
+						p.command("audio", float64(i))
+					}
+				})
+			}
+		})
+	})
+}
+
 type platformPlayer struct {
+	audio  *ui.Signal[[]webAudioTrack]
 	win    *mygo.Window
 	web    *mygo.WebView
 	source string
@@ -95,7 +127,7 @@ func newPlatformPlayer(win *mygo.Window, source string) (*platformPlayer, error)
 		web.Destroy()
 		return nil, err
 	}
-	return &platformPlayer{win: win, web: web, source: source}, nil
+	return &platformPlayer{win: win, web: web, source: source, audio: ui.NewSignalFunc([]webAudioTrack(nil), slices.Equal[[]webAudioTrack])}, nil
 }
 
 func (p *platformPlayer) view() ui.NativeWebView { return p.web }
@@ -130,10 +162,11 @@ func (p *platformPlayer) OnState(receive func(platformVideoState)) {
 			case <-ctx.Done():
 				return
 			case <-ticks.C:
-				state, ok := p.poll(ctx)
+				state, tracks, ok := p.poll(ctx)
 				if ok {
 					p.win.Update(func() {
 						if ctx.Err() == nil {
+							p.audio.Set(tracks)
 							receive(state)
 						}
 					})
@@ -143,7 +176,7 @@ func (p *platformPlayer) OnState(receive func(platformVideoState)) {
 	}()
 }
 
-func (p *platformPlayer) poll(ctx context.Context) (platformVideoState, bool) {
+func (p *platformPlayer) poll(ctx context.Context) (platformVideoState, []webAudioTrack, bool) {
 	p.mu.Lock()
 	commands := append([]playerCommand{}, p.pending...)
 	caption := p.caption
@@ -154,7 +187,7 @@ func (p *platformPlayer) poll(ctx context.Context) (platformVideoState, bool) {
 		Caption  string          `json:"caption"`
 	}{p.source, commands, caption})
 	if err != nil {
-		return platformVideoState{}, false
+		return platformVideoState{}, nil, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -163,15 +196,15 @@ func (p *platformPlayer) poll(ctx context.Context) (platformVideoState, bool) {
 	value, err := p.web.Page().EvalContext(ctx, `location.origin === "http://mygo.localhost" &&
 		location.pathname === "/" && window.moonPlayer ? window.moonPlayer(`+string(payload)+`) : null`)
 	if err != nil || value == nil {
-		return platformVideoState{}, false
+		return platformVideoState{}, nil, false
 	}
 	result, ok := value.(string)
 	if !ok {
-		return platformVideoState{}, false
+		return platformVideoState{}, nil, false
 	}
 	var report playerReport
 	if json.Unmarshal([]byte(result), &report) != nil {
-		return platformVideoState{}, false
+		return platformVideoState{}, nil, false
 	}
 	if len(commands) > 0 {
 		ack := commands[len(commands)-1].ID
@@ -185,7 +218,7 @@ func (p *platformPlayer) poll(ctx context.Context) (platformVideoState, bool) {
 		Ready: report.Ready, Playing: report.Playing, Ended: report.Ended, Error: report.Error,
 		Position: time.Duration(report.Position * float64(time.Second)),
 		Duration: time.Duration(report.Duration * float64(time.Second)),
-	}, true
+	}, report.Audio, true
 }
 
 func (p *platformPlayer) Destroy() {

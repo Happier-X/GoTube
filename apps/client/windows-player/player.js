@@ -64,6 +64,30 @@ video.addEventListener("error", () => {
   }
 });
 
+// Only expose the language/label and the selected flag to the native menu.
+// WebView2 and the light HLS build may have no alternative audio support.
+function audioChoices(select) {
+  try {
+    const useHls = hls?.audioTracks?.length > 1;
+    const tracks = useHls ? hls.audioTracks : video.audioTracks;
+    if (!tracks || tracks.length < 2) return [];
+    const count = Math.min(32, tracks.length);
+    if (Number.isInteger(select) && select >= 0 && select < count) {
+      if (useHls) hls.audioTrack = select;
+      else {
+        tracks[select].enabled = true;
+        for (let i = 0; i < count; i++) if (i !== select) tracks[i].enabled = false;
+      }
+    }
+    return Array.from({ length: count }, (_, i) => ({
+      label: String(tracks[i].name || tracks[i].label || tracks[i].lang || tracks[i].language || "").slice(0, 64),
+      selected: useHls ? hls.audioTrack === i : !!tracks[i].enabled,
+    }));
+  } catch {
+    return [];
+  }
+}
+
 window.moonPlayer = ({ source: address, commands, caption }) => {
   const label = document.getElementById("caption");
   if (label.textContent !== caption) label.textContent = caption || "";
@@ -95,11 +119,13 @@ window.moonPlayer = ({ source: address, commands, caption }) => {
         if (Number.isFinite(video.duration)) video.currentTime = value;
         break;
       case "rate": video.playbackRate = value; break;
+      case "audio": audioChoices(value); break;
     }
   }
 
   if (!video.seeking) position = video.currentTime;
   return JSON.stringify({
+    audio: audioChoices(),
     ready: video.readyState >= HTMLMediaElement.HAVE_METADATA,
     playing: !video.paused && !video.ended,
     ended: video.ended,

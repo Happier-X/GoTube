@@ -223,6 +223,21 @@ func TestCastPlayAndStop(t *testing.T) {
 	}
 }
 
+func TestCastPauseAndResume(t *testing.T) {
+	srv, requests := fakeRenderer(t, false)
+	dev := CastDevice{Name: "TV", ControlURL: srv.URL + "/av"}
+	if err := CastPause(t.Context(), dev); err != nil {
+		t.Fatal(err)
+	}
+	if err := CastResume(t.Context(), dev); err != nil {
+		t.Fatal(err)
+	}
+	got := requests()
+	if len(got) != 2 || got[0].action != "Pause" || got[0].args["InstanceID"] != "0" || got[1].action != "Play" || got[1].args["Speed"] != "1" {
+		t.Fatal(got)
+	}
+}
+
 func TestCastPlayReportsUPnPError(t *testing.T) {
 	t.Parallel()
 	srv, requests := fakeRenderer(t, true)

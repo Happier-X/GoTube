@@ -252,6 +252,17 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			}
 		}
 	}
+	if chrome.quality != nil {
+		chrome.quality.pauseLocal = func() {
+			if closed || !wantPlay.Peek() {
+				return
+			}
+			wantPlay.Set(false)
+			applyPlay()
+			checkpoint()
+		}
+		ui.OnCleanup(func() { chrome.quality.pauseLocal = nil })
+	}
 	// Preparing a player does not start playback. Wait for both inputs
 	// before Play so an intro or a resume seek is never applied late.
 	if !skipReady {
@@ -690,7 +701,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			player.setCaption(text)
 		})
 	}
-	ui.WebView(player.view()).Style(s.Width(s.Fill), s.Dynamic(func() s.Attr {
+	frame := s.Of(s.Width(s.Fill), s.Dynamic(func() s.Attr {
 		if a.fullscreen.Get() {
 			return s.Of(s.Grow(1), s.MinHeight(0))
 		}
@@ -699,6 +710,17 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		}
 		return s.Of(s.AspectRatio(1.2), s.MaxHeight(360), s.Shrink(1))
 	}))
+	if chrome.comments != nil {
+		ui.Box().Style(frame).Children(func() {
+			ui.WebView(player.view()).Style(videoOverlay)
+			a.commentLayer(state, chrome, rate)
+		})
+	} else {
+		ui.WebView(player.view()).Style(frame)
+	}
+	if chrome.vodSkip != nil {
+		player.audioTools()
+	}
 	seekable := func() bool { return !live && state.Get().Duration > 0 && problem.Get() == "" }
 	ui.Show(seekable, func() {
 		ui.Row().Style(rowStyle, s.Padding(4)).Children(func() {
