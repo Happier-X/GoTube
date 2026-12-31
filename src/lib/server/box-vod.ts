@@ -107,6 +107,13 @@ export async function boxQuery(
   const api = runtime ? runtimeEndpoint(site.key) : site.api;
   if (!api || !kind) throw new Error('源未绑定运行服务');
   const url = new URL(api);
+  const extend = url.searchParams.get('extend');
+  if (kind === 't4' && extend && new TextEncoder().encode(extend).length > 1000) {
+    // Match MyDouyin's form transport without forwarding rule data on redirects.
+    url.searchParams.delete('extend');
+    const form = new URLSearchParams({ ...params, extend });
+    return (await readBox(url.href, { form, timeout, noRedirect: true })).text;
+  }
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   const { text } = await readBox(url.href, { runtime, timeout });
   return text;
@@ -137,6 +144,8 @@ async function loadCategories(site: ApiSite, timeout: number) {
     site,
     kind === 'jar'
       ? { do: 'home' }
+      : kind === 't4'
+      ? { filter: 'true' }
       : kind === 'cms' || kind === 'xml'
       ? { ac: 'list' }
       : {},
@@ -187,6 +196,8 @@ export async function boxPage(
       : mode === 'search'
       ? kind === 'jar'
         ? { do: 'search', key: value, pg, quick: 'false' }
+        : kind === 't4'
+        ? { wd: value, quick: 'false', ...(page > 1 ? { pg } : {}) }
         : { wd: value, pg }
       : kind === 'jar'
       ? { do: 'detail', ids: value }
@@ -325,8 +336,11 @@ export async function boxPlay(site: ApiSite, id: string, index: number) {
       : { flag: ep.flag, play: ep.value }
   );
   const data = JSON.parse(raw);
-  const url = publicHttp(data.url);
-  if (!url || Number(data.parse) === 1 || Number(data.jx) === 1)
+  const player = data?.url ? data : data?.data;
+  const url = publicHttp(player?.url);
+  if (!url || [data, player].some(
+    (layer) => Number(layer?.parse) === 1 || Number(layer?.jx) === 1
+  ))
     throw new Error('运行服务未返回直连媒体地址');
   return {
     url,

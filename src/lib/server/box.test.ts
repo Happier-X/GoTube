@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import { ReadableStream } from 'node:stream/web';
-import { TextDecoder } from 'node:util';
+import { TextDecoder, TextEncoder } from 'node:util';
 import type { AdminConfig } from '@/lib/admin.types';
 import {
   approvePhoneRows,
@@ -50,7 +50,7 @@ afterEach(() => {
   if (env === undefined) delete process.env.TVBOX_RUNTIMES;
   else process.env.TVBOX_RUNTIMES = env;
 });
-Object.assign(global, { TextDecoder });
+Object.assign(global, { TextDecoder, TextEncoder });
 const mock = (text: string) =>
   (global.fetch as jest.Mock).mockResolvedValueOnce({
     ok: true,
@@ -310,6 +310,45 @@ it('keeps the historical CMS source and unencoded video ID when using a TVBox ro
   expect(detail.searchParams.get('ids')).toBe(rawId);
   expect(detail.searchParams.get('ac')).toBe('videolist');
 });
+it('uses the T4 home filter, search pagination and long form protocol', async () => {
+  const row = parseBox(raw, base).rows.find((r) => r.kind === 't4')!;
+  const site = { key: row.key, name: row.name, api: row.url };
+  mock('{"class":[{"type_id":"7","type_name":"剧集"}]}');
+  await boxCategories(site);
+  mock('{"list":[]}');
+  await boxPage(site, 'search', '片名', 1, true);
+  const url = new URL(site.api);
+  const extend = '剧'.repeat(334);
+  url.searchParams.set('extend', extend);
+  url.searchParams.set('channel', 'test');
+  mock('{"list":[]}');
+  await boxPage({ ...site, api: url.href }, 'search', '片名', 2, true);
+  const calls = (global.fetch as jest.Mock).mock.calls;
+  expect(new URL(calls[0][0]).searchParams.get('filter')).toBe('true');
+  const search = new URL(calls[1][0]).searchParams;
+  expect(search.get('quick')).toBe('false');
+  expect(search.has('pg')).toBe(false);
+  const [target, request] = calls[2];
+  expect(new URL(target).search).toBe('?channel=test');
+  expect(request.method).toBe('POST');
+  expect(Object.fromEntries(request.body)).toEqual({
+    extend, wd: '片名', quick: 'false', pg: '2',
+  });
+});
+
+it('accepts nested T4 media and respects both layers of parse flags', async () => {
+  const row = parseBox(raw, base).rows.find((r) => r.kind === 't4')!;
+  const site = { key: row.key, name: row.name, api: row.url };
+  const url = 'https://media.example/video.m3u8';
+  mock('{"list":[{"vod_id":"nested","vod_name":"剧","vod_play_url":"01$token"}]}');
+  mock(JSON.stringify({ data: { url } }));
+  await expect(boxPlay(site, 'nested', 0)).resolves.toMatchObject({ url });
+  mock(JSON.stringify({ parse: 1, data: { url } }));
+  await expect(boxPlay(site, 'nested', 0)).rejects.toThrow('直连');
+  mock(JSON.stringify({ data: { url, jx: '1' } }));
+  await expect(boxPlay(site, 'nested', 0)).rejects.toThrow('直连');
+});
+
 it.each(['js', 'drpy', 'jar', 't4'])(
   'routes %s through its own detail and player protocol',
   async (kind) => {

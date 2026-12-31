@@ -32,6 +32,7 @@ export function publicHttp(value: unknown, base?: string): string {
 // Only endpoints selected by the operator in the server environment can
 // bypass public DNS checks. Never follow redirects from a bound runtime.
 type BoxOptions = {
+  form?: URLSearchParams;
   runtime?: boolean;
   noRedirect?: boolean;
   ua?: string;
@@ -54,6 +55,7 @@ export async function boxResponse(url: string, opts: BoxOptions = {}) {
     )
       throw new BoxAccessError('地址不可访问或不属于公网');
     const res = await fetch(url, {
+      ...(opts.form ? { method: 'POST', body: opts.form } : {}),
       signal,
       redirect: 'manual',
       cache: 'no-store',
@@ -61,6 +63,7 @@ export async function boxResponse(url: string, opts: BoxOptions = {}) {
     });
     if (
       !opts.runtime &&
+      !opts.form &&
       !opts.noRedirect &&
       res.status >= 300 &&
       res.status < 400
