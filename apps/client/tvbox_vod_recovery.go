@@ -18,6 +18,7 @@ type vodLine struct {
 // One session per explicit episode selection. Only one request owns it at a
 // time. Don't persist signed URLs, parser responses or temporary relay URLs.
 type vodRecovery struct {
+	preferred    string
 	state        tvbox.State
 	original     vodHit
 	key          string
@@ -156,6 +157,7 @@ func (r *vodRecovery) next(ctx context.Context, p vodProfile, base string) (*lib
 				continue
 			}
 			r.current = line
+			r.resolver.preferred = r.preferred
 		}
 		video, err := r.resolver.next(ctx, p, base, r.seen)
 		if r.share.link == "" {

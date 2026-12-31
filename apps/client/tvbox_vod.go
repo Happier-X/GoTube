@@ -16,13 +16,18 @@ import (
 )
 
 type vodManager struct {
-	task      mobileTask
-	profile   vodProfile
-	state     *ui.Signal[*tvbox.State]
-	selection *ui.Signal[*vodSelection]
-	searching *ui.Signal[bool]
-	report    *ui.Signal[*vodReport]
-	cancel    context.CancelFunc
+	watch        *tvbox.Store
+	shelf        *ui.Signal[string]
+	revision     *ui.Signal[int]
+	hideContinue bool
+	resumeRef    *tvbox.FavoriteEntry
+	task         mobileTask
+	profile      vodProfile
+	state        *ui.Signal[*tvbox.State]
+	selection    *ui.Signal[*vodSelection]
+	searching    *ui.Signal[bool]
+	report       *ui.Signal[*vodReport]
+	cancel       context.CancelFunc
 }
 
 // The page owns a single operation at a time. Cancelling a batch must still
@@ -128,10 +133,15 @@ func (a *app) boxVOD() {
 	m := &vodManager{task: t, profile: vodProfile{dir: dir, http: newCMSHTTP(), api: a.api}, state: ui.NewSignal[*tvbox.State](nil), selection: ui.NewSignal[*vodSelection](nil), report: ui.NewSignal[*vodReport](nil)}
 	ui.OnCleanup(m.profile.http.CloseIdleConnections)
 	m.searching = ui.NewSignal(false)
+	m.shelf = ui.NewSignal("")
+	m.revision = ui.NewSignal(0)
+	settingsStore := a.store
 	ctx, cancel := context.WithCancel(t.ctx)
 	a.runRequest(ctx, cancel, func(context.Context, *apiClient) func() {
 		state := tvbox.NewStore(dir).LoadState()
-		return func() { m.state.Set(&state); t.busy.Set(false) }
+		watch := a.vodWatch.open(dir)
+		hide := settingsStore.loadSettings().HideContinueWatching
+		return func() { m.watch = watch; m.hideContinue = hide; m.state.Set(&state); t.busy.Set(false) }
 	})
 	ui.Column().Style(pageStyle, a.playPageStyle()).Children(func() {
 		if runtime.GOOS != "android" {
@@ -139,7 +149,7 @@ func (a *app) boxVOD() {
 		}
 		ui.Dynamic(func() {
 			selected := m.selection.Get()
-			if selected != nil || m.searching.Get() {
+			if selected != nil || m.searching.Get() || m.shelf.Get() != "" {
 				m.catalog(selected)
 				return
 			}
@@ -175,6 +185,13 @@ func (m *vodManager) controls() {
 		mode.Set(kind)
 	}
 	ui.Text("本机点播订阅").Style(titleStyle)
+	if m.shelf != nil {
+		ui.Dynamic(func() {
+			if m.state.Get() != nil {
+				m.watchLinks()
+			}
+		})
+	}
 	ui.Button("网盘登录与分享播放").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.a.router.Push("/drive-companion") })
 	ui.Text("仅在当前站点和账号下保存。使用免登录、无查询参数的公网 HTTPS 订阅。支持 CMS、T4 和 JSON 解析器。T3、JS、DRPY 需已有插件授权。请勿填写密码或令牌。").Style(mutedStyle)
 	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {

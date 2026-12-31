@@ -585,8 +585,11 @@ func (s *Store) ToggleFavorite(e FavoriteEntry) (bool, error) {
 		}
 		out = append([]FavoriteEntry{e}, out...)
 	}
+	if err := s.write(favoritesFile, out); err != nil {
+		return removed, err
+	}
 	s.favorites = out
-	return !removed, s.write(favoritesFile, s.favorites)
+	return !removed, nil
 }
 
 func (s *Store) IsFavorite(siteKey, vodID string) bool {
@@ -600,6 +603,9 @@ func (s *Store) IsFavorite(siteKey, vodID string) bool {
 	}
 	return false
 }
+
+// FlushHistory commits a checkpoint without rewriting subscription settings.
+func (s *Store) FlushHistory() error { return s.writeHistory(0) }
 
 // Flush writes pending history and persists state and favorites.
 func (s *Store) Flush() error {

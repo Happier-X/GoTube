@@ -49,6 +49,7 @@ type app struct {
 	alerts          *ui.Signal[bool]
 	inboxRevision   int
 	episodeHistory  *episodeHistory
+	vodWatch        vodWatchCache
 	pip             *phonePip
 	loginBackground *ui.Signal[string]
 	categories      *ui.Signal[[]customCategory]

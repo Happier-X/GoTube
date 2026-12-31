@@ -154,16 +154,17 @@ func (p vodProfile) resolveEpisode(ctx context.Context, cfg *tvbox.LoadedConfig,
 // Keep the untried qualities and parsers for this episode only. A player
 // failure can then advance without calling playerContent a second time.
 type vodResolver struct {
-	choices  []streamQuality
-	selected string
-	subs     []tvSubtitle
-	share    driveShare
-	page     vodPage
-	ep       tvbox.Episode
-	input    string
-	headers  map[string]string
-	reply    playbackReply
-	parsers  []boxParse
+	preferred string
+	choices   []streamQuality
+	selected  string
+	subs      []tvSubtitle
+	share     driveShare
+	page      vodPage
+	ep        tvbox.Episode
+	input     string
+	headers   map[string]string
+	reply     playbackReply
+	parsers   []boxParse
 }
 
 func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig, q vodPage, detailID, flag string, ep tvbox.Episode) (*vodResolver, error) {
@@ -320,6 +321,7 @@ func (r *vodResolver) next(ctx context.Context, p vodProfile, base string, seen 
 					r.choices = append(r.choices, streamQuality{Name: r.reply.labels[raw], URL: raw})
 				}
 			}
+			r.preferQuality()
 		}
 		raw := r.reply.urls[0]
 		r.reply.urls = r.reply.urls[1:]

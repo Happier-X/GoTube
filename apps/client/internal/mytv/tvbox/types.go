@@ -544,28 +544,35 @@ type SiteProbe struct {
 
 // HistoryEntry records local watch progress for one VOD item.
 type HistoryEntry struct {
-	SiteKey     string        `json:"siteKey"`
-	SiteName    string        `json:"siteName,omitempty"`
-	VodID       string        `json:"vodId"`
-	Title       string        `json:"title"`
-	CoverURL    string        `json:"coverUrl,omitempty"`
-	RouteFlag   string        `json:"routeFlag,omitempty"`
-	EpisodeIdx  int           `json:"episodeIdx"`
-	EpisodeName string        `json:"episodeName,omitempty"`
-	Position    time.Duration `json:"position,omitempty"`
-	Duration    time.Duration `json:"duration,omitempty"`
-	UpdatedAt   time.Time     `json:"updatedAt"`
+	SubscriptionID string        `json:"subscriptionId,omitempty"`
+	Depot          string        `json:"depot,omitempty"`
+	Quality        string        `json:"quality,omitempty"`
+	EpisodeKey     string        `json:"episodeKey,omitempty"`
+	Finished       bool          `json:"finished,omitempty"`
+	SiteKey        string        `json:"siteKey"`
+	SiteName       string        `json:"siteName,omitempty"`
+	VodID          string        `json:"vodId"`
+	Title          string        `json:"title"`
+	CoverURL       string        `json:"coverUrl,omitempty"`
+	RouteFlag      string        `json:"routeFlag,omitempty"`
+	EpisodeIdx     int           `json:"episodeIdx"`
+	EpisodeName    string        `json:"episodeName,omitempty"`
+	Position       time.Duration `json:"position,omitempty"`
+	Duration       time.Duration `json:"duration,omitempty"`
+	UpdatedAt      time.Time     `json:"updatedAt"`
 }
 
 // FavoriteEntry records one locally favorited VOD item.
 type FavoriteEntry struct {
-	SiteKey  string    `json:"siteKey"`
-	SiteName string    `json:"siteName,omitempty"`
-	VodID    string    `json:"vodId"`
-	Title    string    `json:"title"`
-	CoverURL string    `json:"coverUrl,omitempty"`
-	Remarks  string    `json:"remarks,omitempty"`
-	AddedAt  time.Time `json:"addedAt"`
+	SubscriptionID string    `json:"subscriptionId,omitempty"`
+	Depot          string    `json:"depot,omitempty"`
+	SiteKey        string    `json:"siteKey"`
+	SiteName       string    `json:"siteName,omitempty"`
+	VodID          string    `json:"vodId"`
+	Title          string    `json:"title"`
+	CoverURL       string    `json:"coverUrl,omitempty"`
+	Remarks        string    `json:"remarks,omitempty"`
+	AddedAt        time.Time `json:"addedAt"`
 }
 
 // Service defines the pure-Go TVBox protocol client consumed by internal/app.
