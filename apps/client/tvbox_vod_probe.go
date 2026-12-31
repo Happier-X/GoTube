@@ -86,6 +86,9 @@ func (m *vodManager) siteList(sites []tvbox.Site, active string, load func(vodPa
 	if len(sites) == 0 {
 		return
 	}
+	if m.selection != nil {
+		m.vodConfigCenter(m.selection.Peek(), "", nil)
+	}
 	view := ui.Current()
 	t := m.task
 	var cancel context.CancelFunc

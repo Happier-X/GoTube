@@ -151,7 +151,9 @@ func (m *vodManager) catalog(sel *vodSelection) {
 		active := m.state.Get().ActiveSiteKey
 		if current != nil {
 			ui.Button("切换站点").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); query.Set(""); page.Set(nil) })
-			m.vodItems(current, query, t.busy, load, func(v tvbox.Vod) { t.a.openLocalFilm(vodHit{vodSource{sel, *current}, vodIdentity(v)}, nil) })
+			films := *current
+			films.items = m.vodActionPanel(sel, *current)
+			m.vodItems(&films, query, t.busy, load, func(v tvbox.Vod) { t.a.openLocalFilm(vodHit{vodSource{sel, films}, vodIdentity(v)}, nil) })
 			return
 		}
 		ui.Button("返回订阅管理").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.selection.Set(nil) })
@@ -169,7 +171,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 	t := m.task
 	detail := ui.NewSignal[*vodFilm](nil)
 	video := ui.NewSignal[*libraryPlayback](nil)
-	share := ui.NewSignal(driveShare{})
+	login := ui.NewSignal[*vodDriveRetry](nil)
 	driveFile := ui.NewSignal("")
 	route := ui.NewSignal(0)
 	var recovery *vodRecovery
@@ -194,17 +196,17 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 	advance := func(start func() *vodRecovery) {
 		base := t.a.api.base
 		session := recovery
+		requested, at := cursor, resume
 		m.run(androidRecoveryLimit, func(ctx context.Context) (func(), error) {
 			if start != nil {
 				session = start()
 			}
 			v, err := session.next(ctx, m.profile, base)
-			var fallback driveShare
-			if errors.As(err, &fallback) {
+			if request := newVODDriveRetry(requested, at, err); request != nil {
 				return func() {
-					if ctx.Err() != context.Canceled {
-						share.Set(fallback)
-						t.status.Set("当前分集需要在网盘中打开")
+					if ctx.Err() != context.Canceled && requested == cursor {
+						login.Set(request)
+						t.status.Set("本集暂时无法播放，可登录网盘或切换线路")
 					}
 				}, nil
 			}
@@ -233,7 +235,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 		controls = libraryChrome(ep.Name)
 		comments = newVODComments(&controls, prefs)
 		controls.quality = &episodeQuality{play: ui.NewSignal(true), position: at}
-		share.Set(driveShare{})
+		login.Set(nil)
 		st, auto := *m.state.Peek(), !prefs.DisableAutoSource
 		if p := handoff; p != nil {
 			handoff = nil
@@ -360,12 +362,17 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					}
 					chrome.canAdvance = func() bool { return !t.busy.Get() }
 				}
-				if recovery.auto {
+				if recovery.auto || newVODDriveRetry(cursor, resume, errVODExhausted) != nil {
 					chrome.recovery = &androidRecoveryHooks{warm: func() {}, quiet: func() {}, watch: func(time.Time) {}, fail: func(_ string, eligible bool) {
 						if !eligible || video.Peek() != v || t.busy.Peek() || t.ctx.Err() != nil {
 							return
 						}
 						video.Set(nil)
+						if !recovery.auto {
+							login.Set(newVODDriveRetry(cursor, resume, errVODExhausted))
+							t.status.Set("本集播放失败，可登录网盘后重试")
+							return
+						}
 						advance(nil)
 						t.status.Set("播放失败，正在尝试其他地址或同集片源…")
 					}}
@@ -521,26 +528,20 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 				if m.queue != nil && d.bookmark().VodID != "" && len(d.detail.Routes) > 0 {
 					m.downloadButtons(d, route, func() { t.a.router.Push("/phone-downloads?local=1") })
 				}
-				ui.Dynamic(func() {
-					target := share.Get()
-					if target.link == "" {
-						return
-					}
-					ui.Text(target.provider + "分享可能需要登录。打开时会一并发送链接内的提取码。").Style(mutedStyle)
-					t.a.driveTargetButtons(target, true, func() bool { return !t.busy.Peek() && share.Peek() == target && detail.Peek() == d }, driveFile)
-					if runtime.GOOS == "windows" {
-						t.a.pickDriveFileButton(driveFile)
-					}
-				})
+				m.driveRetryPanel(login, driveFile, func(c vodCursor) bool {
+					return c == cursor && detail.Peek() == c.film && route.Peek() == c.route && video.Peek() == nil
+				}, play)
 				if !prefs.DisableAutoSource {
 					ui.Text("自动换源已开启。播放失败时可按片名搜索本机其他订阅，匹配同一集继续播放。").Style(mutedStyle)
 				}
 				vodEpisodes(d.detail, t.busy, route, func() {
-					share.Set(driveShare{})
+					login.Set(nil)
 					t.status.Set("")
 					recovery = nil
 				}, func(home driveShare) {
-					t.a.driveTargetButtons(home, false, func() bool { return !t.busy.Peek() && detail.Peek() == d }, driveFile)
+					ui.Show(func() bool { return login.Get() == nil }, func() {
+						t.a.driveTargetButtons(home, false, func() bool { return !t.busy.Peek() && detail.Peek() == d }, driveFile)
+					})
 				}, func(flag string, ep tvbox.Episode) {
 					c := vodCursor{d, route.Peek(), ep.Index}
 					var at time.Duration

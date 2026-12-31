@@ -851,9 +851,10 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 				if current.failed && !special {
 					if share, source := r.share, r.shareSource; share.link != "" && client.inPlaybackScope(source, false) {
 						ui.Text("可以在网盘中查看分享内容，可能需要登录。").Style(mutedStyle)
-						a.pairDriveButton("用本机伴侣打开"+share.provider, share.link, func() bool {
-							return r.active() && r.allowed() && client.inPlaybackScope(source, false) && r.share == share
-						})
+						generation := r.generation
+						a.driveLoginButton("用本机伴侣打开"+share.provider, share, func() bool {
+							return r.valid(generation) && view.Peek().failed && r.allowed() && client.inPlaybackScope(source, false) && r.share == share
+						}, func(uri string) { a.driveStream = uri; a.router.Push("/drive-watch") }, retry)
 						ui.Button("从网盘或本机选视频").Style(touchStyle).OnClick(func() { a.router.Push("/drive-video") })
 						ui.Button("打开" + share.provider).Style(touchStyle).OnClick(func() {
 							if !r.active() || !r.allowed() || !client.inPlaybackScope(source, false) || r.share != share {

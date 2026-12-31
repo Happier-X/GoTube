@@ -72,6 +72,7 @@ export default typeof api==="function"||Object.keys(api).length?api:{
  searchContent:typeof searchContent==="function"?searchContent:undefined,
  detail:typeof detail==="function"?detail:undefined,
  detailContent:typeof detailContent==="function"?detailContent:undefined,
+ action:typeof action==="function"?action:undefined,
  play:typeof play==="function"?play:undefined,
  playerContent:typeof playerContent==="function"?playerContent:undefined
 };`

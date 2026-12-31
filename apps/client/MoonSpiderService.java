@@ -645,6 +645,7 @@ abstract class SpiderServiceBase extends Service {
                 String page = args.optString("flag", "");
                 return spider.searchContent(value, false, page.matches("[1-9][0-9]*") ? page : "1");
             case "detail": return spider.detailContent(Collections.singletonList(value));
+            case "action": return spider.action(value);
             case "play":
                 String flag = args.getString("flag");
                 return MoonSpiderPlayback.resolve(args.optString("detailId"),

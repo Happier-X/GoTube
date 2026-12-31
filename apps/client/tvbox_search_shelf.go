@@ -10,13 +10,14 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Keep local queries and explicitly opted-in public libraries separate from
+// Keep local queries and explicitly opted-in library references separate from
 // subscription imports, account search history and exported backups.
 type vodSearchShelf struct {
 	task    mobileTask
 	dir     string
 	state   *ui.Signal[*tvbox.State]
 	problem *ui.Signal[string]
+	view    *ui.Context
 }
 
 func (a *app) newSearchShelf(t mobileTask) *vodSearchShelf {
@@ -27,7 +28,7 @@ func (a *app) newSearchShelf(t mobileTask) *vodSearchShelf {
 	if a.searchShelf == nil {
 		a.searchShelf = ui.NewSignal[*tvbox.State](nil)
 	}
-	h := &vodSearchShelf{t, filepath.Join(dir, "search"), a.searchShelf, ui.NewSignal("")}
+	h := &vodSearchShelf{t, filepath.Join(dir, "search"), a.searchShelf, ui.NewSignal(""), ui.Current()}
 	h.change(nil, nil)
 	return h
 }
@@ -36,7 +37,7 @@ func (a *app) newSearchShelf(t mobileTask) *vodSearchShelf {
 // network search never holds this queue, even when the query changes rapidly.
 func (h *vodSearchShelf) change(edit func(*tvbox.Store) error, then func(tvbox.State)) {
 	a := h.task.a
-	client, view := a.api, ui.Current()
+	client, view := a.api, h.view
 	prev, done := a.searchWrite, make(chan struct{})
 	a.searchWrite = done
 	go func() {
@@ -74,12 +75,12 @@ func (h *vodSearchShelf) change(edit func(*tvbox.Store) error, then func(tvbox.S
 }
 
 func editSearchLibrary(store *tvbox.Store, lib tvbox.RemoteLibrary, add bool) error {
-	clean, err := publicLibrary(lib.BaseURL, lib.Kind)
+	clean, err := cleanLibraryRef(lib)
 	if err != nil || lib.Kind == livePlaylist {
 		return errCMS
 	}
 	for _, saved := range store.LoadState().Libraries {
-		if saved.Kind == clean.Kind && saved.BaseURL == clean.BaseURL {
+		if sameLibrary(saved, clean) {
 			if !add {
 				_, err = store.RemoveLibrary(saved.ID)
 			}
@@ -102,7 +103,7 @@ func (h *vodSearchShelf) libraryToggle(lib tvbox.RemoteLibrary) {
 		if st == nil {
 			return
 		}
-		joined := slices.ContainsFunc(st.Libraries, func(l tvbox.RemoteLibrary) bool { return lib.BaseURL == l.BaseURL && lib.Kind == l.Kind })
+		joined := slices.ContainsFunc(st.Libraries, func(l tvbox.RemoteLibrary) bool { return sameLibrary(lib, l) })
 		label := "加入本机联合搜索"
 		if joined {
 			label = "移出本机联合搜索"
@@ -122,7 +123,11 @@ func (h *vodSearchShelf) controls(search func(string)) {
 		}
 		for _, lib := range st.Libraries {
 			ui.Row().Style(rowStyle).Children(func() {
-				ui.Text(lib.Kind.Label()+" · "+lib.BaseURL).Style(equalCellStyle, mutedStyle)
+				label := lib.Kind.Label()
+				if managedLibrary(lib) {
+					label += " · " + lib.Name
+				}
+				ui.Text(label+" · "+lib.BaseURL).Style(equalCellStyle, mutedStyle)
 				ui.Button("移出联搜").Style(touchStyle).OnClick(func() {
 					h.change(func(store *tvbox.Store) error { _, err := store.RemoveLibrary(lib.ID); return err }, nil)
 				})

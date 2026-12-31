@@ -74,6 +74,9 @@ public final class ScriptProbe {
     public static void main(String[] args) throws Exception {
         sessionProbe();
         driveProbe();
+        String config = "module.exports={action:function(v){return {type:'menu',option:[{name:'网盘设置',action:v}]}}}";
+        JSONObject menu = run("js",config,"action","LoginShow");
+        check("LoginShow".equals(menu.getJSONArray("option").getJSONObject(0).getString("action")));
         drpyProbe();
         String home = "module.exports={home:function(){return {class:[{type_id:7,type_name:'剧集'}]}}}";
         check(run("js",home,"home","").getJSONArray("class").length()==1);

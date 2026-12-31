@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
+	"github.com/egoist/mygo"
 )
 
 const (
@@ -111,7 +112,14 @@ func (p vodProfile) searchJob(ctx context.Context, j vodSearchJob, word string) 
 	defer cancel()
 	if j.library.BaseURL != "" {
 		page := libraryPage{lib: j.library, dir: "/", keyword: word}
-		_, out.err = page.fetch(ctx, p.http, "")
+		hc := p.http
+		if privateLibrary(j.library) {
+			hc = newCMSHTTP()
+			defer hc.CloseIdleConnections()
+		}
+		if out.err = page.restore(p.dir, hc, mygo.Secrets); out.err == nil {
+			_, out.err = page.fetch(ctx, hc, "")
+		}
 		if ctx.Err() != nil {
 			out.err = ctx.Err()
 		}
@@ -206,7 +214,7 @@ func (p vodProfile) searchStream(ctx context.Context, st tvbox.State, word strin
 		queue = append(queue, j)
 	}
 	for _, lib := range libraries {
-		if clean, err := publicLibrary(lib.BaseURL, lib.Kind); err == nil && clean.Kind != livePlaylist {
+		if clean, err := cleanLibraryRef(lib); err == nil {
 			sites = append(sites, vodSearchJob{library: clean})
 		}
 	}

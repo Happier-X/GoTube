@@ -122,6 +122,8 @@ func (invoke ManagedSpider) call(ctx context.Context, method string, f map[strin
 		op, value = "detail", f["id"]
 	case "playerContent":
 		op, value, flag = "play", f["id"], f["flag"]
+	case "action":
+		op, value = "action", f["action"]
 	default:
 		return nil, errEnvelope
 	}
@@ -323,6 +325,8 @@ func (m *ManagedJS) Invoke(ctx context.Context, client *http.Client, op, value, 
 		method = "detailContent"
 	case "play":
 		method = "playerContent"
+	case "action":
+		method, fields["action"] = "action", value
 	default:
 		return "", errors.New("unsupported spider method")
 	}
@@ -369,6 +373,8 @@ func (l *LocalEngine) Invoke(ctx context.Context, site Site, op, value, flag str
 		method, f["id"] = "detailContent", value
 	case "play":
 		method, f["id"], f["flag"] = "playerContent", value, flag
+	case "action":
+		method, f["action"] = "action", value
 	default:
 		return "", errEnvelope
 	}

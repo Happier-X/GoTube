@@ -63,6 +63,10 @@ func (a *app) pairDriveButton(label, link string, allowed func() bool) {
 }
 
 func (a *app) pairDriveVideo(label, link string, allowed func() bool, play func(string)) {
+	a.pairDriveAction(label, link, allowed, play, nil)
+}
+
+func (a *app) pairDriveAction(label, link string, allowed func() bool, play func(string), confirmed func()) {
 	t := a.task()
 	ui.Button(label).Style(touchStyle).Disabled(t.busy).OnClick(func() {
 		if t.busy.Peek() || a.api.currentToken() == "" || (allowed != nil && !allowed()) {
@@ -71,22 +75,27 @@ func (a *app) pairDriveVideo(label, link string, allowed func() bool, play func(
 		t.busy.Set(true)
 		t.status.Set("")
 		ctx, cancel := context.WithTimeout(t.ctx, 30*time.Minute)
-		a.runRequest(ctx, cancel, func(ctx context.Context, _ *apiClient) func() {
+		client := a.api
+		view := ui.Current()
+		retry := confirmed != nil
+		go func() {
 			var uri string
-			err := mygo.Native(moonAndroidPlugin).Call(ctx, "pairDrive", map[string]string{"url": link}, &uri)
-			return func() {
-				t.busy.Set(false)
-				if err != nil {
-					t.status.Set("无法打开本机伴侣")
-				} else if validDriveStream(uri) {
-					if a.api.currentToken() != "" && (allowed == nil || allowed()) {
-						play(uri)
-					} else {
+			err := mygo.Native(moonAndroidPlugin).Call(ctx, "pairDrive", map[string]any{"url": link, "allowRetry": retry}, &uri)
+			view.Post(func() {
+				defer cancel()
+				if t.ctx.Err() != nil || a.api != client {
+					if validDriveStream(uri) {
 						releaseDriveStream(uri)
 					}
+					return
 				}
-			}
-		})
+				t.busy.Set(false)
+				if err != nil || ctx.Err() != nil {
+					t.status.Set("无法打开本机伴侣")
+				}
+				dispatchDriveResult(uri, err == nil && ctx.Err() == nil && client.currentToken() != "" && (allowed == nil || allowed()), play, confirmed, releaseDriveStream)
+			})
+		}()
 	})
 	t.feedback()
 }

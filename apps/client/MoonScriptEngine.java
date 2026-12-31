@@ -333,6 +333,7 @@ final class MoonScriptEngine {
                 var v = p.value;
                 if (p.op === 'home') return (api.home || api.homeContent).call(api,true);
                 if (p.op === 'homeVod') return (api.homeVod || api.homeVideoContent).call(api);
+                if (p.op === 'action') return api.action(v);
                 if (p.op === 'category') {
                     var parts = p.flag.split('\\n');
                     return (api.category || api.categoryContent).call(api,v,Number(parts[0]),true,JSON.parse(parts[1]));
@@ -399,7 +400,7 @@ final class MoonScriptEngine {
                     api = api();
                 } else if (api && !api.search && !api.searchContent && !api.detail && !api.detailContent &&
                     !api.home && !api.homeContent && !api.category && !api.categoryContent &&
-                    !api.play && !api.playerContent && !api.then) api = this;
+                    !api.play && !api.playerContent && !api.action && !api.then) api = this;
                 result = __after(api,function(obj){return __invoke(obj,p);});
             }
             if (result && typeof result.then === 'function') {
@@ -410,6 +411,7 @@ final class MoonScriptEngine {
             return __encode(p,result);
         }
         function __encode(p,result) {
+            if (p.op === 'action') return typeof result === 'string' ? result : JSON.stringify(result);
             if (typeof result === 'string') {
                 result = result.trim();
                 if (p.op === 'play' && result.indexOf('https://') === 0) result = {parse:0,url:result};

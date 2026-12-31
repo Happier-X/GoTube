@@ -33,18 +33,29 @@ func driveHomeForLine(flag string) (driveShare, bool) {
 }
 
 func (a *app) driveTargetButtons(target driveShare, share bool, allowed func() bool, file *ui.Signal[string]) {
+	a.driveTargetActions(target, share, allowed, file, nil)
+}
+
+func (a *app) driveTargetActions(target driveShare, share bool, allowed func() bool, file *ui.Signal[string], retry func()) {
 	label := "登录" + target.provider
 	if share {
 		label = "用本机伴侣打开" + target.provider
 	}
-	if runtime.GOOS == "android" {
-		a.pairDriveVideo(label, target.link, allowed, func(uri string) { file.Set(uri) })
+	if retry != nil {
+		label = "重新扫码 · " + target.provider
+	}
+	if runtime.GOOS == "android" || retry != nil {
+		a.driveLoginButton(label, target, allowed, func(uri string) { file.Set(uri) }, retry)
+	} else if runtime.GOOS == "windows" {
+		a.desktopDriveButton(target, allowed)
 	}
 	if !share && runtime.GOOS == "android" {
 		return
 	}
 	if share {
 		label = "在网盘应用或浏览器打开" + target.provider
+	} else if runtime.GOOS == "windows" {
+		label = "在浏览器登录" + target.provider
 	}
 	view := ui.Current()
 	t := a.task()
@@ -151,7 +162,7 @@ func (a *app) driveCompanion() {
 				if runtime.GOOS == "android" {
 					ui.Text("在伴侣内使用官网登录。打开分享后可点「官网登录」，登录完成点「返回分享」。关闭窗口后解除配对。登录信息不交给片源插件。").Style(mutedStyle)
 				} else {
-					ui.Text("在系统浏览器中登录和查看分享。登录状态由浏览器管理，GoTube 仅访问你选择的本机文件或文件夹。").Style(mutedStyle)
+					ui.Text("可在 GoTube 独立窗口或系统浏览器中登录和查看分享。独立窗口关闭后清除本次配对，登录信息不会交给片源插件。").Style(mutedStyle)
 				}
 				for _, home := range driveHomes {
 					a.driveTargetButtons(home, false, nil, file)

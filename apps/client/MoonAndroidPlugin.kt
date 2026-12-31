@@ -329,7 +329,7 @@ class MoonAndroidPlugin : MyGoPlugin {
                 val raw = args.optString("url")
                 if (MoonDriveTarget.provider(raw) == null)
                     return reply.failure(PluginFailure("Invalid", "Invalid drive target"))
-                return MoonDriveCompanion.pair(activity, raw, reply)
+                return MoonDriveCompanion.pair(activity, raw, args.optBoolean("allowRetry", false), reply)
             }
             "siteLogin" -> {
                 val base = Uri.parse(args.optString("base"))

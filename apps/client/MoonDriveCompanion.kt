@@ -28,7 +28,9 @@ internal class MoonDriveCompanion : Activity() {
         private var initialized = false
         private val live = mutableSetOf<String>()
 
-        fun pair(activity: ComponentActivity, raw: String, reply: PluginReply) {
+        private const val RETRY = Activity.RESULT_FIRST_USER
+
+        fun pair(activity: ComponentActivity, raw: String, allowRetry: Boolean, reply: PluginReply) {
             val provider = MoonDriveTarget.provider(raw) ?: return reply.failure(PluginFailure("Invalid", "Invalid drive"))
             val host = java.net.URI.create(raw).host
             activity.runOnUiThread {
@@ -58,12 +60,17 @@ internal class MoonDriveCompanion : Activity() {
                                 launcher.unregister()
                                 activity.lifecycle.removeObserver(observer)
                                 val uri = result.data?.data
-                                reply.success(if (result.resultCode == RESULT_OK && uri?.scheme == "content" &&
-                                    uri.authority == activity.packageName + ".gotube.drive") uri.toString() else "")
+                                reply.success(when {
+                                    allowRetry && result.resultCode == RETRY -> "retry"
+                                    result.resultCode == RESULT_OK && uri?.scheme == "content" &&
+                                        uri.authority == activity.packageName + ".gotube.drive" -> uri.toString()
+                                    else -> ""
+                                })
                             }
                             activity.lifecycle.addObserver(observer)
                             runCatching {
-                                launcher.launch(Intent(activity, MoonDriveCompanion::class.java).putExtra("target", raw))
+                                launcher.launch(Intent(activity, MoonDriveCompanion::class.java)
+                                    .putExtra("target", raw).putExtra("allowRetry", allowRetry))
                             }.onFailure {
                                 launcher.unregister()
                                 activity.lifecycle.removeObserver(observer)
@@ -90,10 +97,13 @@ internal class MoonDriveCompanion : Activity() {
         }
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val status = TextView(this).apply { setPadding(24, 16, 24, 16) }
-        layout.addView(Button(this).apply {
-            text = "关闭并解除本次配对"
+        val toolbar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        layout.addView(toolbar)
+        val retry = intent.getBooleanExtra("allowRetry", false)
+        toolbar.addView(Button(this).apply {
+            text = if (retry) "取消并关闭" else "关闭并解除本次配对"
             setOnClickListener { finish() }
-        })
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         layout.addView(status)
         val play = Button(this).apply { text = "用 GoTube 播放当前视频" }
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -160,6 +170,17 @@ internal class MoonDriveCompanion : Activity() {
             // Keep sign-in and the original share in this isolated profile.
             // Never accept a login destination or callback from the feed.
             val home = MoonDriveTarget.home(provider)
+            // The page cannot request a retry. Only the native button can
+            // return this result, and it carries no URL or authentication data.
+            if (retry) toolbar.addView(Button(this).apply {
+                text = "完成登录并重试"
+                setOnClickListener {
+                    if (play.isEnabled && !isFinishing) {
+                        setResult(RETRY)
+                        finish()
+                    }
+                }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             action("官网登录") { web.loadUrl(home) }
             if (raw != home) {
                 action("返回分享") { web.loadUrl(raw) }
