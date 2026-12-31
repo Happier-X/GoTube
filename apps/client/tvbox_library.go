@@ -111,16 +111,24 @@ func (p *libraryPage) fetch(ctx context.Context, httpClient *http.Client, file s
 	return nil, nil
 }
 
-func (a *app) boxLibrary() {
-	a.libraryBrowser(false)
-}
 func (a *app) libraryBrowser(liveOnly bool) {
+	a.libraryBrowserFor(liveOnly, nil)
+}
+func (a *app) libraryBrowserFor(liveOnly bool, hit *vodFileHit) {
 	address, keyword := ui.NewSignal(""), ui.NewSignal("")
 	t := a.task()
-	page := ui.NewSignal[*libraryPage](nil)
+	var initial *libraryPage
+	if hit != nil {
+		initial = &libraryPage{lib: hit.lib, dir: path.Dir(hit.entry.Path), items: []tvbox.RemoteEntry{hit.entry}}
+	}
+	page := ui.NewSignal(initial)
 	play := ui.NewSignal[*libraryPlayback](nil)
 	limit := ui.NewSignal(50)
 	shelf := a.newLiveShelf(t)
+	var searches *vodSearchShelf
+	if !liveOnly {
+		searches = a.newSearchShelf(t)
+	}
 	load := func(next libraryPage, file string) {
 		if t.busy.Peek() {
 			return
@@ -169,6 +177,13 @@ func (a *app) libraryBrowser(liveOnly bool) {
 				}
 				limit.Set(50)
 				page.Set(&next)
+			}
+		})
+	}
+	if hit != nil {
+		ui.Current().Post(func() {
+			if t.ctx.Err() == nil {
+				load(*initial, hit.entry.Path)
 			}
 		})
 	}
@@ -295,6 +310,12 @@ func (a *app) libraryBrowser(liveOnly bool) {
 								load(next, "")
 							})
 							return
+						}
+						if searches != nil {
+							searches.libraryToggle(p.lib)
+						}
+						if hit != nil && p.dir == path.Dir(hit.entry.Path) {
+							ui.Button("浏览所在目录").Style(touchStyle).Disabled(t.busy).OnClick(func() { keyword.Set(""); load(libraryPage{lib: p.lib, dir: p.dir}, "") })
 						}
 						ui.TextInput(keyword).Placeholder("搜索媒体库文件名").Style(s.Width(s.Fill))
 						ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {

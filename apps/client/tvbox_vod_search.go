@@ -60,7 +60,16 @@ func (p vodProfile) film(ctx context.Context, h vodHit) (*vodFilm, error) {
 	return &vodFilm{hit: h, detail: d}, nil
 }
 
+type vodFileHit struct {
+	lib   tvbox.RemoteLibrary
+	entry tvbox.RemoteEntry
+}
+
 type vodSearchResult struct {
+	files                      []vodFileHit
+	total, done                int
+	loaded, subscriptions      int
+	libraries, librariesDone   int
 	groups                     []searchGroup
 	sources                    map[string]vodSource
 	completed, failed, skipped int
@@ -76,12 +85,14 @@ func (r *vodSearchResult) hits(g searchGroup) []vodHit {
 }
 
 type vodSearchJob struct {
+	library       tvbox.RemoteLibrary
 	sub           tvbox.Subscription
 	depot, active string
 	order         int
 	source        vodSource
 }
 type vodSearchReply struct {
+	files   []vodFileHit
 	job     vodSearchJob
 	sites   []vodSearchJob
 	items   []searchResult
@@ -98,6 +109,24 @@ func (p vodProfile) searchJob(ctx context.Context, j vodSearchJob, word string) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if j.library.BaseURL != "" {
+		page := libraryPage{lib: j.library, dir: "/", keyword: word}
+		_, out.err = page.fetch(ctx, p.http, "")
+		if ctx.Err() != nil {
+			out.err = ctx.Err()
+		}
+		if out.err == nil {
+			for _, entry := range page.items {
+				if !entry.IsDir {
+					out.files = append(out.files, vodFileHit{j.library, entry})
+				}
+				if len(out.files) == 100 {
+					break
+				}
+			}
+		}
+		return
+	}
 	if j.source.sel == nil {
 		cfg, err := p.load(ctx, j.sub, j.depot, "")
 		if err != nil {
@@ -153,6 +182,11 @@ func (p vodProfile) searchJob(ctx context.Context, j vodSearchJob, word string) 
 // Schedule loaders and searches in one pool. Only this goroutine owns the
 // result set. Late replies cannot mutate it after the deadline or cancellation.
 func (p vodProfile) search(ctx context.Context, st tvbox.State, word string) (*vodSearchResult, error) {
+	// Automatic source recovery never queries libraries or records history.
+	return p.searchStream(ctx, st, word, nil, nil)
+}
+
+func (p vodProfile) searchStream(ctx context.Context, st tvbox.State, word string, libraries []tvbox.RemoteLibrary, update func(*vodSearchResult)) (*vodSearchResult, error) {
 	word = strings.TrimSpace(word)
 	if word == "" || len(word) > 512 {
 		return nil, errors.New("请输入有效的搜索关键词")
@@ -171,11 +205,39 @@ func (p vodProfile) search(ctx context.Context, st tvbox.State, word string) (*v
 		}
 		queue = append(queue, j)
 	}
+	for _, lib := range libraries {
+		if clean, err := publicLibrary(lib.BaseURL, lib.Kind); err == nil && clean.Kind != livePlaylist {
+			sites = append(sites, vodSearchJob{library: clean})
+		}
+	}
 	budget, cancel := context.WithTimeout(ctx, vodSearchBudget)
 	defer cancel()
 	replies := make(chan vodSearchReply, vodSearchWorkers)
-	r := &vodSearchResult{sources: map[string]vodSource{}}
+	r := vodSearchResult{subscriptions: len(subs), libraries: len(sites)}
 	var results []vodSearchReply
+	// Publish the first hit immediately, then batch bursts of site replies.
+	var tick <-chan time.Time
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	dirty, shown := false, false
+	flush := func() {
+		update(r.snapshot(results, word))
+		dirty = false
+		shown = len(results)+len(r.files) > 0
+		if timer == nil {
+			timer = time.NewTimer(120 * time.Millisecond)
+		} else {
+			timer.Reset(120 * time.Millisecond)
+		}
+		tick = timer.C
+	}
+	if update != nil {
+		flush()
+	}
 	running, loading := 0, 0
 	for len(queue)+len(sites) > 0 || running > 0 {
 		for running < vodSearchWorkers && len(queue)+len(sites) > 0 && budget.Err() == nil {
@@ -192,10 +254,21 @@ func (p vodProfile) search(ctx context.Context, st tvbox.State, word string) (*v
 		}
 		var reply vodSearchReply
 		select {
+		case <-tick:
+			tick = nil
+			if dirty {
+				flush()
+			}
+			continue
 		case reply = <-replies:
 			running--
-			if reply.job.source.sel == nil {
+			if reply.job.library.BaseURL != "" {
+				r.librariesDone++
+			} else if reply.job.source.sel == nil {
 				loading--
+				r.loaded++
+			} else {
+				r.done++
 			}
 		case <-budget.Done():
 			if ctx.Err() != nil {
@@ -208,23 +281,34 @@ func (p vodProfile) search(ctx context.Context, st tvbox.State, word string) (*v
 		}
 		if reply.err != nil {
 			r.failed++
-			continue
-		}
-		if reply.job.source.sel == nil {
+		} else if reply.job.library.BaseURL != "" {
+			r.files = append(r.files, reply.files...)
+		} else if reply.job.source.sel == nil {
+			r.total += len(reply.sites)
 			r.skipped += reply.skipped
 			// Round-robin across subscriptions instead of exhausting the first depot.
 			sites = append(sites, reply.sites...)
 			slices.SortStableFunc(sites, func(a, b vodSearchJob) int { return a.order%vodSearchSites - b.order%vodSearchSites })
-			continue
+		} else {
+			r.completed++
+			if len(reply.items) > 0 {
+				results = append(results, reply)
+			}
 		}
-		r.completed++
-		if len(reply.items) > 0 {
-			results = append(results, reply)
+		dirty = true
+		if update != nil && (tick == nil || !shown && len(results)+len(r.files) > 0) {
+			flush()
 		}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	return r.snapshot(results, word), nil
+}
+
+func (r vodSearchResult) snapshot(results []vodSearchReply, word string) *vodSearchResult {
+	r.sources = make(map[string]vodSource, len(results))
+	r.files = slices.Clone(r.files)
 	slices.SortFunc(results, func(a, b vodSearchReply) int { return a.job.order - b.job.order })
 	var items []searchResult
 	for _, reply := range results {
@@ -233,11 +317,22 @@ func (p vodProfile) search(ctx context.Context, st tvbox.State, word string) (*v
 	}
 	r.groups = aggregateSearchGroups(items)
 	rankTVBoxGroups(r.groups, word)
-	return r, nil
+	return &r
+}
+
+func (r *vodSearchResult) progress() string {
+	s := fmt.Sprintf("订阅 %d/%d · 站点 %d/%d", r.loaded, r.subscriptions, r.done, r.total)
+	if r.libraries > 0 {
+		s += fmt.Sprintf(" · 媒体库 %d/%d", r.librariesDone, r.libraries)
+	}
+	return s
 }
 
 func (r *vodSearchResult) summary() string {
 	summary := fmt.Sprintf("%d 部影片 · 已搜索 %d 个站点", len(r.groups), r.completed)
+	if r.libraries > 0 {
+		summary += fmt.Sprintf(" · %d 个媒体库文件", len(r.files))
+	}
 	if r.failed > 0 {
 		summary += fmt.Sprintf(" · %d 项失败", r.failed)
 	}

@@ -45,6 +45,8 @@ func (p vodProfile) siteReader(site tvbox.Site) *tvbox.Client {
 }
 
 type vodPage struct {
+	parent            *vodPage
+	folder            string
 	site              tvbox.Site
 	grant             *cmsSite
 	homeIssue         string
@@ -158,13 +160,7 @@ func (m *vodManager) catalog(sel *vodSelection) {
 		if skipped := sel.cfg.Diag.TotalSites - len(sel.cfg.Sites); skipped > 0 {
 			ui.Text(fmt.Sprintf("已跳过 %d 个隐藏或不支持的站点", skipped)).Style(mutedStyle)
 		}
-		vodRows(sel.cfg.Sites, func(site tvbox.Site) {
-			label := site.Name + " · " + vodSiteLabel(site)
-			if active == site.Key {
-				label = "上次使用 · " + label
-			}
-			ui.Button(label).Style(touchStyle).Disabled(t.busy).OnClick(func() { load(vodPage{site: site, page: 1}) })
-		})
+		m.siteList(sel.cfg.Sites, active, load)
 	})
 }
 
@@ -545,6 +541,38 @@ func (m *vodManager) vodItems(p *vodPage, query *ui.Signal[string], busy *ui.Sig
 		ui.Button("搜索影片").Style(touchStyle).Disabled(busy).OnClick(func() { search(query.Peek()) })
 	}
 	strip := func(body func()) { ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Overflow(s.ScrollX)).Children(body) }
+	if p.parent != nil {
+		var trail []*vodPage
+		for at := p; at != nil; at = at.parent {
+			trail = append(trail, at)
+		}
+		slices.Reverse(trail)
+		back := func(at *vodPage) { query.Set(at.keyword); load(*at) }
+		strip(func() {
+			ui.Button("返回上一级").Style(touchStyle).Disabled(busy).OnClick(func() { back(p.parent) })
+			for _, at := range trail {
+				label := at.folder
+				if at.parent == nil {
+					label = "推荐"
+					if at.keyword != "" {
+						label = "搜索 · " + at.keyword
+					} else {
+						for _, cat := range at.categories {
+							if cat.ID == at.category {
+								label = cat.Name
+								break
+							}
+						}
+					}
+				}
+				if at == p {
+					ui.Text(label).Style(titleStyle)
+					continue
+				}
+				ui.Button(label + " ›").Style(touchStyle).Disabled(busy).OnClick(func() { back(at) })
+			}
+		})
+	}
 	strip(func() {
 		ui.Button("推荐").Style(touchStyle).Disabled(busy).OnClick(func() { load(fresh()) })
 		for _, cat := range p.categories[:min(100, len(p.categories))] {
@@ -565,6 +593,7 @@ func (m *vodManager) vodItems(p *vodPage, query *ui.Signal[string], busy *ui.Sig
 					ui.Button(opt.Name).Style(touchStyle, s.When(p.filters[f.Key] == opt.Value, s.TextColor(s.Palette.Accent))).Disabled(busy).OnClick(func() {
 						q := fresh()
 						q.category = p.category
+						q.parent, q.folder = p.parent, p.folder
 						q.filters = map[string]string{}
 						maps.Copy(q.filters, p.filters)
 						q.filters[f.Key] = opt.Value
@@ -600,6 +629,10 @@ func (m *vodManager) vodItems(p *vodPage, query *ui.Signal[string], busy *ui.Sig
 			switch {
 			case v.Folder:
 				q := fresh()
+				// Keep the request, not the posters and results of every visited page.
+				parent := *p
+				parent.items = nil
+				q.parent, q.folder = &parent, v.Title
 				q.category = v.ID
 				load(q)
 			case v.SearchOnly():

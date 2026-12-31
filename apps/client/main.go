@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -51,6 +52,8 @@ type app struct {
 	episodeHistory  *episodeHistory
 	vodWatch        vodWatchCache
 	vodNav          vodNavigation
+	searchWrite     <-chan struct{}
+	searchShelf     *ui.Signal[*tvbox.State]
 	vodQueue        *vodQueue
 	pip             *phonePip
 	loginBackground *ui.Signal[string]
@@ -220,6 +223,7 @@ func (a *app) fullscreenBackShortcut(platform string) {
 func (a *app) signedInRoutes() {
 	ui.OnCleanup(func() {
 		a.vodNav = vodNavigation{}
+		a.searchShelf = nil
 		if a.vodQueue != nil {
 			a.vodQueue.close()
 			a.vodQueue = nil
@@ -401,7 +405,15 @@ func (a *app) signedInRoutes() {
 			r.Title("播放")
 			a.playPage(r)
 		case r.Match("/tvbox-library"):
-			a.subpage("远程媒体库", a.boxLibrary)
+			a.subpage("远程媒体库", func() {
+				ui.Dynamic(func() {
+					var hit *vodFileHit
+					if e := a.vodNav.find(r.Query("file")); e != nil {
+						hit = e.file
+					}
+					a.libraryBrowserFor(false, hit)
+				})
+			})
 		case r.Match("/tvbox-browse"), r.Match("/tvbox-vod"):
 			browse := func() { ui.Dynamic(func() { a.sourceBrowser(r.Query("local") != "" || r.Path() == "/tvbox-vod") }) }
 			if runtime.GOOS == "android" {

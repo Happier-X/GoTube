@@ -16,6 +16,7 @@ import (
 // Only an opaque page number enters navigation. Source configs, plugin IDs,
 // search text and playback URLs stay within the signed-in session.
 type vodPageEntry struct {
+	file           *vodFileHit
 	key, query     string
 	hit            vodHit
 	alternatives   []vodHit
@@ -332,74 +333,140 @@ func (a *app) localSourceAction(d *searchResult) {
 }
 
 func (a *app) subscriptionSearch(query *ui.Signal[string], auto bool) {
-	dir := vodProfileDir(a.store, a.api.base, a.username.Peek())
-	if dir == "" {
+	t := a.task()
+	shelf := a.newSearchShelf(t)
+	if shelf == nil {
 		ui.Text("本机存储不可用").Style(dangerStyle)
 		return
 	}
-	t := a.task()
+	dir := vodProfileDir(a.store, a.api.base, a.username.Peek())
 	m := &vodManager{task: t, profile: vodProfile{dir: dir, http: newCMSHTTP(), api: a.api}}
 	ui.OnCleanup(m.profile.http.CloseIdleConnections)
+	view := ui.Current()
 	submitted := ui.NewSignal("")
 	results := ui.NewSignalFunc([]searchResult(nil), nil)
+	files := ui.NewSignalFunc([]vodFileHit(nil), nil)
 	searched := ui.NewSignal(false)
+	chosen := ui.NewSignal[*searchGroup](nil)
 	var reply *vodSearchResult
-	clear := func() { submitted.Set(""); results.Set(nil); searched.Set(false); t.status.Set(""); reply = nil }
+	var current context.Context
+	stop := func() {
+		if m.cancel != nil {
+			m.cancel()
+			m.cancel = nil
+		}
+		current = nil
+		t.busy.Set(false)
+	}
+	clear := func() {
+		stop()
+		chosen.Set(nil)
+		submitted.Set("")
+		results.Set(nil)
+		files.Set(nil)
+		searched.Set(false)
+		t.status.Set("")
+		reply = nil
+	}
 	submit := func() {
-		if t.busy.Peek() || t.ctx.Err() != nil {
+		if t.ctx.Err() != nil {
 			return
 		}
 		word := normalizeSearchQuery(query.Peek())
-		if word == "" {
-			t.status.Set("请输入片名")
+		if word == "" || len(word) > 512 {
+			t.status.Set("请输入有效的搜索关键词")
 			return
 		}
 		clear()
+		ctx, cancel := context.WithCancel(t.ctx)
+		current, m.cancel = ctx, cancel
 		submitted.Set(word)
-		m.run(20*time.Second, func(ctx context.Context) (func(), error) {
-			st := tvbox.NewStore(m.profile.dir).LoadState()
-			res, err := m.profile.search(ctx, st, word)
-			if err != nil {
-				return nil, err
+		t.busy.Set(true)
+		t.status.Set("正在读取本机订阅…")
+		shelf.change(func(store *tvbox.Store) error { _, err := store.AddSearchHistory(word); return err }, func(st tvbox.State) {
+			if ctx.Err() != nil || current != ctx {
+				return
 			}
-			var items []searchResult
-			for _, g := range res.groups {
-				items = append(items, g.items...)
+			publish := func(res *vodSearchResult, err error, final bool) {
+				view.Post(func() {
+					if current != ctx || ctx.Err() != nil || a.api != m.profile.api {
+						return
+					}
+					if final {
+						stop()
+					}
+					if err != nil {
+						t.status.Set(err.Error())
+						return
+					}
+					// A progress-only update must not reset an open source list.
+					if reply == nil || len(reply.sources) != len(res.sources) {
+						var items []searchResult
+						for _, g := range res.groups {
+							items = append(items, g.items...)
+						}
+						results.Set(mergeSearchResults(nil, items))
+					}
+					if reply == nil || len(reply.files) != len(res.files) {
+						files.Set(res.files)
+					}
+					reply = res
+					if final {
+						searched.Set(len(res.files) == 0 || len(res.groups) > 0)
+						t.status.Set(res.summary())
+					} else {
+						t.status.Set(res.progress())
+					}
+				})
 			}
-			return func() { reply = res; results.Set(items); searched.Set(true); t.status.Set(res.summary()) }, nil
+			go func() {
+				subs := tvbox.NewStore(dir).LoadState()
+				res, err := m.profile.searchStream(ctx, subs, word, st.Libraries, func(r *vodSearchResult) { publish(r, nil, false) })
+				publish(res, err, true)
+			}()
 		})
 	}
 	if auto && query.Peek() != "" {
-		ui.Current().Post(submit)
+		view.Post(submit)
 	}
 	if a.mobileConfig != nil {
-		searchField(query, t.busy, submit, func() {}, clear)
+		// Submitting a new keyword replaces an in-flight search.
+		searchField(query, ui.NewSignal(false), submit, func() {}, clear)
 	} else {
 		ui.Row().Style(rowStyle).Children(func() {
-			ui.TextInput(query).Autocorrect(false).OnSubmit(submit).Label("搜索").Placeholder("搜索电影、电视剧…").Style(equalCellStyle, s.MinHeight(48))
-			ui.Show(func() bool { return query.Get() != "" }, func() {
-				ui.Button("清除").Style(touchStyle).Disabled(t.busy).OnClick(func() { query.Set(""); clear() })
-			})
-			ui.PrimaryButton("搜索").Style(touchStyle).Disabled(t.busy).OnClick(submit)
+			ui.TextInput(query).Autocorrect(false).OnSubmit(submit).Label("搜索关键词").Placeholder("搜索电影、电视剧…").Style(equalCellStyle, s.MinHeight(48))
+			ui.Show(func() bool { return query.Get() != "" || submitted.Get() != "" }, func() { ui.Button("清除").Style(touchStyle).OnClick(func() { query.Set(""); clear() }) })
+			ui.PrimaryButton("搜索").Style(touchStyle).OnClick(submit)
 		})
 	}
 	ui.ScrollView().Style(scrollBodyStyle).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+			shelf.feedback()
 			ui.Show(func() bool { return submitted.Get() == "" }, func() {
-				ui.Text("搜索本机点播订阅，仅调用已授权的插件。关键词不会写入站点搜索历史。").Style(mutedStyle)
-				ui.Button("管理点播订阅").Style(touchStyle).OnClick(func() { a.router.Push("/tvbox-browse?local=1") })
+				ui.Text("搜索本机点播订阅和已加入联搜的媒体库。关键词仅保存在本机当前账号下。").Style(mutedStyle)
+				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
+					ui.Button("管理点播订阅").Style(touchStyle).OnClick(func() { a.router.Push("/tvbox-browse?local=1") })
+					ui.Button("添加联搜媒体库").Style(touchStyle).OnClick(func() { a.router.Push("/tvbox-library") })
+				})
+				shelf.controls(func(q string) { query.Set(q); submit() })
 			})
 			ui.Show(func() bool { return t.status.Get() != "" }, func() { ui.Text(t.status).Style(mutedStyle) })
 			ui.Show(t.busy, func() {
-				ui.Button("取消操作").Style(touchStyle).OnClick(func() {
-					if m.cancel != nil {
-						m.cancel()
-					}
+				ui.Button("停止搜索").Style(touchStyle).OnClick(func() { stop(); t.status.Set("已停止，保留已返回的结果") })
+			})
+			ui.Dynamic(func() {
+				hits := files.Get()
+				if len(hits) == 0 {
+					return
+				}
+				ui.Textf("媒体库文件 · %d", len(hits)).Style(titleStyle)
+				vodRows(hits, func(hit vodFileHit) {
+					ui.Button(hit.entry.Name + " · " + hit.lib.Name).Style(touchStyle).OnClick(func() { a.router.Push("/tvbox-library?file=" + a.vodNav.push(vodPageEntry{file: &hit})) })
 				})
 			})
 			a.resultPanel(submitted, results, t.busy, searched, func() { query.Set(submitted.Peek()); submit() }, func(groups []searchGroup) {
 				if reply != nil {
-					m.resultCards(groups, reply, a.openLocalFilm)
+					m.searchCards(groups, reply, chosen, a.openLocalFilm)
 				}
 			})
 		})
@@ -407,9 +474,17 @@ func (a *app) subscriptionSearch(query *ui.Signal[string], auto bool) {
 }
 
 func (m *vodManager) resultCards(groups []searchGroup, r *vodSearchResult, open func(vodHit, []vodHit)) {
-	chosen := ui.NewSignal[*searchGroup](nil)
+	m.searchCards(groups, r, ui.NewSignal[*searchGroup](nil), open)
+}
+func (m *vodManager) searchCards(groups []searchGroup, r *vodSearchResult, chosen *ui.Signal[*searchGroup], open func(vodHit, []vodHit)) {
 	ui.Dynamic(func() {
-		if group := chosen.Get(); group != nil {
+		var group *searchGroup
+		if selected := chosen.Get(); selected != nil {
+			if i := slices.IndexFunc(groups, func(g searchGroup) bool { return g.key == selected.key }); i >= 0 {
+				group = &groups[i]
+			}
+		}
+		if group != nil {
 			ui.Button("返回搜索结果").Style(touchStyle).OnClick(func() { chosen.Set(nil) })
 			ui.Text(group.items[0].Title).Style(titleStyle)
 			hits := r.hits(*group)
