@@ -88,20 +88,24 @@ func depotLabel(d tvbox.Depot) string {
 }
 
 func liveDepots(p *libraryPage, busy *ui.Signal[bool], choose func(libraryPage)) {
-	if len(p.depots) == 0 {
+	depotPicker(p.depots, p.depotURL, p.switched, busy, func(url string) { choose(p.reloadLive(url)) })
+}
+
+func depotPicker(depots []tvbox.Depot, active string, switched bool, busy *ui.Signal[bool], choose func(string)) {
+	if len(depots) == 0 {
 		return
 	}
-	for _, d := range p.depots {
-		if d.URL == p.depotURL {
+	for _, d := range depots {
+		if d.URL == active {
 			prefix := "当前仓库 · "
-			if p.switched {
+			if switched {
 				prefix = "已自动切换至 "
 			}
 			ui.Text(prefix + depotLabel(d)).Style(mutedStyle)
 			break
 		}
 	}
-	if len(p.depots) < 2 {
+	if len(depots) < 2 {
 		return
 	}
 	open := ui.NewSignal(false)
@@ -114,14 +118,14 @@ func liveDepots(p *libraryPage, busy *ui.Signal[bool], choose func(libraryPage))
 	ui.Show(open, func() {
 		limit := ui.NewSignal(50)
 		ui.Dynamic(func() {
-			count := min(limit.Get(), len(p.depots))
-			for i, d := range p.depots[:count] {
+			count := min(limit.Get(), len(depots))
+			for i, d := range depots[:count] {
 				label := fmt.Sprintf("%d · %s", i+1, depotLabel(d))
-				ui.Button(label).Style(touchStyle).Disabled(func() bool { return busy.Get() || d.URL == p.depotURL }).OnClick(func() {
-					choose(p.reloadLive(d.URL))
+				ui.Button(label).Style(touchStyle).Disabled(func() bool { return busy.Get() || d.URL == active }).OnClick(func() {
+					choose(d.URL)
 				})
 			}
-			if count < len(p.depots) {
+			if count < len(depots) {
 				ui.Button("显示更多仓库").Style(touchStyle).OnClick(func() { limit.Set(limit.Peek() + 50) })
 			}
 		})

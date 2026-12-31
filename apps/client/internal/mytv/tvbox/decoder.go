@@ -49,8 +49,9 @@ func (e *depotError) Unwrap() error { return e.err }
 
 type configLoader struct {
 	*Client
-	anonymous bool
-	live      *LivePolicy
+	anonymous  bool
+	live       *LivePolicy
+	vodAllowed func(string) bool
 }
 
 // LoadConfig retains the anonymous source client's HTTP fallback for legacy
@@ -209,6 +210,32 @@ func fixRelativeRefs(base, data string) string {
 // parseConfig parses decoded config text fetched from finalURL (empty for
 // pasted text, where relative references stay as written).
 func (c configLoader) parseConfig(ctx context.Context, text, subURL, finalURL, depotURL, customUA string, depth int, allowLocal bool) (*LoadedConfig, error) {
+	cfg, err := c.decodeConfig(ctx, text, subURL, finalURL, depotURL, customUA, depth, allowLocal)
+	if err != nil || c.vodAllowed == nil {
+		return cfg, err
+	}
+	// Reject unusable leaves inside the depot loop, before choosing a warehouse.
+	if len(cfg.Depots) == 0 {
+		cfg.Sites = slices.DeleteFunc(cfg.Sites, func(site Site) bool {
+			return (site.Type != SiteCMSJSON && site.Type != SiteCMSXML) || !c.vodAllowed(site.API)
+		})
+		if len(cfg.Sites) == 0 {
+			return nil, ErrEmptySubscription
+		}
+		cfg.Diag.SupportedSites = len(cfg.Sites)
+		cfg.Lives, cfg.Parses = nil, nil
+	}
+	return cfg, nil
+}
+
+func (c configLoader) decodeConfig(ctx context.Context, text, subURL, finalURL, depotURL, customUA string, depth int, allowLocal bool) (*LoadedConfig, error) {
+	if c.vodAllowed != nil && finalURL != "" && strings.HasPrefix(text, "<") && strings.Contains(text, "<rss") {
+		site := Site{Key: "xml", Name: bareSiteName(SiteCMSXML, finalURL), Type: SiteCMSXML, API: finalURL, Searchable: 1, Filterable: 1, Changeable: 1}
+		if r, err := parseXMLResult(site, []byte(text)); err == nil && (len(r.classes) > 0 || len(r.items) > 0) {
+			return &LoadedConfig{SourceURL: finalURL, Sites: []Site{site}, Diag: LoadDiagnostics{TotalSites: 1, SupportedSites: 1}}, nil
+		}
+		return nil, ErrNotSubscription
+	}
 	var defaultLiveHeaders map[string]string
 	if customUA != "" {
 		defaultLiveHeaders = map[string]string{"User-Agent": customUA}
@@ -231,6 +258,9 @@ func (c configLoader) parseConfig(ctx context.Context, text, subURL, finalURL, d
 	case strings.HasPrefix(text, "{"):
 		if err := json.Unmarshal([]byte(stripJSONComments(text)), &rc); err != nil {
 			return nil, fmt.Errorf("tvbox: subscription is not valid TVBox JSON: %w", err)
+		}
+		if c.vodAllowed != nil {
+			inferSiteTypes(rc.Sites)
 		}
 	case strings.HasPrefix(text, "["):
 		if err := json.Unmarshal([]byte(stripJSONComments(text)), &rc.Sites); err != nil {
@@ -275,7 +305,7 @@ func (c configLoader) parseConfig(ctx context.Context, text, subURL, finalURL, d
 		return cfg, nil
 	}
 
-	spiders := c.companionReady()
+	spiders := c.vodAllowed == nil && c.companionReady()
 	localDir := ""
 	if allowLocal && finalURL != "" {
 		localDir = filepath.Dir(localPath(finalURL))
@@ -374,7 +404,7 @@ func (c configLoader) loadDepots(ctx context.Context, entries []rawDepot, finalU
 		if isUNCPath(u) || isUNCPath(resolved) {
 			continue
 		}
-		if (!childAllowLocal && !isHTTP(resolved)) || (c.live != nil && !c.live.AllowList(resolved)) {
+		if (!childAllowLocal && !isHTTP(resolved)) || (c.live != nil && !c.live.AllowList(resolved)) || (c.vodAllowed != nil && !c.vodAllowed(resolved)) {
 			continue
 		}
 		depots = append(depots, Depot{Name: strings.TrimSpace(firstNonEmpty(string(d.Name), string(d.SourceName))), URL: resolved})

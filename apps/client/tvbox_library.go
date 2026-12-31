@@ -187,7 +187,7 @@ func (a *app) boxLibrary() {
 				prefs.IntroSeconds, prefs.OutroSeconds = 0, 0
 				chrome := androidPlayback{title: video.title, subtitles: ui.NewSignalFunc([]subtitleCue(nil), nil), subtitleDelay: ui.NewSignal(int64(0))}
 				if runtime.GOOS == "windows" && video.live && len(video.headers) > 0 {
-					a.playHeaderLive(video, prefs, chrome)
+					a.playHeaderMedia(video, prefs, chrome)
 				} else {
 					a.playVideoWithSettings(video.media, 0, prefs, video.live, nil, chrome, func(videoState) {})
 				}

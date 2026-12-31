@@ -1,4 +1,4 @@
-// Ported from MyDouyin ce63a428cf4f (Apache-2.0). GoTube adapted internal imports. See ../NOTICE.
+// Ported from MyDouyin ce63a428cf4f (Apache-2.0). GoTube shares the inline name with the import preview and writes atomically. See ../NOTICE.
 package tvbox
 
 import (
@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/atomicfile"
 )
 
 // ListedSubscription is one subscription a pasted text or a file names.
@@ -119,14 +121,19 @@ func listedLines(text string) []ListedSubscription {
 	return out
 }
 
+// InlineConfigStem lets the caller skip duplicates before touching the file.
+func InlineConfigStem(raw string) string {
+	sum := sha1.Sum([]byte(raw))
+	return "inline-" + hex.EncodeToString(sum[:6])
+}
+
 // SaveInlineConfig saves pasted config text, which ParseTextConfig read as
 // cfg, in dir under a content-addressed name, so pasting the same text again
 // finds the same subscription. Pasted M3U/TXT playlists and full TVBox JSON
 // objects are stored verbatim to avoid losing channel groups, logos, headers,
 // or parse rules; site lists become TVBox JSON.
 func SaveInlineConfig(dir, raw string, cfg *LoadedConfig) (string, error) {
-	sum := sha1.Sum([]byte(raw))
-	stem := "inline-" + hex.EncodeToString(sum[:6])
+	stem := InlineConfigStem(raw)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -136,7 +143,7 @@ func SaveInlineConfig(dir, raw string, cfg *LoadedConfig) (string, error) {
 	}
 	if strings.HasPrefix(raw, "{") {
 		file := filepath.Join(dir, stem+".json")
-		return file, os.WriteFile(file, []byte(raw), 0o644)
+		return file, atomicfile.Write(file, []byte(raw), 0o600)
 	}
 	doc := struct {
 		Sites  []Site       `json:"sites"`

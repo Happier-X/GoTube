@@ -22,7 +22,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *app) playHeaderLive(video *libraryPlayback, prefs settings, chrome androidPlayback) {
+func (a *app) playHeaderMedia(video *libraryPlayback, prefs settings, chrome androidPlayback) {
 	life, stop := context.WithCancel(context.Background())
 	ui.OnCleanup(stop)
 	client := newCMSHTTP()
@@ -31,11 +31,11 @@ func (a *app) playHeaderLive(video *libraryPlayback, prefs settings, chrome andr
 	client.Transport.(*http.Transport).ResponseHeaderTimeout = 12 * time.Second
 	source, err := openLiveRelay(life, client, video.media, video.headers)
 	if err != nil {
-		ui.Text("无法启动本机直播中继，请返回目录重试").Style(dangerStyle)
+		ui.Text("无法启动本机播放中继，请返回目录重试").Style(dangerStyle)
 		return
 	}
 	// The original URL passed platformMediaURLProblem before this view opened.
-	a.playResolvedMedia(source, 0, prefs, true, nil, chrome, func(videoState) {})
+	a.playResolvedMedia(source, 0, prefs, video.live, nil, chrome, func(videoState) {})
 }
 
 type liveRelay struct {

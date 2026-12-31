@@ -27,4 +27,6 @@ tvbox_live.go 通过 LoadLiveSubscription 和 LoadLive 读取 JSON 订阅、远�
 
 tvbox_subscriptions.go 按站点和账号创建独立的 tvbox.Store，复用 AddSubscriptionWithUA、SaveState 和 RemoveSubscription。只保存用户明确添加的直播订阅及当前选仓。tvbox_live_relay.go 参考同一上游版本 internal/media/proxy.go 的签名和清单重写逻辑。Windows 直播和 MKV 共用 media.ServeLocal 的回环地址、来源校验和播放结束清理机制。
 
+tvbox_vod_store.go 参考上游 internal/core/tvbox_import_1514.go 和 mode_tvbox_sources.go，复用 ListSubscriptions、SaveInlineConfig、Store 和 loadDepots。校验批次期间只更新内存副本，最终一次保存。每个账号的本机点播配置独立于直播。tvbox_vod_catalog.go 使用上游 Home、Category、Search、Detail 和 PickDefaultRoute，网络只允许向选中的公网 HTTPS CMS 接口发送匿名 GET。外部插件、T4、解析服务和站点登录信息不进入本机点播请求。
+
 在 apps/client 执行 `go test ./...`。用 `go test -v ./internal/mytv/tvbox` 查看当前平台跳过的伴侣、Java 和 unidbg 相关测试。

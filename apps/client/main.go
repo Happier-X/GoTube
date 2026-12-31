@@ -369,6 +369,8 @@ func (a *app) signedInRoutes() {
 		case r.Match("/play/{source}/{id}/{index}") || (runtime.GOOS == "android" && r.Match("/play/{source}/{id}")):
 			r.Title("播放")
 			a.playPage(r)
+		case r.Match("/tvbox-vod"):
+			ui.Show(r.Active, func() { a.subpage("点播订阅", a.boxVOD) })
 		case r.Match("/tvbox-library"):
 			a.subpage("远程媒体库", a.boxLibrary)
 		case r.Match("/tvbox-browse"):

@@ -86,6 +86,23 @@ func NewLibraryReader(api *http.Client) *Client {
 	return &Client{api: api}
 }
 
+// LoadVODSubscription keeps local VOD imports isolated from saved account,
+// script and companion state. Inline text never enables local file resolution.
+func (c *Client) LoadVODSubscription(ctx context.Context, sub Subscription, depot, inline string, allow func(string) bool) (*LoadedConfig, error) {
+	if allow == nil {
+		return nil, ErrEmptySubscription
+	}
+	loader := configLoader{Client: c, vodAllowed: allow}
+	if inline != "" {
+		text := strings.TrimSpace(decodeConfigText(inline))
+		return loader.parseConfig(ctx, text, "", "", depot, "", 0, false)
+	}
+	if !isHTTP(sub.URL) || !allow(sub.URL) {
+		return nil, ErrEmptySubscription
+	}
+	return loader.loadConfig(ctx, sub.URL, depot, strings.TrimSpace(sub.UserAgent), 0, false)
+}
+
 // LivePolicy separates configuration and playlist URLs from stream URLs.
 type LivePolicy struct {
 	AllowList    func(string) bool
