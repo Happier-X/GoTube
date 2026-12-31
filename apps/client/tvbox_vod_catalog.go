@@ -130,10 +130,48 @@ func vodEpisode(ctx context.Context, site tvbox.Site, ep tvbox.Episode, base str
 func (m *vodManager) catalog(sel *vodSelection) {
 	t := m.task
 	page := ui.NewSignal[*vodPage](nil)
+	query := ui.NewSignal("")
+	load := func(q vodPage) {
+		m.run(20*time.Second, func(ctx context.Context) (func(), error) {
+			next, err := m.profile.browse(ctx, sel, q)
+			return func() {
+				st := *m.state.Peek()
+				st.ActiveSiteKey = next.site.Key
+				m.state.Set(&st)
+				page.Set(next)
+			}, err
+		})
+	}
+
+	ui.Dynamic(func() {
+		current := page.Get()
+		active := m.state.Get().ActiveSiteKey
+		if current != nil {
+			ui.Button("切换站点").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); query.Set(""); page.Set(nil) })
+			m.vodItems(current, query, t.busy, load, func(v tvbox.Vod) { t.a.openLocalFilm(vodHit{vodSource{sel, *current}, vodIdentity(v)}, nil) })
+			return
+		}
+		ui.Button("返回订阅管理").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.selection.Set(nil) })
+		ui.Text(sel.sub.Name).Style(titleStyle)
+		ui.Button("刷新订阅").Style(touchStyle).Disabled(t.busy).OnClick(func() { m.selectSub(sel.sub, sel.cfg.ActiveDepot) })
+		depotPicker(sel.cfg.Depots, sel.cfg.ActiveDepot, sel.switched, t.busy, func(depot string) { m.selectSub(sel.sub, depot) })
+		if skipped := sel.cfg.Diag.TotalSites - len(sel.cfg.Sites); skipped > 0 {
+			ui.Text(fmt.Sprintf("已跳过 %d 个隐藏或不支持的站点", skipped)).Style(mutedStyle)
+		}
+		vodRows(sel.cfg.Sites, func(site tvbox.Site) {
+			label := site.Name + " · " + vodSiteLabel(site)
+			if active == site.Key {
+				label = "上次使用 · " + label
+			}
+			ui.Button(label).Style(touchStyle).Disabled(t.busy).OnClick(func() { load(vodPage{site: site, page: 1}) })
+		})
+	})
+}
+
+func (m *vodManager) filmPage(entry *vodPageEntry) {
+	t := m.task
 	detail := ui.NewSignal[*vodFilm](nil)
-	search := vodSearchView{ui.NewSignal(""), ui.NewSignal[*vodSearchResult](nil), ui.NewSignal[*searchGroup](nil)}
 	video := ui.NewSignal[*libraryPlayback](nil)
-	showDownloads := ui.NewSignal(false)
 	share := ui.NewSignal(driveShare{})
 	driveFile := ui.NewSignal("")
 	route := ui.NewSignal(0)
@@ -154,22 +192,6 @@ func (m *vodManager) catalog(sel *vodSelection) {
 	})
 	var cursor vodCursor
 	view := ui.Current()
-	shelf := ""
-	if m.shelf != nil {
-		shelf = m.shelf.Peek()
-	}
-	query := ui.NewSignal("")
-	load := func(q vodPage) {
-		m.run(20*time.Second, func(ctx context.Context) (func(), error) {
-			next, err := m.profile.browse(ctx, sel, q)
-			return func() {
-				st := *m.state.Peek()
-				st.ActiveSiteKey = next.site.Key
-				m.state.Set(&st)
-				page.Set(next)
-			}, err
-		})
-	}
 	advance := func(start func() *vodRecovery) {
 		base := t.a.api.base
 		session := recovery
@@ -203,6 +225,7 @@ func (m *vodManager) catalog(sel *vodSelection) {
 			return
 		}
 		cursor = c
+		detail.Set(c.film)
 		video.Set(nil)
 		route.Set(c.route)
 		ep, flag := c.episode(), c.line().Flag
@@ -233,9 +256,7 @@ func (m *vodManager) catalog(sel *vodSelection) {
 		})
 	}
 	openFilm := func(fetch func(context.Context) (*vodFilm, error), continueNow bool) {
-		store := t.a.store
 		m.run(25*time.Second, func(ctx context.Context) (func(), error) {
-			settings := store.loadSettings()
 			d, err := fetch(ctx)
 			if err != nil {
 				return nil, err
@@ -247,7 +268,7 @@ func (m *vodManager) catalog(sel *vodSelection) {
 				if ctx.Err() != nil {
 					return
 				}
-				prefs = settings
+				prefs = m.prefs
 				detail.Set(d)
 				h, ok := m.history(d.bookmark())
 				route.Set(tvbox.PickDefaultRoute(d.detail.Routes, h.RouteFlag))
@@ -261,7 +282,7 @@ func (m *vodManager) catalog(sel *vodSelection) {
 						t.status.Set("原分集已变化，请重新选集")
 					}
 				}
-				if shelf == vodFollowing && !continueNow {
+				if entry.follow && !continueNow {
 					if tracked := m.following.Peek().routeFor(d); tracked >= 0 {
 						route.Set(tracked)
 					}
@@ -269,33 +290,41 @@ func (m *vodManager) catalog(sel *vodSelection) {
 			}, nil
 		})
 	}
-	showDetail := func(h vodHit, alternatives []vodHit) {
-		openFilm(func(ctx context.Context) (*vodFilm, error) {
-			d, err := m.profile.film(ctx, h)
-			if err == nil {
-				d.alternatives = alternatives
-			}
-			return d, err
-		}, false)
-	}
-	openSaved := func(ref tvbox.FavoriteEntry, continueNow bool) {
-		st := *m.state.Peek()
-		openFilm(func(ctx context.Context) (*vodFilm, error) { return m.profile.reopen(ctx, st, ref) }, continueNow)
-	}
-	if m.resumeRef != nil {
-		ref := *m.resumeRef
-		m.resumeRef = nil
-		view.Post(func() {
-			if t.ctx.Err() == nil && m.shelf.Peek() == vodHistory {
-				openSaved(ref, true)
-			}
-		})
-	}
-	ui.Dynamic(func() {
-		if showDownloads.Get() {
-			m.downloads(func() { showDownloads.Set(false) })
+	launch := func() {
+		if t.ctx.Err() != nil {
 			return
 		}
+		st := *m.state.Peek()
+		if entry.cursor.film != nil {
+			c := entry.cursor
+			if !c.film.hit.available(st) {
+				t.status.Set(errWatchSource.Error())
+				return
+			}
+			film := *c.film
+			film.alternatives = activeVODHits(st, film.alternatives)
+			c.film = &film
+			prefs = m.prefs
+			play(c, entry.at)
+			return
+		}
+		openFilm(func(ctx context.Context) (*vodFilm, error) {
+			if entry.saved.VodID != "" {
+				return m.profile.reopen(ctx, st, entry.saved)
+			}
+			h := entry.hit
+			if !h.available(st) {
+				return nil, errWatchSource
+			}
+			d, err := m.profile.film(ctx, h)
+			if err == nil {
+				d.alternatives = activeVODHits(st, entry.alternatives)
+			}
+			return d, err
+		}, entry.resume)
+	}
+	view.Post(launch)
+	ui.Dynamic(func() {
 		if path := driveFile.Get(); path != "" {
 			t.a.selectedDrivePlayer(driveFile, path, "返回选集")
 			return
@@ -366,6 +395,7 @@ func (m *vodManager) catalog(sel *vodSelection) {
 					})
 				}
 			}
+			picker := m.playerPicker(playing, line, &chrome, play)
 			selected := ui.NewSignal(v.media)
 			castSource := selected
 			if len(v.headers) > 0 {
@@ -375,76 +405,88 @@ func (m *vodManager) catalog(sel *vodSelection) {
 				if runtime.GOOS == "windows" && len(v.headers) > 0 {
 					t.a.playHeaderMediaAt(v, prefs, chrome, resume, save)
 				} else {
-					t.a.playVideoWithSettings(selected.Get(), resume, prefs, false, nil, chrome, save)
+					t.a.playVideoWithSettings(selected.Get(), resume, prefs, false, func() { picker.show(false) }, chrome, save)
 				}
 			})
-			ui.Show(func() bool { return !t.a.fullscreen.Get() }, func() {
-				vodScroll(func() {
-					ui.Button("返回选集").Style(touchStyle).Disabled(t.busy).OnClick(func() { video.Set(nil) })
-					ui.Text(line.source.sel.sub.Name + " · " + line.source.page.site.Name + " · " + line.flag).Style(mutedStyle)
-					ui.Text(playing.film.hit.item.Title + " · " + playing.episode().Name).Style(titleStyle)
-					ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
-						if hasPrev {
-							ui.Button("上一集").Style(touchStyle).Disabled(t.busy).OnClick(func() {
-								if active() {
-									play(prev, 0)
-								}
-							})
-						}
-						if hasNext {
-							ui.Button("下一集").Style(touchStyle).Disabled(t.busy).OnClick(chrome.nextEpisode)
-						}
+			back := func() {
+				if entry.cursor.film != nil && playing.film.hit.source.sel == entry.cursor.film.hit.source.sel {
+					t.a.androidBack()
+					return
+				}
+				video.Set(nil)
+			}
+			tools := func() {
+				m.skipButtons(ref, global, chrome.vodSkip)
+				if m.queue != nil && playing.film.bookmark().VodID != "" && line.source.sel == playing.film.hit.source.sel && line.flag == playing.line().Flag {
+					ui.Button("缓存本集").Style(touchStyle).Disabled(t.busy).OnClick(func() { m.queueRange(playing, playing.index+1, recovery.resolver.qualityLabel()) })
+				}
+				t.feedback()
+				m.qualityButtons(recovery, video)
+				if len(v.headers) == 0 {
+					t.a.variantPicker(v.media, selected, true)
+				}
+				lookup := playing.lookup()
+				m.commentTools(comments, lookup, v.danmaku)
+				if runtime.GOOS == "android" {
+					t.a.audioButton()
+				}
+				t.a.subtitleTools(chrome.subtitles, chrome.subtitleDelay, nil, v.tracks, lookup)
+				title := strings.TrimSpace(lookup.Title + " · " + watchText(playing.episode().Name))
+				t.a.castPanel(castSource, title, cast.target, cast, chrome.quality)
+				if runtime.GOOS == "windows" && len(v.headers) == 0 {
+					t.a.externalPlayers(selected.Peek(), v.title)
+				}
+			}
+			picker.render(m, ref, tools, back)
+			if runtime.GOOS != "android" {
+				ui.Show(func() bool { return !t.a.fullscreen.Get() }, func() {
+					vodScroll(func() {
+						ui.Text(line.source.sel.sub.Name + " · " + line.source.page.site.Name + " · " + line.flag).Style(mutedStyle)
+						ui.Text(playing.film.hit.item.Title + " · " + playing.episode().Name).Style(titleStyle)
+						ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
+							if hasPrev {
+								ui.Button("上一集").Style(touchStyle).Disabled(t.busy).OnClick(func() {
+									if active() {
+										play(prev, 0)
+									}
+								})
+							}
+							ui.PrimaryButton("选集 / 换源").Style(touchStyle).OnClick(func() { picker.show(false) })
+							if hasNext {
+								ui.Button("下一集").Style(touchStyle).Disabled(t.busy).OnClick(chrome.nextEpisode)
+							}
+						})
+						m.favoriteButton(ref)
+
+						tools()
 					})
-					m.favoriteButton(ref)
-					m.skipButtons(ref, global, chrome.vodSkip)
-					if m.queue != nil && playing.film.bookmark().VodID != "" && line.source.sel == playing.film.hit.source.sel && line.flag == playing.line().Flag {
-						ui.Button("缓存本集").Style(touchStyle).Disabled(t.busy).OnClick(func() { m.queueRange(playing, playing.index+1, recovery.resolver.qualityLabel()) })
-					}
-					t.feedback()
-					m.qualityButtons(recovery, video)
-					if len(v.headers) == 0 {
-						t.a.variantPicker(v.media, selected, true)
-					}
-					lookup := playing.lookup()
-					m.commentTools(comments, lookup, v.danmaku)
-					if runtime.GOOS == "android" {
-						t.a.audioButton()
-					}
-					t.a.subtitleTools(chrome.subtitles, chrome.subtitleDelay, nil, v.tracks, lookup)
-					title := strings.TrimSpace(lookup.Title + " · " + watchText(playing.episode().Name))
-					t.a.castPanel(castSource, title, cast.target, cast, chrome.quality)
 				})
-			})
+			}
 			return
 		}
-		current, d := page.Get(), detail.Get()
-		active := m.state.Get().ActiveSiteKey
+		d := detail.Get()
+		if runtime.GOOS == "android" && (entry.cursor.film != nil || entry.resume) {
+			t.a.androidPlaybackLoadingHeader(nil)
+		}
 		vodScroll(func() {
-			t.feedback()
-			ui.Show(t.busy, func() {
-				ui.Button("取消操作").Style(touchStyle).OnClick(func() {
-					if m.cancel != nil {
-						m.cancel()
-					}
-				})
-			})
+			m.feedback()
 			if d != nil {
-				back := "返回影片列表"
-				if sel == nil {
-					back = "返回片源列表"
-				}
-				if shelf != "" {
-					back = "返回" + shelf
-				}
-				ui.Button(back).Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); share.Set(driveShare{}); recovery = nil; detail.Set(nil) })
 				ui.Text(d.hit.source.sel.sub.Name + " · " + d.hit.source.page.site.Name).Style(mutedStyle)
-				m.filmInfo(d, prefs, showDetail)
-				m.favoriteButton(d.bookmark())
-				m.followButton(d, route)
-				m.resumeButtons(d, play)
+				m.filmInfo(d)
+				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
+					ui.Dynamic(func() {
+						i := route.Get()
+						if i >= 0 && i < len(d.detail.Routes) && len(d.detail.Routes[i].Episodes) > 0 {
+							ui.PrimaryButton("立即播放").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.a.playLocal(vodCursor{d, i, 0}, 0) })
+						}
+					})
+					m.favoriteButton(d.bookmark())
+					m.followButton(d, route)
+				})
+				m.resumeButtons(d, t.a.playLocal)
 				m.skipButtons(d.bookmark(), prefs, nil)
 				if m.queue != nil && d.bookmark().VodID != "" && len(d.detail.Routes) > 0 {
-					m.downloadButtons(d, route, showDownloads)
+					m.downloadButtons(d, route, func() { t.a.router.Push("/phone-downloads?local=1") })
 				}
 				ui.Dynamic(func() {
 					target := share.Get()
@@ -474,42 +516,18 @@ func (m *vodManager) catalog(sel *vodSelection) {
 							at = max(0, h.Position)
 						}
 					}
-					play(c, at)
+					t.a.playLocal(c, at)
 				})
+				m.filmExtras(d, prefs)
 				return
 			}
-			if shelf != "" {
-				m.watchList(shelf, openSaved)
-				return
-			}
-			if sel == nil {
-				m.searchView(search, showDetail)
-				return
-			}
-			if current != nil {
-				ui.Button("切换站点").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); query.Set(""); page.Set(nil) })
-				vodItems(current, query, t.busy, load, func(v tvbox.Vod) { showDetail(vodHit{vodSource{sel, *current}, vodIdentity(v)}, nil) })
-				return
-			}
-			ui.Button("返回订阅管理").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.selection.Set(nil) })
-			ui.Text(sel.sub.Name).Style(titleStyle)
-			ui.Button("刷新订阅").Style(touchStyle).Disabled(t.busy).OnClick(func() { m.selectSub(sel.sub, sel.cfg.ActiveDepot) })
-			depotPicker(sel.cfg.Depots, sel.cfg.ActiveDepot, sel.switched, t.busy, func(depot string) { m.selectSub(sel.sub, depot) })
-			if skipped := sel.cfg.Diag.TotalSites - len(sel.cfg.Sites); skipped > 0 {
-				ui.Text(fmt.Sprintf("已跳过 %d 个隐藏或不支持的站点", skipped)).Style(mutedStyle)
-			}
-			vodRows(sel.cfg.Sites, func(site tvbox.Site) {
-				label := site.Name + " · " + vodSiteLabel(site)
-				if active == site.Key {
-					label = "上次使用 · " + label
-				}
-				ui.Button(label).Style(touchStyle).Disabled(t.busy).OnClick(func() { load(vodPage{site: site, page: 1}) })
-			})
+
+			ui.Show(func() bool { return !t.busy.Get() }, func() { ui.Button("重新加载").Style(touchStyle).OnClick(launch) })
 		})
 	})
 }
 
-func vodItems(p *vodPage, query *ui.Signal[string], busy *ui.Signal[bool], load func(vodPage), open func(tvbox.Vod)) {
+func (m *vodManager) vodItems(p *vodPage, query *ui.Signal[string], busy *ui.Signal[bool], load func(vodPage), open func(tvbox.Vod)) {
 	ui.Text(p.site.Name).Style(titleStyle)
 	if p.homeIssue != "" {
 		ui.Text(p.homeIssue).Style(mutedStyle)
@@ -571,11 +589,14 @@ func vodItems(p *vodPage, query *ui.Signal[string], busy *ui.Signal[bool], load 
 	if len(p.items) == 0 {
 		ui.Text("暂无影片，可切换分类或搜索").Style(mutedStyle)
 	}
-	vodRows(p.items, func(v tvbox.Vod) {
-		if v.Title == "" || v.Action != "" || len(v.ID) > 8192 || (v.SearchOnly() && !p.site.CanSearch()) {
-			return
-		}
-		ui.Button(strings.TrimSpace(v.Title + "  " + v.Remarks)).Style(touchStyle).Disabled(busy).OnClick(func() {
+	items := slices.DeleteFunc(slices.Clone(p.items), func(v tvbox.Vod) bool {
+		return v.Title == "" || v.Action != "" || len(v.ID) > 8192 || v.SearchOnly() && !p.site.CanSearch()
+	})
+	localGrid(items, func(v tvbox.Vod) {
+		m.localCard(v.Title, strings.Join(compactPlaybackMeta(v.Year, v.Remarks), " · "), v.CoverURL, func() {
+			if busy.Peek() {
+				return
+			}
 			switch {
 			case v.Folder:
 				q := fresh()
@@ -617,8 +638,16 @@ func vodEpisodes(d *tvbox.VodDetail, busy *ui.Signal[bool], route *ui.Signal[int
 			ui.Text("可登录网盘官网查看文件，登录状态仅用于官网。").Style(mutedStyle)
 			login(home)
 		}
-		vodRows(r.Episodes, func(ep tvbox.Episode) {
-			ui.Button(ep.Name).Style(touchStyle).Disabled(busy).OnClick(func() { play(r.Flag, ep) })
-		})
+		item := localEpisodeData(d.Vod, r)
+		choose := func(i int) {
+			if !busy.Peek() {
+				play(r.Flag, r.Episodes[i])
+			}
+		}
+		if runtime.GOOS == "android" {
+			episodeOrder(&item, -1, choose, false)
+		} else {
+			desktopEpisodes(&item, -1, choose)
+		}
 	})
 }

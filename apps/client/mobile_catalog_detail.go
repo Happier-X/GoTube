@@ -10,6 +10,9 @@ import (
 )
 
 func catalogHeader(title, poster, year, genre, status string, info *doubanInfo) {
+	catalogHeaderContent(title, poster, year, genre, status, info, nil)
+}
+func catalogHeaderContent(title, poster, year, genre, status string, info *doubanInfo, art func()) {
 	var original, rating string
 	if info != nil {
 		original = info.Original
@@ -27,7 +30,9 @@ func catalogHeader(title, poster, year, genre, status string, info *doubanInfo) 
 	}
 	ui.Row().Style(rowStyle, s.Gap(14), s.Align(s.Center)).Children(func() {
 		ui.Box().Style(s.Width(100), s.Height(150), s.Shrink(0), s.Radius(10), s.Overflow(s.Clip), s.Background(s.Palette.Surface)).Children(func() {
-			if isAllowedPlaybackURL(poster) {
+			if art != nil {
+				art()
+			} else if isAllowedPlaybackURL(poster) {
 				netimage.Image(poster, netimage.Options{MaxSide: 360}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(10))
 			}
 		})

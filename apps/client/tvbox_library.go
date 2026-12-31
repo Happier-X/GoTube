@@ -112,6 +112,9 @@ func (p *libraryPage) fetch(ctx context.Context, httpClient *http.Client, file s
 }
 
 func (a *app) boxLibrary() {
+	a.libraryBrowser(false)
+}
+func (a *app) libraryBrowser(liveOnly bool) {
 	address, keyword := ui.NewSignal(""), ui.NewSignal("")
 	t := a.task()
 	page := ui.NewSignal[*libraryPage](nil)
@@ -227,10 +230,17 @@ func (a *app) boxLibrary() {
 					ui.Dynamic(func() {
 						p := page.Get()
 						if p == nil {
-							ui.Text("连接免登录媒体库").Style(titleStyle)
+							if liveOnly {
+								ui.Text("直播订阅").Style(titleStyle)
+							} else {
+								ui.Text("连接免登录媒体库").Style(titleStyle)
+							}
 							ui.Text("请输入受信任的公网 HTTPS 地址。请勿输入密码、令牌或带查询参数的链接。直播多仓订阅会自动尝试列表中的仓库。").Style(mutedStyle)
 							ui.TextInput(address).Placeholder("https://example.org/dav").Autocorrect(false).Style(s.Width(s.Fill))
 							for _, kind := range []tvbox.RemoteKind{tvbox.RemoteOpenList, tvbox.RemoteWebDAV, livePlaylist} {
+								if liveOnly && kind != livePlaylist {
+									continue
+								}
 								if kind == livePlaylist && !canLive {
 									continue
 								}

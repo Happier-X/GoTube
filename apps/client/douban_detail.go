@@ -300,6 +300,7 @@ func (a *app) matchCatalogSource(id string, info *ui.Signal[*doubanInfo], active
 							}
 						}
 						ui.PrimaryButton("搜索片源").Style(touchStyle).OnClick(func() { a.searchFromHome(title) })
+						a.localSourceAction(&searchResult{Title: title})
 					}
 				})
 				ui.Dynamic(func() {

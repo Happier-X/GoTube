@@ -22,12 +22,12 @@ func (m *vodManager) queueRange(c vodCursor, end int, quality string) {
 	n := m.queue.enqueue(c, end, quality)
 	m.task.status.Set(fmt.Sprintf("已加入 %d 集，跳过 %d 集（已缓存、已排队或队列已满）", n, end-c.index-n))
 }
-func (m *vodManager) downloadButtons(d *vodFilm, route *ui.Signal[int], show *ui.Signal[bool]) {
+func (m *vodManager) downloadButtons(d *vodFilm, route *ui.Signal[int], show func()) {
 	t := m.task
 	expanded := ui.NewSignal(false)
 	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 		ui.Button("批量缓存").Style(touchStyle).Disabled(t.busy).OnClick(func() { expanded.Set(!expanded.Peek()) })
-		ui.Button(vodDownloads).Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); show.Set(true) })
+		ui.Button(vodDownloads).Style(touchStyle).Disabled(t.busy).OnClick(show)
 	})
 	ui.Dynamic(func() {
 		if !expanded.Get() {
@@ -62,7 +62,7 @@ func (m *vodManager) downloadButtons(d *vodFilm, route *ui.Signal[int], show *ui
 		})
 	})
 }
-func (m *vodManager) downloads(back func()) {
+func (m *vodManager) downloads() {
 	q, t := m.queue, m.task
 	selected := ui.NewSignal[*phoneMovie](nil)
 	var files map[string]phoneMovie
@@ -87,7 +87,6 @@ func (m *vodManager) downloads(back func()) {
 			return
 		}
 		vodScroll(func() {
-			ui.Button("返回").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); back() })
 			ui.Text(vodDownloads).Style(titleStyle)
 			t.feedback()
 			ui.Dynamic(func() {

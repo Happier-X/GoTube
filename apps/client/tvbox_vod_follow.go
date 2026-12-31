@@ -206,7 +206,7 @@ func (m *vodManager) followActions(row vodFollow) {
 	})
 }
 func (m *vodManager) followList(open func(tvbox.FavoriteEntry, bool)) {
-	ui.Text("每次进入本机点播时自动检查距上次检查已满一小时的影片。仅跟踪所选线路有名称的分集。原片源失效时保留上次记录。").Style(mutedStyle)
+	ui.Text("进入本机片源或我的追剧时，自动检查上次检查已满一小时的影片。仅跟踪所选线路有名称的分集。原片源失效时保留上次记录。").Style(mutedStyle)
 	ui.Button("检查更新").Style(touchStyle).Disabled(m.checking).OnClick(func() { m.checkFollows(true) })
 	ui.Show(m.checking, func() { ui.Text("正在检查新集…").Style(mutedStyle) })
 	ui.Text(m.followStatus).Style(mutedStyle)
@@ -222,9 +222,11 @@ func (m *vodManager) followList(open func(tvbox.FavoriteEntry, bool)) {
 		sorted := slices.Clone(*rows)
 		slices.SortStableFunc(sorted, func(a, b vodFollow) int { return b.New - a.New })
 		vodRows(sorted, func(row vodFollow) {
-			ui.Button(row.Ref.Title).Style(touchStyle).Disabled(m.task.busy).OnClick(func() { open(row.Ref, false) })
-			ui.Text(row.Ref.SiteName + " · 上次检查 " + row.Checked.Local().Format("01-02 15:04")).Style(mutedStyle)
-			m.followActions(row)
+			ui.Column().Style(sectionStyle).Children(func() {
+				ui.Button(row.Ref.Title).Style(touchStyle).Disabled(m.task.busy).OnClick(func() { open(row.Ref, false) })
+				ui.Text(row.Ref.SiteName + " · 上次检查 " + row.Checked.Local().Format("01-02 15:04")).Style(mutedStyle)
+				m.followActions(row)
+			})
 		})
 	})
 }

@@ -81,6 +81,7 @@ func (a *app) cinemaTools(detail *searchResult, index int, seekStep int64, open 
 			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 					ui.Button("详情").Style(touchStyle).OnClick(func() { open.Set(false); a.openDetail(detail.Source, detail.ID) })
+					a.localSourceAction(detail)
 					ui.Show(a.fullscreen, favorite)
 					a.aiButton(detail, index+1)
 				})

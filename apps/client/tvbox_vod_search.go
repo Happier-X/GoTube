@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
 )
 
 const (
@@ -45,7 +43,7 @@ func vodIdentity(v tvbox.Vod) searchResult {
 	if err != nil {
 		id = 0
 	}
-	return searchResult{ID: v.ID, Title: v.Title, Year: v.Year, TypeName: v.TypeName, DoubanID: id}
+	return searchResult{ID: v.ID, Title: v.Title, Year: v.Year, TypeName: v.TypeName, DoubanID: id, Poster: v.CoverURL, Remarks: v.Remarks}
 }
 
 func (p vodProfile) film(ctx context.Context, h vodHit) (*vodFilm, error) {
@@ -238,60 +236,16 @@ func (p vodProfile) search(ctx context.Context, st tvbox.State, word string) (*v
 	return r, nil
 }
 
-type vodSearchView struct {
-	query  *ui.Signal[string]
-	result *ui.Signal[*vodSearchResult]
-	group  *ui.Signal[*searchGroup]
-}
-
-func (m *vodManager) searchView(view vodSearchView, open func(vodHit, []vodHit)) {
-	m.searchPanel(view, open, false)
-}
-
-func (m *vodManager) searchPanel(view vodSearchView, open func(vodHit, []vodHit), related bool) {
-	t := m.task
-	query, result, group := view.query, view.result, view.group
-	ui.Dynamic(func() {
-		r, g := result.Get(), group.Get()
-		if g != nil {
-			ui.Button("返回搜索结果").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); group.Set(nil) })
-			ui.Text(g.items[0].Title).Style(titleStyle)
-			hits := r.hits(*g)
-			vodRows(hits, func(h vodHit) {
-				ui.Button(strings.TrimSpace(h.item.SourceName + "  " + h.item.Year)).Style(touchStyle).Disabled(t.busy).OnClick(func() { open(h, hits) })
-			})
-			return
-		}
-		if !related {
-			ui.Button("返回订阅管理").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.searching.Set(false) })
-			ui.Text("跨订阅搜索").Style(titleStyle)
-			ui.Text("在当前账号保存的点播订阅中搜索，每个订阅最多查询 24 个站点。仅调用已授权的插件。").Style(mutedStyle)
-			ui.TextInput(query).Placeholder("输入影片名称").ReadOnly(t.busy).Style(s.Width(s.Fill))
-			ui.Button("搜索全部订阅").Style(primaryStyle).Disabled(t.busy).OnClick(func() {
-				word, st := query.Peek(), *m.state.Peek()
-				m.run(20*time.Second, func(ctx context.Context) (func(), error) {
-					res, err := m.profile.search(ctx, st, word)
-					return func() { result.Set(res) }, err
-				})
-			})
-		}
-		if r == nil {
-			return
-		}
-		summary := fmt.Sprintf("%d 部影片 · 已搜索 %d 个站点", len(r.groups), r.completed)
-		if r.failed > 0 {
-			summary += fmt.Sprintf(" · %d 项失败", r.failed)
-		}
-		if r.skipped > 0 {
-			summary += fmt.Sprintf(" · 跳过 %d 个站点", r.skipped)
-		}
-		if r.partial {
-			summary += " · 已超时，保留已完成结果"
-		}
-		ui.Text(summary).Style(mutedStyle)
-		vodRows(r.groups, func(g searchGroup) {
-			label := strings.TrimSpace(g.items[0].Title + "  " + g.items[0].Year)
-			ui.Button(fmt.Sprintf("%s · %d 个片源", label, len(g.items))).Style(touchStyle).Disabled(t.busy).OnClick(func() { group.Set(&g) })
-		})
-	})
+func (r *vodSearchResult) summary() string {
+	summary := fmt.Sprintf("%d 部影片 · 已搜索 %d 个站点", len(r.groups), r.completed)
+	if r.failed > 0 {
+		summary += fmt.Sprintf(" · %d 项失败", r.failed)
+	}
+	if r.skipped > 0 {
+		summary += fmt.Sprintf(" · 跳过 %d 个站点", r.skipped)
+	}
+	if r.partial {
+		summary += " · 已超时，保留已完成结果"
+	}
+	return summary
 }

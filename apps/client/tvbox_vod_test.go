@@ -236,7 +236,7 @@ func TestVODBrowseUI(t *testing.T) {
 	tt := newTestUI(t, func() {
 		ui.Column().Children(func() {
 			ui.Dynamic(func() {
-				vodItems(page.Get(), query, ui.NewSignal(false), func(next vodPage) {
+				(&vodManager{}).vodItems(page.Get(), query, ui.NewSignal(false), func(next vodPage) {
 					next.more = next.page < 2
 					next.items = []tvbox.Vod{{ID: "8", Title: "示例影片"}}
 					page.Set(&next)

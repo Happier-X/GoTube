@@ -152,38 +152,6 @@ const (
 	vodHistory   = "观看历史"
 )
 
-func (m *vodManager) watchLinks() {
-	t := m.task
-	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
-		for _, kind := range []string{vodFavorites, vodHistory} {
-			ui.Button(kind).Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.shelf.Set(kind) })
-		}
-		if m.following != nil {
-			ui.Button(func() string {
-				n := 0
-				if rows := m.following.Get(); rows != nil {
-					for _, r := range *rows {
-						if r.New > 0 {
-							n++
-						}
-					}
-				}
-				if n > 0 {
-					return fmt.Sprintf("%s · %d 部更新", vodFollowing, n)
-				}
-				return vodFollowing
-			}).Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.shelf.Set(vodFollowing) })
-		}
-	})
-	if !m.hideContinue {
-		ui.Dynamic(func() {
-			m.revision.Get()
-			if rows := m.watch.History(); len(rows) > 0 {
-				ui.Button("继续观看 · " + rows[0].Title + " · " + watchProgress(rows[0])).Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); ref := vodBookmark(rows[0]); m.resumeRef = &ref; m.shelf.Set(vodHistory) })
-			}
-		})
-	}
-}
 func watchProgress(h tvbox.HistoryEntry) string {
 	ep := firstNonempty(h.EpisodeName, fmt.Sprintf("第%d集", h.EpisodeIdx+1))
 	if watchFinished(h) {
@@ -234,10 +202,8 @@ func (m *vodManager) changeWatch(work func() error) {
 		}, nil
 	})
 }
-func (m *vodManager) watchList(kind string, open func(tvbox.FavoriteEntry, bool)) {
+func (m *vodManager) watchRows(kind string, filter *ui.Signal[string], open func(tvbox.FavoriteEntry, bool)) {
 	t := m.task
-	ui.Button("返回订阅管理").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.shelf.Set("") })
-	ui.Text(kind).Style(titleStyle)
 	ui.Text("仅保存在本机当前账号下，打开时重新读取原订阅和影片详情。").Style(mutedStyle)
 	if kind == vodFollowing {
 		m.followList(open)
@@ -246,33 +212,50 @@ func (m *vodManager) watchList(kind string, open func(tvbox.FavoriteEntry, bool)
 	ui.Dynamic(func() {
 		m.revision.Get()
 		if kind == vodFavorites {
-			fav := m.watch.Favorites()
+			q := filter.Get()
+			fav := slices.DeleteFunc(m.watch.Favorites(), func(r tvbox.FavoriteEntry) bool { return !localMatches(q, r) })
 			if len(fav) == 0 {
-				ui.Text("还没有收藏影片").Style(mutedStyle)
+				if q != "" {
+					ui.Text("没有匹配的内容").Style(mutedStyle)
+				} else {
+					ui.Text("还没有收藏影片").Style(mutedStyle)
+				}
 			}
 			vodRows(fav, func(ref tvbox.FavoriteEntry) {
-				ui.Button(ref.Title).Style(touchStyle).Disabled(t.busy).OnClick(func() { open(ref, false) })
-				ui.Text(ref.SiteName).Style(mutedStyle)
-				if h, ok := m.history(ref); ok {
-					ui.Text(watchProgress(h)).Style(mutedStyle)
-				}
-				ui.Button("取消收藏").Style(touchStyle).Disabled(t.busy).OnClick(func() { m.changeWatch(func() error { _, err := m.watch.ToggleFavorite(ref); return err }) })
+				ui.Column().Style(sectionStyle).Children(func() {
+					ui.Button(ref.Title).Style(touchStyle).Disabled(t.busy).OnClick(func() { open(ref, false) })
+					ui.Text(ref.SiteName).Style(mutedStyle)
+					if h, ok := m.history(ref); ok {
+						ui.Text(watchProgress(h)).Style(mutedStyle)
+					}
+					ui.Button("取消收藏").Style(touchStyle).Disabled(t.busy).OnClick(func() { m.changeWatch(func() error { _, err := m.watch.ToggleFavorite(ref); return err }) })
+				})
 			})
 			return
 		}
-		rows := m.watch.History()
+		q := filter.Get()
+		rows := slices.DeleteFunc(m.watch.History(), func(h tvbox.HistoryEntry) bool { return !localMatches(q, vodBookmark(h)) })
 		if len(rows) == 0 {
-			ui.Text("还没有观看记录").Style(mutedStyle)
+			if q != "" {
+				ui.Text("没有匹配的内容").Style(mutedStyle)
+			} else {
+				ui.Text("还没有观看记录").Style(mutedStyle)
+			}
 			return
 		}
-		confirmedAdminAction(t, "清空观看历史", "清空本机当前账号的点播历史和续播进度？收藏会保留。", func() { m.changeWatch(m.watch.ClearHistory) })
+		if q == "" {
+			confirmedAdminAction(t, "清空观看历史", "清空本机当前账号的点播历史和续播进度？收藏会保留。", func() { m.changeWatch(m.watch.ClearHistory) })
+		}
 		vodRows(rows, func(h tvbox.HistoryEntry) {
-			ref := vodBookmark(h)
-			ui.Button(h.Title + " · " + watchProgress(h)).Style(touchStyle).Disabled(t.busy).OnClick(func() { open(ref, true) })
-			ui.Text(strings.Join([]string{h.SiteName, h.RouteFlag, h.UpdatedAt.Local().Format("2006-01-02 15:04")}, " · ")).Style(mutedStyle)
-			ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
-				ui.Button("查看选集").Style(touchStyle).Disabled(t.busy).OnClick(func() { open(ref, false) })
-				ui.Button("删除记录").Style(touchStyle).Disabled(t.busy).OnClick(func() { m.changeWatch(func() error { return m.watch.RemoveHistory(h.SiteKey, h.VodID) }) })
+			ui.Column().Style(sectionStyle).Children(func() {
+				ref := vodBookmark(h)
+				ui.Button(h.Title + " · " + watchProgress(h)).Style(touchStyle).Disabled(t.busy).OnClick(func() { open(ref, true) })
+				ui.Text(strings.Join([]string{h.SiteName, h.RouteFlag, h.UpdatedAt.Local().Format("2006-01-02 15:04")}, " · ")).Style(mutedStyle)
+				localProgress(h)
+				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
+					ui.Button("查看选集").Style(touchStyle).Disabled(t.busy).OnClick(func() { open(ref, false) })
+					ui.Button("删除记录").Style(touchStyle).Disabled(t.busy).OnClick(func() { m.changeWatch(func() error { return m.watch.RemoveHistory(h.SiteKey, h.VodID) }) })
+				})
 			})
 		})
 	})

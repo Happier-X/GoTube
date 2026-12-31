@@ -296,7 +296,10 @@ func TestVODSkipAndBatchUI(t *testing.T) {
 	}
 	route, show := ui.NewSignal(0), ui.NewSignal(false)
 	tt := newTestUI(t, func() {
-		ui.Column().Children(func() { m.skipButtons(d.bookmark(), settings{}, p); m.downloadButtons(d, route, show) })
+		ui.Column().Children(func() {
+			m.skipButtons(d.bookmark(), settings{}, p)
+			m.downloadButtons(d, route, func() { show.Set(true) })
+		})
 	}, 430, 1200)
 	defer tt.Close()
 	if tt.Click("跳过片头 0 秒 · 片尾 0 秒") != nil {

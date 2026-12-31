@@ -239,17 +239,18 @@ func TestVODDiscoveryUI(t *testing.T) {
 	d.detail.Vod.Director = "丙"
 	d.detail.Vod.Score = "9.0"
 	rows := vodFollows{{Ref: d.bookmark(), New: 2, Checked: time.Now()}}
-	m := vodManager{following: ui.NewSignal(&rows), checking: ui.NewSignal(false), followStatus: ui.NewSignal(""), watch: tvbox.NewStore(""), shelf: ui.NewSignal(""), revision: ui.NewSignal(0), task: mobileTask{a: &app{}, busy: ui.NewSignal(false), status: ui.NewSignal("")}}
+	m := vodManager{following: ui.NewSignal(&rows), checking: ui.NewSignal(false), followStatus: ui.NewSignal(""), watch: tvbox.NewStore(""), revision: ui.NewSignal(0), task: mobileTask{a: &app{}, busy: ui.NewSignal(false), status: ui.NewSignal("")}}
+	selected := ui.NewSignal(localVOD)
 	var opened string
 	tt := newTestUI(t, func() {
 		ui.Column().Children(func() {
+			sourceTabs(selected, siteVOD, localVOD, vodFollowing)
 			ui.Dynamic(func() {
-				if kind := m.shelf.Get(); kind != "" {
-					m.watchList(kind, func(ref tvbox.FavoriteEntry, _ bool) { opened = ref.Title })
+				if kind := selected.Get(); kind == vodFollowing {
+					m.watchRows(kind, ui.NewSignal(""), func(ref tvbox.FavoriteEntry, _ bool) { opened = ref.Title })
 					return
 				}
-				m.watchLinks()
-				m.filmInfo(d, settings{}, nil)
+				m.filmInfo(d)
 				m.backupPanel()
 			})
 		})
@@ -259,7 +260,7 @@ func TestVODDiscoveryUI(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	tt.Advance(time.Second)
-	if !tt.HasText("导出订阅备份") || tt.Click("我的追剧 · 1 部更新") != nil {
+	if !tt.HasText("导出订阅备份") || tt.Click(vodFollowing) != nil {
 		t.Fatal(tt.Texts())
 	}
 	tt.Advance(time.Second)

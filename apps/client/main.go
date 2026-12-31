@@ -50,6 +50,7 @@ type app struct {
 	inboxRevision   int
 	episodeHistory  *episodeHistory
 	vodWatch        vodWatchCache
+	vodNav          vodNavigation
 	vodQueue        *vodQueue
 	pip             *phonePip
 	loginBackground *ui.Signal[string]
@@ -218,6 +219,7 @@ func (a *app) fullscreenBackShortcut(platform string) {
 
 func (a *app) signedInRoutes() {
 	ui.OnCleanup(func() {
+		a.vodNav = vodNavigation{}
 		if a.vodQueue != nil {
 			a.vodQueue.close()
 			a.vodQueue = nil
@@ -342,8 +344,10 @@ func (a *app) signedInRoutes() {
 			ui.Show(r.Active, func() { a.subpage("网盘伴侣", a.driveCompanion) })
 		case r.Match("/drive-folders"):
 			ui.Show(r.Active, func() { a.subpage("网盘目录", a.driveFolders) })
-		case runtime.GOOS == "android" && r.Match("/phone-downloads"):
-			a.androidPlaybackWhileVisible(r.Path(), func() { a.subpage("本机下载", func() { a.phoneDownloads("") }) })
+		case r.Match("/phone-downloads"):
+			ui.Show(r.Active, func() {
+				a.subpage("本机下载", func() { ui.Dynamic(func() { a.downloadTabs(r.Query("local") != "") }) })
+			})
 		case runtime.GOOS == "android" && r.Match("/downloads"):
 			a.subpage("离线任务", a.downloadList)
 		case r.Match("/account"):
@@ -351,17 +355,32 @@ func (a *app) signedInRoutes() {
 			a.subpage("我的", a.accountPage)
 		case r.Match("/favorites"):
 			r.Title("收藏")
-			a.subpage("我的收藏", func() { a.libraryPage(true) })
+			a.subpage("我的收藏", func() { a.libraryTabs(true, r) })
 		case r.Match("/history"):
 			r.Title("观看历史")
-			a.subpage("观看历史", func() { a.libraryPage(false) })
+			a.subpage("观看历史", func() { a.libraryTabs(false, r) })
 		case r.Match("/search"):
 			r.Title("搜索")
+			search := func() { ui.Dynamic(func() { a.searchPageFor(a.vodNav.find(r.Query("local"))) }) }
 			if runtime.GOOS == "android" {
-				a.mobileBrowseShell("搜索", a.searchPage)
+				a.mobileBrowseShell("搜索", search)
 			} else {
-				a.searchPage()
+				search()
 			}
+		case r.Match("/detail/local/{key}/vod"), r.Match("/play/local/{key}/vod/start"):
+			e := a.vodNav.find(r.Param("key"))
+			title := "详情"
+			if e != nil && (e.cursor.film != nil || e.resume) {
+				title = "播放"
+			}
+			r.Title(title)
+			ui.Show(r.Active, func() {
+				if title == "播放" {
+					a.localFilmPage(e)
+				} else {
+					a.subpage(title, func() { a.localFilmPage(e) })
+				}
+			})
 		case runtime.GOOS == "android" && (r.Match("/featured") || r.Match("/detail/douban/{id}")):
 			r.Title("播放")
 			banner := a.featured
@@ -381,15 +400,14 @@ func (a *app) signedInRoutes() {
 		case r.Match("/play/{source}/{id}/{index}") || (runtime.GOOS == "android" && r.Match("/play/{source}/{id}")):
 			r.Title("播放")
 			a.playPage(r)
-		case r.Match("/tvbox-vod"):
-			ui.Show(r.Active, func() { a.subpage("点播订阅", a.boxVOD) })
 		case r.Match("/tvbox-library"):
 			a.subpage("远程媒体库", a.boxLibrary)
-		case r.Match("/tvbox-browse"):
+		case r.Match("/tvbox-browse"), r.Match("/tvbox-vod"):
+			browse := func() { ui.Dynamic(func() { a.sourceBrowser(r.Query("local") != "" || r.Path() == "/tvbox-vod") }) }
 			if runtime.GOOS == "android" {
-				a.subpage("影视片源", a.boxBrowse)
+				a.subpage("影视片源", browse)
 			} else {
-				a.desktopBrowseShell(a.boxBrowse)
+				a.desktopBrowseShell(browse)
 			}
 		case r.Match("/tvbox"):
 			a.subpage("TVBox 订阅", a.tvboxPage)
@@ -414,9 +432,9 @@ func (a *app) signedInRoutes() {
 		case r.Match("/live"), r.Match("/web-live"), r.Match("/web-live/watch"):
 			r.Title("电视直播")
 			if runtime.GOOS == "android" {
-				a.mobileBrowseShell("电视直播", func() { a.livePage("") })
+				a.mobileBrowseShell("电视直播", func() { a.liveTabs(r) })
 			} else {
-				a.livePage("")
+				a.liveTabs(r)
 			}
 		case r.Match("/live/channels"):
 			r.Title("频道")
@@ -466,6 +484,7 @@ func (a *app) accountForm() {
 				} else {
 					ui.Text("本地设置").Style(titleStyle)
 					ui.Column().Style(sectionStyle).Children(a.preferences)
+					ui.Column().Style(sectionStyle).Children(func() { ui.Text("片源与订阅").Style(titleStyle); a.vodSettings() })
 					ui.Column().Style(sectionStyle).Children(func() {
 						ui.Text("通用与首页设置").Style(titleStyle)
 						a.syncPreferences()
@@ -506,11 +525,32 @@ func (a *app) accountForm() {
 	})
 }
 
-func (a *app) searchPage() {
-	onEdit := func() {}
+func (a *app) searchPageFor(entry *vodPageEntry) {
+	initial := siteVOD
+	var localQuery *ui.Signal[string]
+	if entry != nil {
+		initial = localVOD
+		localQuery = ui.NewSignal(entry.query)
+	}
+	selected := ui.NewSignal(initial)
+	auto := entry != nil
 	ui.Column().Style(pageStyle).Children(func() {
 		a.backButton()
 		a.contentTitle("搜索")
+		sourceTabs(selected, siteVOD, localVOD)
+		ui.Show(func() bool { return selected.Get() == siteVOD }, a.siteSearch, func() {
+			if localQuery == nil {
+				localQuery = ui.NewSignal(a.query.Peek())
+			}
+			a.subscriptionSearch(localQuery, auto)
+			auto = false
+		})
+	})
+}
+
+func (a *app) siteSearch() {
+	onEdit := func() {}
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(8)).Children(func() {
 		if a.mobileConfig != nil {
 			a.mobileSearchField(func() { onEdit() })
 		} else {
@@ -724,6 +764,7 @@ func (a *app) renderDetail(detail *searchResult, info *ui.Signal[*doubanInfo], e
 					}
 				}
 				renderSources()
+				a.localSourceAction(detail)
 				playIndex := func(index int) { a.openPlayback(*detail, index, 0) }
 				if episodes != nil {
 					v := episodes
@@ -749,6 +790,9 @@ func (a *app) episodeGrid(detail *searchResult, current int, open func(int)) {
 		episodeOrder(detail, current, open, false)
 		return
 	}
+	desktopEpisodes(detail, current, open)
+}
+func desktopEpisodes(detail *searchResult, current int, open func(int)) {
 	ui.Textf("选集 · %d 集", len(detail.Episodes)).Style(titleStyle)
 	if len(detail.Episodes) == 0 {
 		ui.Text("暂无可播放剧集").Style(mutedStyle)
@@ -1513,6 +1557,7 @@ func (a *app) phoneSettings() {
 		{"通用设置", a.phoneDisplaySettings},
 		{"首页与云同步", a.syncPreferences},
 		{"播放设置", func() { a.playbackOptions(true) }},
+		{"片源与订阅", a.vodSettings},
 	} {
 		open := ui.NewSignal(group.label == "外观")
 		ui.Column().Style(sectionStyle).Children(func() {

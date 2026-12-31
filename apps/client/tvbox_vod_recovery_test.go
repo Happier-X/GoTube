@@ -62,6 +62,10 @@ func TestVODSearchAndSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	manual := (&vodManager{profile: p}).otherLines(ctx, st, vodCursor{film, 0, 1})
+	if len(manual) != 2 || manual[0].line().Flag != "B" || manual[1].line().Flag != "C" || manual[1].episode().Name != "02" {
+		t.Fatal("manual picker did not preserve episode", manual)
+	}
 	for _, fromSearch := range []bool{true, false} {
 		film.alternatives = nil
 		if fromSearch {
@@ -82,12 +86,11 @@ func TestVODSearchAndSwitch(t *testing.T) {
 		t.Fatal(got)
 	}
 	// Exercise the actual result and provider controls, including navigating back.
-	m := vodManager{task: mobileTask{busy: ui.NewSignal(false), status: ui.NewSignal("")}, searching: ui.NewSignal(true)}
-	view := vodSearchView{ui.NewSignal(title), ui.NewSignal(res), ui.NewSignal[*searchGroup](nil)}
+	m := vodManager{task: mobileTask{busy: ui.NewSignal(false), status: ui.NewSignal("")}}
 	var opened string
 	tt := newTestUI(t, func() {
 		ui.Column().Children(func() {
-			m.searchView(view, func(hit vodHit, all []vodHit) {
+			m.resultCards(res.groups, res, func(hit vodHit, all []vodHit) {
 				opened = hit.source.sel.sub.Name
 				if len(all) != 2 {
 					t.Error(all)
@@ -96,13 +99,13 @@ func TestVODSearchAndSwitch(t *testing.T) {
 		})
 	}, 390, 844)
 	defer tt.Close()
-	for _, label := range []string{"星河  2026 · 2 个片源", "b · 片库  2026", "返回搜索结果", "返回订阅管理"} {
+	for _, label := range []string{"星河", "b · 片库  2026", "返回搜索结果"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err, tt.Texts())
 		}
 		tt.Advance(time.Second)
 	}
-	if opened != "b" || m.searching.Peek() {
+	if opened != "b" || !tt.HasText("2026 · 2 个片源") {
 		t.Fatal(opened)
 	}
 }

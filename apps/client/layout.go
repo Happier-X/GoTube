@@ -45,15 +45,20 @@ func posterCard(title, meta, poster string, open func()) {
 }
 
 func mediaPosterCard(title, meta, poster string, aspectRatio float64, open func()) {
+	mediaPosterContent(title, meta, poster, aspectRatio, open, nil)
+}
+func mediaPosterContent(title, meta, poster string, aspectRatio float64, open, art func()) {
 	if runtime.GOOS == "android" {
-		homeCard(title, meta, poster, aspectRatio, open)
+		phoneBadges{}.cardContent(title, meta, poster, aspectRatio, -1, open, art)
 		return
 	}
 	ui.ButtonBase().Label(title).Style(s.Width(s.Fill), s.Radius(8)).
 		OnClick(open).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 			ui.Box().Style(s.Width(s.Fill), s.AspectRatio(aspectRatio), s.Radius(8), s.Background(s.Palette.Border)).Children(func() {
-				if isAllowedPlaybackURL(poster) {
+				if art != nil {
+					art()
+				} else if isAllowedPlaybackURL(poster) {
 					netimage.Image(poster, netimage.Options{MaxSide: 360}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(8))
 				}
 			})

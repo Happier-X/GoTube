@@ -16,20 +16,18 @@ import (
 )
 
 type vodManager struct {
+	prefs        settings
 	following    *ui.Signal[*vodFollows]
 	checking     *ui.Signal[bool]
 	followStatus *ui.Signal[string]
 	queue        *vodQueue
 	watch        *tvbox.Store
-	shelf        *ui.Signal[string]
+	checkOnOpen  bool
 	revision     *ui.Signal[int]
-	hideContinue bool
-	resumeRef    *tvbox.FavoriteEntry
 	task         mobileTask
 	profile      vodProfile
 	state        *ui.Signal[*tvbox.State]
 	selection    *ui.Signal[*vodSelection]
-	searching    *ui.Signal[bool]
 	report       *ui.Signal[*vodReport]
 	cancel       context.CancelFunc
 }
@@ -127,18 +125,18 @@ func (m *vodManager) remove(id string) {
 	})
 }
 
-func (a *app) boxVOD() {
+func (a *app) newVODManager(withDownloads bool) *vodManager {
 	t := a.newTask(true)
 	dir := vodProfileDir(a.store, a.api.base, a.username.Peek())
 	if dir == "" {
 		ui.Text("本机存储不可用").Style(dangerStyle)
-		return
+		return nil
 	}
 	m := &vodManager{task: t, profile: vodProfile{dir: dir, http: newCMSHTTP(), api: a.api}, state: ui.NewSignal[*tvbox.State](nil), selection: ui.NewSignal[*vodSelection](nil), report: ui.NewSignal[*vodReport](nil)}
 	ui.OnCleanup(m.profile.http.CloseIdleConnections)
-	m.queue = a.downloadsFor(m.profile)
-	m.searching = ui.NewSignal(false)
-	m.shelf = ui.NewSignal("")
+	if withDownloads {
+		m.queue = a.downloadsFor(m.profile)
+	}
 	m.revision = ui.NewSignal(0)
 	m.following = ui.NewSignal[*vodFollows](nil)
 	m.checking = ui.NewSignal(false)
@@ -147,16 +145,19 @@ func (a *app) boxVOD() {
 	ctx, cancel := context.WithCancel(t.ctx)
 	a.runRequest(ctx, cancel, func(context.Context, *apiClient) func() {
 		state := tvbox.NewStore(dir).LoadState()
-		movies := phoneMovies(m.queue.dir)
+		var movies []phoneMovie
+		if m.queue != nil {
+			movies = phoneMovies(m.queue.dir)
+		}
 		watch := a.vodWatch.open(dir)
 		following, followErr := m.profile.follows(ctx, nil)
-		hide := settingsStore.loadSettings().HideContinueWatching
+		prefs := settingsStore.loadSettings()
 		return func() {
 			for _, movie := range movies {
 				m.queue.saved[movie.key()] = true
 			}
 			m.watch = watch
-			m.hideContinue = hide
+			m.prefs = prefs
 			m.state.Set(&state)
 			t.busy.Set(false)
 			if followErr != nil {
@@ -164,35 +165,35 @@ func (a *app) boxVOD() {
 				return
 			}
 			m.following.Set(following)
-			m.checkFollows(false)
+			if m.checkOnOpen {
+				m.checkFollows(false)
+			}
 		}
 	})
-	ui.Column().Style(pageStyle, a.playPageStyle()).Children(func() {
-		if runtime.GOOS != "android" {
-			a.backButton()
-		}
-		ui.Dynamic(func() {
-			selected := m.selection.Get()
-			if m.shelf.Get() == vodDownloads {
-				m.downloads(func() { m.shelf.Set("") })
-				return
+	return m
+}
+
+func (m *vodManager) feedback() {
+	t := m.task
+	t.feedback()
+	ui.Show(func() bool { return t.busy.Get() && m.state.Get() != nil }, func() {
+		ui.Button("取消操作").Style(touchStyle).OnClick(func() {
+			if m.cancel != nil {
+				m.cancel()
 			}
-			if selected != nil || m.searching.Get() || m.shelf.Get() != "" {
-				m.catalog(selected)
-				return
-			}
-			vodScroll(func() {
-				t.feedback()
-				ui.Show(func() bool { return t.busy.Get() && m.state.Get() != nil }, func() {
-					ui.Button("取消操作").Style(touchStyle).OnClick(func() {
-						if m.cancel != nil {
-							m.cancel()
-						}
-					})
-				})
-				m.controls()
-			})
 		})
+	})
+}
+
+func (m *vodManager) browsePanel() {
+	m.checkOnOpen = true
+	m.feedback()
+	ui.Dynamic(func() {
+		if sel := m.selection.Get(); sel != nil {
+			m.catalog(sel)
+			return
+		}
+		m.controls()
 	})
 }
 func vodScroll(body func()) {
@@ -213,19 +214,6 @@ func (m *vodManager) controls() {
 		mode.Set(kind)
 	}
 	ui.Text("本机点播订阅").Style(titleStyle)
-	if m.queue != nil {
-		ui.Button(vodDownloads).Style(touchStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.shelf.Set(vodDownloads) })
-	}
-	if m.shelf != nil {
-		ui.Dynamic(func() {
-			if m.state.Get() != nil {
-				m.watchLinks()
-				m.commentSource()
-				m.backupPanel()
-			}
-		})
-	}
-	ui.Button("网盘登录与分享播放").Style(touchStyle).Disabled(t.busy).OnClick(func() { t.a.router.Push("/drive-companion") })
 	ui.Text("仅在当前站点和账号下保存。使用免登录、无查询参数的公网 HTTPS 订阅。支持 CMS、T4 和 JSON 解析器。T3、JS、DRPY 需已有插件授权。请勿填写密码或令牌。").Style(mutedStyle)
 	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 		for _, kind := range []string{"添加订阅", "批量导入"} {
@@ -278,7 +266,7 @@ func (m *vodManager) controls() {
 			return
 		}
 		ui.Text(fmt.Sprintf("已保存 %d 条", len(st.Subscriptions))).Style(mutedStyle)
-		ui.Button("跨订阅搜索").Style(primaryStyle).Disabled(t.busy).OnClick(func() { t.status.Set(""); m.searching.Set(true) })
+		ui.Button("跨订阅搜索").Style(primaryStyle).Disabled(t.busy).OnClick(func() { t.a.openLocalSearch("") })
 		vodRows(st.Subscriptions, func(sub tvbox.Subscription) {
 			label := sub.Name
 			if lib, err := publicLibrary(sub.URL, livePlaylist); err == nil && label != lib.Name {

@@ -134,6 +134,9 @@ func (c *apiClient) vodMetadata(ctx context.Context, it tvbox.TMDBCandidate) *vo
 // Source artwork goes through the same public-only dialer as CMS requests.
 // Never reuse the site's authenticated transport or follow image redirects.
 func (m *vodManager) art(raw string, wide bool) {
+	m.artwork(raw, wide, false)
+}
+func (m *vodManager) artwork(raw string, wide, fill bool) {
 	if !allowedVOD(raw) || m.profile.http == nil {
 		return
 	}
@@ -176,7 +179,9 @@ func (m *vodManager) art(raw string, wide bool) {
 	ui.Dynamic(func() {
 		if img := src.Get(); img != nil {
 			el := ui.Image(func() ui.ImageSource { return img })
-			if wide {
+			if fill {
+				el.Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(8))
+			} else if wide {
 				el.Style(s.Width(s.Fill), s.Height(160), s.Radius(10))
 			} else {
 				el.Style(s.Width(96), s.Height(144), s.Radius(8))
@@ -190,20 +195,23 @@ func vodMetaLine(label, value string) {
 		ui.Text(label + truncateRunes(value, 320)).Style(mutedStyle)
 	}
 }
-func (m *vodManager) filmInfo(d *vodFilm, prefs settings, open func(vodHit, []vodHit)) {
+func (m *vodManager) filmInfo(d *vodFilm) {
 	v := d.detail.Vod
-	ui.Text(firstNonempty(v.Title, d.hit.item.Title)).Style(titleStyle)
-	ui.Row().Style(rowStyle).Children(func() {
-		m.art(v.CoverURL, false)
-		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
-			vodMetaLine("", strings.Join([]string{d.hit.item.Year, v.Area, v.Lang, d.hit.item.TypeName, v.Class}, " "))
-			vodMetaLine("评分  ", v.Score)
-			vodMetaLine("", v.Remarks)
-			vodMetaLine("导演  ", v.Director)
-			vodMetaLine("主演  ", v.Actor)
-		})
-	})
-	vodMetaLine("", v.Content)
+	item := d.hit.item
+	title := firstNonempty(v.Title, item.Title)
+	genre := strings.Join(compactPlaybackMeta(v.Area, v.Lang, item.TypeName, v.Class), " · ")
+	art := func() { m.artwork(firstNonempty(v.CoverURL, item.Poster), false, true) }
+	if m.task.a.mobileConfig != nil {
+		catalogHeaderContent(title, "", item.Year, genre, v.Remarks, nil, art)
+	} else {
+		mediaRowContent(title, strings.Join(compactPlaybackMeta(item.Year, genre, v.Remarks), " · "), "", nil, art)
+	}
+	vodMetaLine("评分  ", v.Score)
+	vodMetaLine("导演  ", v.Director)
+	vodMetaLine("主演  ", v.Actor)
+	catalogSynopsis(plainDescription(v.Content), ui.NewSignal(false))
+}
+func (m *vodManager) filmExtras(d *vodFilm, prefs settings) {
 	if title, _, _, _ := d.lookupTitle(); title == "" || m.profile.api == nil {
 		return
 	}
@@ -293,20 +301,8 @@ func (m *vodManager) filmInfo(d *vodFilm, prefs settings, open func(vodHit, []vo
 			return
 		}
 		ui.Text("相关推荐 · 点击在本机订阅中搜索").Style(mutedStyle)
-		view := vodSearchView{ui.NewSignal(""), ui.NewSignal[*vodSearchResult](nil), ui.NewSignal[*searchGroup](nil)}
-		ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
-			for _, r := range info.related {
-				ui.Button(strings.TrimSpace(r.Title + "  " + r.Rate)).Style(touchStyle).Disabled(m.task.busy).OnClick(func() {
-					st := *m.state.Peek()
-					view.group.Set(nil)
-					view.result.Set(nil)
-					m.run(20*time.Second, func(ctx context.Context) (func(), error) {
-						res, err := m.profile.search(ctx, st, r.Title)
-						return func() { view.result.Set(res) }, err
-					})
-				})
-			}
+		mediaGrid(info.related, func(r recommendation) {
+			m.localCard(r.Title, r.Rate, r.Poster, func() { t.a.openLocalSearch(r.Title) })
 		})
-		m.searchPanel(view, open, true)
 	})
 }

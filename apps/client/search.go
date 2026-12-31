@@ -771,20 +771,26 @@ func searchFilterRow(source, title, year, order *ui.Signal[string], exactItems f
 }
 
 func (a *app) searchResultsView() {
+	a.resultPanel(a.submittedQuery, a.results, a.busy, a.searched, func() { a.query.Set(a.submittedQuery.Peek()); a.searchNowWithRefresh(true) }, nil)
+}
+
+// Filtering, sorting and grouping are identical for both scopes. Keep their
+// results and open handlers separate so local IDs never reach the site.
+func (a *app) resultPanel(submitted *ui.Signal[string], results *ui.Signal[[]searchResult], busy, searched *ui.Signal[bool], refresh func(), local func([]searchGroup)) {
 	source, title, year := ui.NewSignal(allSources), ui.NewSignal(allTitles), ui.NewSignal(allYears)
 	order, showFilters := ui.NewSignal(defaultOrder), ui.NewSignal(false)
-	ui.Watch(a.submittedQuery.Get, func(_, _ string) {
+	ui.Watch(submitted.Get, func(_, _ string) {
 		source.Set(allSources)
 		title.Set(allTitles)
 		year.Set(allYears)
 		order.Set(defaultOrder)
 	})
 
-	ui.Show(func() bool { return a.submittedQuery.Get() != "" }, func() {
+	ui.Show(func() bool { return submitted.Get() != "" }, func() {
 		ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 			ui.Text("搜索结果").Style(titleStyle, s.Grow(1))
 			if a.mobileConfig != nil {
-				ui.ButtonBase().Label("强制刷新搜索结果").Style(s.Width(40), s.Height(40), s.Align(s.Center), s.Justify(s.Center)).Disabled(a.busy).OnClick(func() { a.query.Set(a.submittedQuery.Peek()); a.searchNowWithRefresh(true) }).Children(func() {
+				ui.ButtonBase().Label("强制刷新搜索结果").Style(s.Width(40), s.Height(40), s.Align(s.Center), s.Justify(s.Center)).Disabled(busy).OnClick(refresh).Children(func() {
 					ui.Icon(playbackIcon("M20 11a8 8 0 1 0-1 6 M20 4v7h-7")).Style(s.Width(18), s.Height(18), mutedStyle)
 				})
 			}
@@ -802,25 +808,27 @@ func (a *app) searchResultsView() {
 					a.searchToggle("按片名过滤", a.exactSearch, func(p *settings, value bool) { p.ExactSearch = value })
 				})
 				searchFilterRow(source, title, year, order, func() []searchResult {
-					return searchExactResults(a.results.Get(), a.submittedQuery.Get(), a.exactSearch.Get())
+					return searchExactResults(results.Get(), submitted.Get(), a.exactSearch.Get())
 				}, func() bool { return a.aggregateSearch.Get() })
 			})
 		})
 		ui.Dynamic(func() {
-			items := a.results.Get()
-			query := a.submittedQuery.Get()
+			items := results.Get()
+			query := submitted.Get()
 			exactItems := searchExactResults(items, query, a.exactSearch.Get())
 			if a.aggregateSearch.Get() {
 				groups := filterSearchGroups(aggregateSearchGroups(exactItems), source.Get(), title.Get(), year.Get())
 				sortSearchGroups(groups, query, order.Get())
-				if a.busy.Get() {
+				if busy.Get() {
 					ui.Text("正在搜索…").Style(mutedStyle)
-				} else if a.searched.Get() && len(groups) == 0 {
+				} else if searched.Get() && len(groups) == 0 {
 					ui.Text("未找到相关结果").Style(mutedStyle)
 				}
 				if len(groups) > 0 {
 					ui.Textf("%d 条结果 / 筛选前 %d 条", len(groups), len(exactItems)).Style(mutedStyle)
-					if a.mobileConfig != nil {
+					if local != nil {
+						local(groups)
+					} else if a.mobileConfig != nil {
 						a.mobileGroupResults(groups)
 					} else {
 						cards := make([]searchResult, 0, len(groups))
@@ -836,14 +844,20 @@ func (a *app) searchResultsView() {
 			}
 			matches := filterSearchItems(exactItems, source.Get(), title.Get(), year.Get())
 			sortSearchResults(matches, query, order.Get())
-			if a.busy.Get() {
+			if busy.Get() {
 				ui.Text("正在搜索…").Style(mutedStyle)
-			} else if a.searched.Get() && len(matches) == 0 {
+			} else if searched.Get() && len(matches) == 0 {
 				ui.Text("未找到相关结果").Style(mutedStyle)
 			}
 			if len(matches) > 0 {
 				ui.Textf("%d 条结果 / 筛选前 %d 条", len(matches), len(exactItems)).Style(mutedStyle)
-				if a.mobileConfig != nil {
+				if local != nil {
+					groups := make([]searchGroup, len(matches))
+					for i, item := range matches {
+						groups[i].items = []searchResult{item}
+					}
+					local(groups)
+				} else if a.mobileConfig != nil {
 					posterGrid(matches, 8, a.resultCard)
 				} else {
 					mediaGrid(matches, a.resultCard)
@@ -909,24 +923,23 @@ func filterSearchResults(items []searchResult, query, source, year, kind, order 
 	return visible
 }
 func (a *app) mobileSearchField(edit func()) {
+	searchField(a.query, a.busy, a.searchNow, edit, func() { a.submittedQuery.Set(""); a.results.Set(nil); a.searched.Set(false); a.notice.Set(""); edit() })
+}
+func searchField(query *ui.Signal[string], busy *ui.Signal[bool], submit, edit, clear func()) {
 	ui.Row().Style(rowStyle, s.Height(48), s.Radius(24), s.Padding(0, 4), s.Gap(0), s.Background(s.Palette.Surface)).Children(func() {
 		headerButton("提交搜索", searchGlyph, s.Palette.Accent, func() {
-			if !a.busy.Peek() {
-				a.searchNow()
+			if !busy.Peek() {
+				submit()
 			}
 		})
-		ui.TextInput(a.query).Autocorrect(false).Placeholder("搜索电影、电视剧…").OnSubmit(a.searchNow).OnChange(edit).Label("关键词").Style(equalCellStyle, s.Height(44), s.FontSize(14), s.BorderWidth(0), s.Radius(22), s.Background(s.Palette.Surface))
-		ui.Show(func() bool { return a.query.Get() != "" }, func() {
+		ui.TextInput(query).Autocorrect(false).Placeholder("搜索电影、电视剧…").OnSubmit(submit).OnChange(edit).Label("关键词").Style(equalCellStyle, s.Height(44), s.FontSize(14), s.BorderWidth(0), s.Radius(22), s.Background(s.Palette.Surface))
+		ui.Show(func() bool { return query.Get() != "" }, func() {
 			headerButton("清除", videoClose, s.Palette.TextMuted, func() {
-				if a.busy.Peek() {
+				if busy.Peek() {
 					return
 				}
-				a.query.Set("")
-				a.submittedQuery.Set("")
-				a.results.Set(nil)
-				a.searched.Set(false)
-				a.notice.Set("")
-				edit()
+				query.Set("")
+				clear()
 			})
 		})
 	})

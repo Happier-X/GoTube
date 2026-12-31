@@ -121,13 +121,18 @@ func sourceChoices(detail *searchResult, items []searchResult, choose func(searc
 }
 
 func (a *app) mediaRow(title, meta, poster string, open func()) {
+	mediaRowContent(title, meta, poster, open, nil)
+}
+func mediaRowContent(title, meta, poster string, open, art func()) {
 	card := ui.Row().Style(rowStyle, s.Padding(8), s.Radius(16), s.Background(s.Palette.Surface))
 	if open != nil {
 		card.Role(ui.RoleButton).OnClick(open)
 	}
 	card.Children(func() {
 		coverStyle := s.Of(s.Width(64), s.Height(96), s.Radius(16), s.Shrink(0))
-		if isAllowedPlaybackURL(poster) {
+		if art != nil {
+			ui.Box().Style(coverStyle, s.Background(s.Palette.Border)).Children(art)
+		} else if isAllowedPlaybackURL(poster) {
 			ui.Box().Style(coverStyle, s.Background(s.Palette.Border)).Children(func() {
 				netimage.Image(poster, netimage.Options{MaxSide: 300}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(16))
 			})
@@ -199,7 +204,7 @@ func (a *app) desktopBrowseShell(content func()) {
 				links = append(links, link{category.label, category.path()})
 			}
 			links = append(links, link{"影视片源", "/tvbox-browse"}, link{"电视直播", "/live"}, link{"收藏", "/favorites"},
-				link{"观看历史", "/history"}, link{"我的", "/account"})
+				link{"观看历史", "/history"}, link{"本机下载", "/phone-downloads"}, link{"我的", "/account"})
 			for _, link := range links {
 				button := ui.Button(link.label)
 				button.Style(s.Width(s.Fill), s.MinHeight(36)).OnClick(func() {
@@ -510,17 +515,25 @@ func (a *app) animeCatalog() {
 	})
 }
 
-func (a *app) libraryPage(favorite bool) { a.scopedLibrary(favorite, false) }
 func (a *app) scopedLibrary(favorite, special bool) {
+	ui.Column().Style(pageStyle).Children(func() {
+		a.backButton()
+		if favorite {
+			a.contentTitle("我的收藏")
+		} else {
+			a.contentTitle("观看历史")
+		}
+		a.libraryContent(favorite, special)
+	})
+}
+func (a *app) libraryContent(favorite, special bool) {
 	path, title := playRecordsPath, "观看历史"
 	if favorite {
 		path, title = "/api/favorites", "我的收藏"
 	}
 	reload := ui.NewSignal(0)
 	mutating := ui.NewSignal(false)
-	ui.Column().Style(pageStyle).Children(func() {
-		a.backButton()
-		a.contentTitle(title)
+	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(8)).Children(func() {
 		filter := ui.NewSignal("")
 		var positions *ui.Signal[*historyProgress]
 		if runtime.GOOS == "android" {

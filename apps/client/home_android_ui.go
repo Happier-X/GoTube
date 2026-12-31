@@ -216,6 +216,7 @@ func homeWallUpdates(buckets [][]homeHotEntry, hot *ui.Signal[[]homeHotEntry]) f
 }
 
 func (a *app) homeHotWall(mobile bool) {
+	a.localHome()
 	sections := androidHomeSections
 	if !mobile && a.homeModules != nil {
 		sections = visibleHomeSections(a.homeModules.Peek())
@@ -448,6 +449,9 @@ func (b phoneBadges) draw() {
 }
 
 func (b phoneBadges) card(title, meta, poster string, ratio, progress float64, open func(), hold ...func()) {
+	b.cardContent(title, meta, poster, ratio, progress, open, nil, hold...)
+}
+func (b phoneBadges) cardContent(title, meta, poster string, ratio, progress float64, open, art func(), hold ...func()) {
 	label := strings.TrimSpace(title + " " + meta)
 	if b.source != "" {
 		label = strings.Join(compactPlaybackMeta(label, b.source), " · ")
@@ -462,7 +466,9 @@ func (b phoneBadges) card(title, meta, poster string, ratio, progress float64, o
 			near := cover.InView(ui.InViewOptions{Margin: s.Pad(240)})
 			cover.Children(func() {
 				ui.Show(near.Get, func() {
-					if isAllowedPlaybackURL(poster) {
+					if art != nil {
+						art()
+					} else if isAllowedPlaybackURL(poster) {
 						netimage.Image(poster, netimage.Options{MaxSide: 360, NoFade: true}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(12))
 					}
 				})

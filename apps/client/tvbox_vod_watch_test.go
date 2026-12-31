@@ -283,18 +283,18 @@ func TestVODWatchUI(t *testing.T) {
 	store := tvbox.NewStore("")
 	_ = store.SaveHistory(h)
 	_, _ = store.ToggleFavorite(ref)
-	m := vodManager{watch: store, shelf: ui.NewSignal(""), revision: ui.NewSignal(0), task: mobileTask{a: &app{}, busy: ui.NewSignal(false), status: ui.NewSignal("")}}
+	m := vodManager{watch: store, revision: ui.NewSignal(0), task: mobileTask{a: &app{}, busy: ui.NewSignal(false), status: ui.NewSignal("")}}
+	selected := ui.NewSignal(siteVOD)
 	var opened tvbox.FavoriteEntry
 	var resume bool
 	var pos time.Duration
 	tt := newTestUI(t, func() {
 		ui.Column().Children(func() {
+			sourceTabs(selected, siteVOD, vodFavorites, vodHistory)
 			ui.Dynamic(func() {
-				if kind := m.shelf.Get(); kind != "" {
-					m.watchList(kind, func(f tvbox.FavoriteEntry, start bool) { opened, resume = f, start })
-					return
+				if kind := selected.Get(); kind != siteVOD {
+					m.watchRows(kind, ui.NewSignal(""), func(f tvbox.FavoriteEntry, start bool) { opened, resume = f, start })
 				}
-				m.watchLinks()
 			})
 			m.favoriteButton(ref)
 			m.resumeButtons(d, func(c vodCursor, at time.Duration) {
@@ -313,7 +313,7 @@ func TestVODWatchUI(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	tt.Advance(time.Second)
-	if tt.Click("星河") != nil || opened.VodID != "7" || resume || tt.Click("返回订阅管理") != nil {
+	if tt.Click("星河") != nil || opened.VodID != "7" || resume || tt.Click(siteVOD) != nil {
 		t.Fatal(tt.Texts())
 	}
 	tt.Advance(time.Second)
