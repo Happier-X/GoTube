@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -834,22 +833,15 @@ func (a *app) setVideoFullscreen(enabled bool) {
 	a.fullscreen.Set(enabled)
 	if runtime.GOOS == "windows" {
 		a.win.SetFullScreen(enabled)
-		return
-	}
-
-	// Keep orientation changes in the same order as the app's fullscreen state.
-	previous := a.fullscreenCall
-	done := make(chan struct{})
-	a.fullscreenCall = done
-	go func() {
-		defer close(done)
-		if previous != nil {
-			<-previous
+	} else if runtime.GOOS == "android" {
+		// MyGo reapplies both settings together when the Activity changes.
+		orientation := mygo.OrientationAny
+		if enabled {
+			orientation = mygo.OrientationLandscape
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = mygo.Native(moonAndroidPlugin).Call(ctx, "fullscreen", map[string]any{"enabled": enabled}, nil)
-	}()
+		mygo.SetOrientations(orientation)
+		mygo.SystemBars.SetHidden(enabled)
+	}
 }
 
 func androidSeekBy(progress float64, duration time.Duration, seconds int64) time.Duration {

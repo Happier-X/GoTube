@@ -5,7 +5,6 @@ import android.content.pm.PackageManager
 import android.util.Rational
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.util.Consumer
-import android.content.pm.ActivityInfo
 import android.content.Intent
 import android.media.AudioManager
 import kotlin.math.roundToInt
@@ -19,9 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import java.util.UUID
-import android.view.WindowInsets
 import androidx.activity.ComponentActivity
-import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 import java.util.Calendar
 
@@ -29,7 +26,6 @@ internal class MoonSpiderService : SpiderServiceBase()
 
 class MoonAndroidPlugin : MyGoPlugin {
     private val rooms = MoonRoomHost()
-    private var previousOrientation: Int? = null
 
     // A single default-network observer per Activity, also across sign-ins.
     // Never send network identifiers, addresses or Wi-Fi names to the client.
@@ -149,30 +145,6 @@ class MoonAndroidPlugin : MyGoPlugin {
         attrs.screenBrightness = (levelStart + delta).coerceIn(.02f, 1f)
         window.attributes = attrs
         return (attrs.screenBrightness * 100).roundToInt()
-    }
-
-    @Suppress("DEPRECATION")
-    private fun setFullscreen(enabled: Boolean) {
-        val activity = PluginHost.activity as? ComponentActivity ?: return
-        if (enabled) {
-            if (previousOrientation == null) previousOrientation = activity.requestedOrientation
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            val orientation = previousOrientation ?: return
-            previousOrientation = null
-            activity.requestedOrientation = orientation
-        }
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            activity.window.insetsController?.let {
-                if (enabled) {
-                    // Keep Android system gestures available while the bars are hidden.
-                    it.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
-                    it.hide(WindowInsets.Type.systemBars())
-                } else it.show(WindowInsets.Type.systemBars())
-            }
-        } else {
-            activity.window.decorView.systemUiVisibility = if (enabled) 5894 else 0
-        }
     }
 
     private fun pipAvailable(activity: ComponentActivity): Boolean {
@@ -526,9 +498,7 @@ class MoonAndroidPlugin : MyGoPlugin {
             }
             "pickSubtitle" -> return pickSubtitle(reply)
             "pairDrive", "castSettings", "telegram", "telegramBind", "openLive", "siteLogin" -> return launchAction(method, args, reply)
-            "fullscreen" -> setFullscreen(args.optBoolean("enabled"))
             else -> return reply.failure(PluginFailure("NoMethod", method))
         }
-        reply.success(null)
     }
 }

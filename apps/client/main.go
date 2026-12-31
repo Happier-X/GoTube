@@ -39,7 +39,6 @@ type app struct {
 	win             *mygo.Window
 	fullscreen      *ui.Signal[bool]
 	exitFullscreen  func()
-	fullscreenCall  <-chan struct{}
 	router          *ui.Router
 	store           sessionStore
 	api             *apiClient
