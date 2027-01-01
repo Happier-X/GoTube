@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,9 +11,33 @@ import (
 	"testing"
 )
 
+// Check the client-to-site envelope before simulating provider responses.
+func dpSiteMock(t *testing.T, handle updateRoundTrip) http.RoundTripper {
+	return updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.Method != "POST" || r.URL.String() != "https://site.example.org/api/dongpian" || r.Header.Get("Authorization") != "Bearer fixture" || r.Header.Get("X-AI-Movie-Signature") != "" {
+			t.Fatal("invalid site request")
+		}
+		var req struct {
+			Path string
+			Body json.RawMessage
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Path == "" {
+			t.Fatal("missing operation")
+		}
+		method := "GET"
+		if string(req.Body) != "null" {
+			method = "POST"
+		}
+		upstream, err := http.NewRequestWithContext(r.Context(), method, dpOrigin+"/v1/"+req.Path, bytes.NewReader(req.Body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return handle(upstream)
+	})
+}
 func TestDPRejectInvalidHomeResponse(t *testing.T) {
-	c := newDPClient("fixture")
-	c.api.Transport = updateRoundTrip(func(*http.Request) (*http.Response, error) {
+	c := newDPClient(newAPIClient("https://site.example.org", "fixture"))
+	c.site.http.Transport = dpSiteMock(t, func(*http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		io.WriteString(w, `{"error":{"code":"invalid_request_signature"}}`)
 		return w.Result(), nil
@@ -29,23 +54,19 @@ func TestDPRetryPolicy(t *testing.T) {
 		want  error
 		count int
 	}{
-		{503, false, nil, 2}, {502, true, errDPTemporary, 1}, {401, false, errDPSignature, 1}, {403, false, errDPAuth, 1},
+		{503, false, nil, 2}, {502, true, errDPTemporary, 1}, {424, false, errDPSignature, 1}, {403, false, errDPAuth, 1},
 	} {
-		c := newDPClient("fixture")
-		var nonce, signature string
+		c := newDPClient(newAPIClient("https://site.example.org", "fixture"))
+
 		attempts := 0
-		c.api.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		c.site.http.Transport = dpSiteMock(t, func(r *http.Request) (*http.Response, error) {
 			attempts++
-			n, s := r.Header.Get("X-AI-Movie-Nonce"), r.Header.Get("X-AI-Movie-Signature")
-			if n == nonce || s == signature {
-				t.Fatal("missing or reused signature")
-			}
-			nonce, signature = n, s
+
 			w := httptest.NewRecorder()
 			if attempts == 1 {
 				w.WriteHeader(test.code)
 			}
-			if test.code == 401 {
+			if test.code == 424 {
 				io.WriteString(w, `{"error":{"code":"invalid_request_signature"}}`)
 			}
 			return w.Result(), nil
@@ -62,10 +83,10 @@ func TestDPRetryPolicy(t *testing.T) {
 }
 
 func TestDPDirectCatalog(t *testing.T) {
-	c := newDPClient("fixture")
-	c.api.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+	c := newDPClient(newAPIClient("https://site.example.org", "fixture"))
+	c.site.http.Transport = dpSiteMock(t, func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
-		if r.URL.Host != "www.dongpian.ai" || r.Header.Get("X-AI-Movie-Signature") == "" {
+		if r.URL.Host != "www.dongpian.ai" {
 			t.Fatal(r.URL)
 		}
 		q := r.URL.Query()
@@ -108,9 +129,9 @@ func TestDPDirectCatalog(t *testing.T) {
 	}
 }
 func TestDPDirectLines(t *testing.T) {
-	c := newDPClient("")
+	c := newDPClient(newAPIClient("https://site.example.org", "fixture"))
 	var tickets []string
-	c.api.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+	c.site.http.Transport = dpSiteMock(t, func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		if r.Header.Get("X-AI-Movie-Signature") != "" {
 			t.Fatal("unexpected credentials")
@@ -157,13 +178,13 @@ func TestDPDirectLines(t *testing.T) {
 	}
 }
 func TestDPDirectScope(t *testing.T) {
-	c := newDPClient("fixture")
-	c.api.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+	c := newDPClient(newAPIClient("https://site.example.org", "fixture"))
+	c.site.http.Transport = dpSiteMock(t, func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		if r.URL.Path == "/v1/danmuku/episodes/four/source" {
 			io.WriteString(w, `{"status":"ready","manifest_url":"https://cdn.example.org/manifest"}`)
 		} else {
-			w.WriteHeader(401)
+			w.WriteHeader(403)
 		}
 		return w.Result(), nil
 	})

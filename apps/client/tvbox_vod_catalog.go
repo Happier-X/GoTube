@@ -734,6 +734,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					})
 					m.favoriteButton(d.bookmark())
 					m.followButton(d, route)
+					t.a.dpSourceAction(d.hit.item.Title)
 				})
 				m.resumeButtons(d, t.a.playLocal)
 				m.skipButtons(d.bookmark(), prefs, nil)

@@ -24,36 +24,6 @@ import java.util.Calendar
 
 internal class MoonSpiderService : SpiderServiceBase()
 
-private object DongpianKey {
-    private const val alias = "GoTube.Dongpian.v1"
-
-    @Synchronized
-    fun transform(args: JSONObject): String {
-        val seal = args.getBoolean("seal")
-        val data = android.util.Base64.decode(args.getString("data"), android.util.Base64.NO_WRAP)
-        val store = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val key = store.getKey(alias, null) as? javax.crypto.SecretKey ?: run {
-            require(seal)
-            val spec = android.security.keystore.KeyGenParameterSpec.Builder(
-                alias, android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
-                    android.security.keystore.KeyProperties.PURPOSE_DECRYPT
-            ).setBlockModes("GCM").setEncryptionPaddings("NoPadding").setKeySize(256).build()
-            javax.crypto.KeyGenerator.getInstance("AES", "AndroidKeyStore").apply { init(spec) }.generateKey()
-        }
-        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-        if (seal) {
-            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, key)
-            require(cipher.iv.size == 12)
-        } else {
-            require(data.size > 28)
-            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, key, javax.crypto.spec.GCMParameterSpec(128, data, 0, 12))
-        }
-        cipher.updateAAD(args.getString("profile").toByteArray(Charsets.UTF_8))
-        val result = if (seal) cipher.iv + cipher.doFinal(data) else cipher.doFinal(data, 12, data.size - 12)
-        return android.util.Base64.encodeToString(result, android.util.Base64.NO_WRAP)
-    }
-}
-
 class MoonAndroidPlugin : MyGoPlugin {
     private val videos = HashMap<Long, MoonBoxView>()
     init {
@@ -528,14 +498,6 @@ class MoonAndroidPlugin : MyGoPlugin {
                 runCatching { videoLevel(PluginHost.activity as ComponentActivity, args) }
                     .onSuccess { reply.success(it) }
                     .onFailure { reply.failure(PluginFailure("Unavailable", "Level unavailable")) }
-                return
-            }
-            "dongpianKey" -> {
-                kotlin.concurrent.thread(name = "DongpianKey") {
-                    runCatching { DongpianKey.transform(args) }
-                        .onSuccess { reply.success(it) }
-                        .onFailure { reply.failure(PluginFailure("Unavailable", "Secure storage unavailable")) }
-                }
                 return
             }
             "calendarWeekday" -> {

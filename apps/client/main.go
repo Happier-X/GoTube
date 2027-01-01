@@ -558,7 +558,15 @@ func (a *app) searchPageFor(entry *vodPageEntry) {
 	ui.Column().Style(pageStyle).Children(func() {
 		a.backButton()
 		a.contentTitle("搜索")
-		sourceTabs(selected, siteVOD, localVOD)
+		sourceTabsWithAction(selected, func() {
+			ui.Button("懂片帝").Style(touchStyle).OnClick(func() {
+				q := a.query
+				if selected.Peek() == localVOD && localQuery != nil {
+					q = localQuery
+				}
+				a.openDPSearch(q.Peek())
+			})
+		}, siteVOD, localVOD)
 		ui.Show(func() bool { return selected.Get() == siteVOD }, a.siteSearch, func() {
 			if localQuery == nil {
 				localQuery = ui.NewSignal(a.query.Peek())

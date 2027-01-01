@@ -3,18 +3,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"net/http/cookiejar"
 	"net/url"
 	"strconv"
 	"strings"
@@ -27,23 +20,20 @@ const dpOrigin = "https://www.dongpian.ai"
 
 var errDPResponse = errors.New("懂片帝返回的数据不可用")
 var errDPAuth = errors.New("懂片帝拒绝访问，请检查 API 授权或当前线路权限")
-var errDPSignature = errors.New("懂片帝签名未通过，请检查系统时间，或在授权设置中更新 API 密钥")
+var errDPSignature = errors.New("懂片帝授权失效，请联系站长更新授权")
 var errDPTemporary = errors.New("懂片帝暂时不可用，请稍后重试")
 var errDPNetwork = errors.New("无法连接懂片帝，请检查网络")
 
+var errDPDisabled = errors.New("站点未启用懂片帝，请联系站长在 TVBox 片源中配置")
+
 type dpClient struct {
-	api, assets *http.Client
-	key         string
+	site   *apiClient
+	assets *http.Client
 }
 
-func newDPClient(key string) *dpClient {
-	h := newCMSHTTP()
-	h.Timeout = 20 * time.Second
-	h.Jar, _ = cookiejar.New(nil)
-	return &dpClient{api: h, assets: newCMSHTTP(), key: strings.TrimSpace(key)}
-}
+func newDPClient(site *apiClient) *dpClient { return &dpClient{site: site, assets: newCMSHTTP()} }
 
-// API and CDN requests never share a cookie jar or signing headers.
+// Site credentials are never forwarded to posters, subtitles or media CDNs.
 func (c *dpClient) read(ctx context.Context, raw string, body any, asset bool, limit int64) ([]byte, error) {
 	data, err := c.readOnce(ctx, raw, body, asset, limit)
 	// Only replay an idempotent API read. Rebuild the signature and nonce.
@@ -62,67 +52,50 @@ func (c *dpClient) readOnce(ctx context.Context, raw string, body any, asset boo
 	if !cmsMediaURL(raw) {
 		return nil, errDPResponse
 	}
-	method := http.MethodGet
-	var b []byte
-	if body != nil {
-		method = http.MethodPost
-		var err error
-		b, err = json.Marshal(body)
-		if err != nil {
-			return nil, err
+	if !asset {
+		if !strings.HasPrefix(raw, dpOrigin+"/v1/") {
+			return nil, errDPResponse
 		}
+		data, err := c.site.do(ctx, http.MethodPost, "/api/dongpian", map[string]any{"path": strings.TrimPrefix(raw, dpOrigin+"/v1/"), "body": body})
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			var problem *apiError
+			if errors.As(err, &problem) {
+				switch problem.Status {
+				case 404:
+					return nil, errDPDisabled
+				case 424:
+					return nil, errDPSignature
+				case 403:
+					return nil, errDPAuth
+				case 502, 503, 504:
+					return nil, errDPTemporary
+				}
+				return nil, errDPResponse
+			}
+			if isSessionFailure(err) {
+				return nil, err
+			}
+			return nil, errDPNetwork
+		}
+		if int64(len(data)) > limit {
+			return nil, errDPResponse
+		}
+		return data, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, method, raw, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, errDPResponse
 	}
-	client := c.assets
-	if !asset {
-		if !strings.HasPrefix(raw, dpOrigin+"/v1/") || !libraryPath(req.URL.Path) {
-			return nil, errDPResponse
-		}
-		client = c.api
-		req.Header.Set("Accept", "application/json")
-		if body != nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		if c.key != "" {
-			var nonce [16]byte
-			if _, err := rand.Read(nonce[:]); err != nil {
-				return nil, err
-			}
-			ts, n := strconv.FormatInt(time.Now().UnixMilli(), 10), hex.EncodeToString(nonce[:])
-			mac := hmac.New(sha256.New, []byte(c.key))
-			fmt.Fprintf(mac, "%s\n%s\n%s\n%s", method, req.URL.RequestURI(), ts, n)
-			req.Header.Set("X-AI-Movie-Site-Host", req.URL.Host)
-			req.Header.Set("X-AI-Movie-Timestamp", ts)
-			req.Header.Set("X-AI-Movie-Nonce", n)
-			req.Header.Set("X-AI-Movie-Signature", hex.EncodeToString(mac.Sum(nil)))
-			req.Header.Set("X-AI-Movie-Client-Name", "GoTube")
-			req.Header.Set("X-AI-Movie-Protocol-Version", "2026-07-05.library-v2.playback-v1")
-		}
-	}
-	res, err := client.Do(req)
+	res, err := c.assets.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
 		return nil, errDPNetwork
 	}
 	defer res.Body.Close()
-	if res.StatusCode == 401 || res.StatusCode == 403 {
-		var failure struct{ Error struct{ Code string } }
-		if !asset && json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&failure) == nil &&
-			failure.Error.Code == "invalid_request_signature" {
-			return nil, errDPSignature
-		}
-		return nil, errDPAuth
-	}
-	if res.StatusCode == 502 || res.StatusCode == 503 || res.StatusCode == 504 {
-		return nil, errDPTemporary
-	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, fmt.Errorf("懂片帝请求失败（HTTP %d）", res.StatusCode)
+	if res.StatusCode != http.StatusOK {
+		return nil, errDPResponse
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil || int64(len(data)) > limit {
@@ -131,7 +104,7 @@ func (c *dpClient) readOnce(ctx context.Context, raw string, body any, asset boo
 	return data, nil
 }
 func (c *dpClient) call(ctx context.Context, path string, body, out any) error {
-	data, err := c.read(ctx, dpOrigin+"/v1/"+path, body, false, 12<<20)
+	data, err := c.read(ctx, dpOrigin+"/v1/"+path, body, false, maxAPIRead)
 	if err != nil {
 		return err
 	}
@@ -223,7 +196,7 @@ func (c *dpClient) browse(ctx context.Context, keyword, channel, cursor string) 
 		return nil, "", err
 	}
 	// An empty object or an error envelope with HTTP 200 must not
-	// validate a replacement key. An explicitly empty feed is valid.
+	// appear as a valid catalog. An explicitly empty feed is valid.
 	if channel == "home" && res.Sections == nil && res.Cards == nil && res.Items == nil {
 		return nil, "", errDPResponse
 	}

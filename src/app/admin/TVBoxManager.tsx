@@ -3,6 +3,7 @@ import { ReactNode, useState } from 'react';
 import type { AdminConfig } from '@/lib/admin.types';
 import { phoneApi } from '@/lib/tvbox';
 
+import DongpianSource from './DongpianSource';
 import TVBoxPanel from './TVBoxPanel';
 
 export function sourceSection(key: string) {
@@ -103,6 +104,7 @@ export default function TVBoxManager({
             refresh={refresh}
             onBusy={setImporting}
           />
+          <DongpianSource />
         </fieldset>
       ) : (
         <p className='text-sm text-zinc-400'>

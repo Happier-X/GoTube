@@ -39,12 +39,13 @@ func (p dpBrowsePage) move(forward bool) (dpBrowsePage, bool) {
 	return p, true
 }
 
-func (m *vodManager) dpCatalog(back func()) {
+func (m *vodManager) dpCatalog(initial string, back func()) {
 	t := m.task
 	page := ui.NewSignal[*dpBrowsePage](nil)
 	detail := ui.NewSignal[*tvbox.VodDetail](nil)
-	query := ui.NewSignal("")
-	saved := ui.NewSignal(false)
+	query := ui.NewSignal(initial)
+	client := newDPClient(t.a.api)
+	ui.OnCleanup(client.assets.CloseIdleConnections)
 	load := func(p dpBrowsePage) {
 		if len(p.cursors) == 0 {
 			p.cursors = []string{""}
@@ -64,53 +65,10 @@ func (m *vodManager) dpCatalog(back func()) {
 			}, nil
 		})
 	}
-	connect := func(key string, remember bool) {
-		m.run(30*time.Second, func(ctx context.Context) (func(), error) {
-			stored := key == ""
-			if stored {
-				var err error
-				key, err = m.profile.dpKey(ctx)
-				if err != nil || key == "" {
-					return func() {
-						saved.Set(err != nil)
-						if err != nil {
-							t.status.Set(err.Error())
-						}
-					}, nil
-				}
-			}
-			client := newDPClient(key)
-			items, next, err := client.browse(ctx, "", "home", "")
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			var saveErr error
-			if err == nil && remember && !stored {
-				saveErr = m.profile.saveDPKey(ctx, key)
-			}
-			return func() {
-				if ctx.Err() != nil {
-					return
-				}
-				if stored {
-					saved.Set(true)
-				}
-				if err != nil {
-					t.status.Set(err.Error())
-					return
-				}
-				if saveErr != nil {
-					t.status.Set("授权成功，但未能安全保存新密钥。本次可用。")
-				} else if remember {
-					saved.Set(true)
-				}
-				page.Set(&dpBrowsePage{client: client, channel: "home", cursors: []string{""}, items: items, next: next})
-			}, nil
-		})
-	}
+	start := func() { load(dpBrowsePage{client: client, keyword: initial, channel: "home"}) }
 	ui.Current().Post(func() {
-		if t.ctx.Err() == nil && page.Peek() == nil && !t.busy.Peek() {
-			connect("", false)
+		if t.ctx.Err() == nil {
+			start()
 		}
 	})
 	ui.Show(func() bool { return detail.Get() != nil }, func() {
@@ -123,19 +81,13 @@ func (m *vodManager) dpCatalog(back func()) {
 			ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 				ui.Button("返回").Style(touchStyle).OnClick(back)
 				ui.Text("懂片帝").Style(titleStyle)
-				ui.Show(func() bool { return page.Get() != nil }, func() {
-					ui.Button("授权设置").Style(touchStyle).Disabled(t.busy).OnClick(func() {
-						page.Set(nil)
-						query.Set("")
-						t.status.Set("")
-					})
-				})
+
 			})
 			m.feedback()
 			ui.Dynamic(func() {
 				p := page.Get()
 				if p == nil {
-					vodScroll(func() { m.dpConnect(saved, connect) })
+					ui.Show(func() bool { return !t.busy.Get() }, func() { ui.Button("重试加载").Style(touchStyle).OnClick(start) })
 					return
 				}
 				vodScroll(func() {
@@ -153,77 +105,6 @@ func (m *vodManager) dpCatalog(back func()) {
 			})
 		})
 	})
-}
-
-// Hand off only the fixed public homepage, never API credentials or playback tokens.
-func dpWebsite() {
-	view := ui.Current()
-	failed := ui.NewSignal(false)
-	message := ui.NewSignal("")
-	ui.Text("网页观看").Style(titleStyle)
-	ui.Text("无需填写 API 密钥。在浏览器中搜索和播放，登录状态与播放记录由官网管理。").Style(mutedStyle)
-	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
-		ui.Button("打开懂片帝官网").Style(touchStyle).OnClick(func() {
-			view.OpenURLThen(dpOrigin, func(err error) {
-				failed.Set(err != nil)
-				message.Set("")
-			})
-		})
-		ui.Show(failed, func() {
-			ui.Button("复制官网地址").Style(touchStyle).OnClick(func() {
-				view.WriteClipboardThen(dpOrigin, func(err error) {
-					if err != nil {
-						message.Set("复制失败，请手动输入网址")
-						return
-					}
-					message.Set("已复制官网地址")
-				})
-			})
-		})
-	})
-	ui.Show(failed, func() {
-		ui.Text("无法打开浏览器，请访问 " + dpOrigin).Style(mutedStyle)
-		ui.Show(func() bool { return message.Get() != "" }, func() { ui.Text(message).Style(mutedStyle) })
-	})
-}
-
-func (m *vodManager) dpConnect(saved *ui.Signal[bool], load func(string, bool)) {
-	t := m.task
-	key := ui.NewSignal("")
-	remember := ui.NewSignal(true)
-	connect := func() {
-		if t.busy.Peek() {
-			return
-		}
-		value := strings.TrimSpace(key.Peek())
-		if value == "" || len(value) > 4096 {
-			t.status.Set("请填写有效的懂片帝 API 密钥")
-			return
-		}
-		key.Set("")
-		load(value, remember.Peek())
-	}
-	dpWebsite()
-	ui.Text("GoTube 内播放").Style(titleStyle)
-	ui.Text("请使用服务方授权的懂片帝 API 密钥。仅向 www.dongpian.ai 发送请求签名。").Style(mutedStyle)
-	ui.Show(saved, func() {
-		ui.Text("本机已有授权记录。仅本次使用新密钥时，原记录不变。").Style(mutedStyle)
-		ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
-			ui.Button("用已保存的密钥重试").Style(touchStyle).Disabled(t.busy).OnClick(func() { load("", false) })
-			ui.Button("清除本机密钥").Style(touchStyle).Disabled(t.busy).OnClick(func() {
-				m.run(5*time.Second, func(context.Context) (func(), error) {
-					return func() {
-						saved.Set(false)
-						key.Set("")
-						t.status.Set("已清除本机密钥")
-					}, m.profile.forgetDPKey()
-				})
-			})
-		})
-	})
-	ui.TextInput(key).Password(true).Autocorrect(false).ReadOnly(t.busy).OnSubmit(connect).Label("API 密钥").Style(s.Width(s.Fill), s.MinHeight(46))
-	ui.Checkbox(remember, "验证成功后在本机加密保存").Disabled(t.busy)
-	ui.Button("验证并加载推荐").Style(primaryStyle).Disabled(t.busy).OnClick(connect)
 }
 
 func (m *vodManager) dpResults(p dpBrowsePage, query *ui.Signal[string], load func(dpBrowsePage), open func(tvbox.Vod)) {

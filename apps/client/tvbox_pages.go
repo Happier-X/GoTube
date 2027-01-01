@@ -358,6 +358,7 @@ func (a *app) localSourceAction(d *searchResult) {
 		return
 	}
 	ui.Button("在本机订阅中查找").Style(touchStyle).OnClick(func() { a.openLocalSearch(d.Title) })
+	a.dpSourceAction(d.Title)
 }
 
 func (a *app) subscriptionSearch(query *ui.Signal[string], auto bool) {

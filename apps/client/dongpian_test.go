@@ -18,8 +18,8 @@ func dpFixture() *tvbox.VodDetail {
 	return d
 }
 func TestDPNativePlayback(t *testing.T) {
-	c := newDPClient("")
-	c.api.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+	c := newDPClient(newAPIClient("https://site.example.org", "fixture"))
+	c.site.http.Transport = dpSiteMock(t, func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		io.WriteString(w, `{"lines":[{"url":"https://media.example.org/media/s/id/stream.m3u8"}]}`)
 		return w.Result(), nil
