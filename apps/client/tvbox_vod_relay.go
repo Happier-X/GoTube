@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mediarelay"
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/media"
@@ -27,6 +28,9 @@ func progressiveVOD(raw string) bool {
 func openVODRelay(ctx context.Context, client *http.Client, source string, headers map[string]string, filterAds bool) (string, error) {
 	if !cmsMediaURL(source) {
 		return "", errCMS
+	}
+	if runtime.GOOS == "windows" && dashManifest(source) {
+		return openSplitRelay(ctx, client, source, headers)
 	}
 	if !progressiveVOD(source) || dashManifest(source) || isPlaylist(source) {
 		return openPlaybackRelay(ctx, client, source, headers, filterAds)
@@ -82,6 +86,38 @@ func openVODRelay(ctx context.Context, client *http.Client, source string, heade
 		return "", err
 	}
 	return base + root, nil
+}
+
+// Both engines can request metadata concurrently. Resolve the MPD once,
+// on the loopback handlers, and keep the original manifest for WebView2.
+func openSplitRelay(ctx context.Context, client *http.Client, source string, headers map[string]string) (string, error) {
+	route := mediarelay.New(client, source, mergeHeaderMaps(nil, headers), cmsMediaURL)
+	resolve := sync.OnceValues(func() ([2]string, error) {
+		probe, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		video, audio, err := route.SplitDASH(probe)
+		return [2]string{video, audio}, err
+	})
+	base, err := media.ServeLocal(ctx, client, "live", func(w http.ResponseWriter, r *http.Request, leaf string) {
+		if leaf != "video.mp4" && leaf != "audio.m4a" {
+			route.ServeDASH(w, r, leaf)
+			return
+		}
+		files, err := resolve()
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		index := 0
+		if leaf == "audio.m4a" {
+			index = 1
+		}
+		route.ServeSplitFile(w, r, files[index])
+	})
+	if err != nil {
+		return "", err
+	}
+	return base + "stream.mpd", nil
 }
 
 func mp4VOD(raw string) bool {

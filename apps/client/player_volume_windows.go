@@ -67,6 +67,11 @@ func (p *platformPlayer) bindVolume(store sessionStore) func() {
 		})
 	}
 	return func() {
+		if p.nativeView != nil {
+			ui.Show(p.nativeView.Get, func() {
+				ui.Button("切换至兼容播放").Style(touchStyle).OnClick(p.useWeb)
+			})
+		}
 		ui.Row().Style(rowStyle).Children(func() {
 			ui.Button(func() string {
 				if value.Get() == 0 {

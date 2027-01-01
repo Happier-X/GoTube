@@ -88,11 +88,6 @@ type webAudioTrack struct {
 
 func (p *platformPlayer) audioRestore(*vodRecorder) func() { return nil }
 func (p *platformPlayer) audioTools(rec *vodRecorder) {
-	if p.nativeView != nil {
-		ui.Show(p.nativeView.Get, func() {
-			ui.Button("切换至兼容播放").Style(touchStyle).OnClick(p.useWeb)
-		})
-	}
 	restored := false
 	ui.Dynamic(func() {
 		tracks := p.audio.Get()
@@ -124,6 +119,9 @@ func (p *platformPlayer) audioTools(rec *vodRecorder) {
 
 type platformPlayer struct {
 	native     *mfPlayer
+	split      *splitAudio
+	splitHeld  bool
+	live       bool
 	nativeView *ui.Signal[bool]
 	lastNative platformVideoState
 	audio      *ui.Signal[[]webAudioTrack]
@@ -286,7 +284,20 @@ func (p *platformPlayer) command(name string, value float64) {
 	// Commands originate on the UI thread. Retain their latest values in
 	// the regular queue so a WebView handoff can restore playback intent.
 	if p.native != nil {
-		p.native.command(name, value)
+		if p.split != nil {
+			p.split.command(name, value)
+			// Arm both clocks before releasing the picture. Keep the user's
+			// play intent separate from this temporary decoder hold.
+			if name == "seek" || name == "play" && !p.native.playing {
+				p.splitHeld = true
+				p.native.player.Pause()
+			}
+		}
+		if p.splitHeld && name == "play" {
+			p.native.playing = true
+		} else if p.split == nil || name != "volume" && name != "muted" {
+			p.native.command(name, value)
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -427,6 +438,7 @@ func (p *platformPlayer) Destroy() {
 		p.cancel()
 	}
 	p.receive = nil
+	p.closeSplit()
 	if p.native != nil {
 		p.native.close()
 		p.native = nil

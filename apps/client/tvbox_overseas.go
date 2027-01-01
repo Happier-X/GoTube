@@ -40,7 +40,8 @@ func needsVODHLSRelay(v *libraryPlayback, raw string, p settings) bool {
 
 func vodPlaybackRelay(v *libraryPlayback, raw string, p settings) string {
 	source := vodRelaySource(v, raw, vodProxyURL(p.VODProxy) != nil)
-	if source == "" && needsVODHLSRelay(v, raw, p) && cmsMediaURL(raw) {
+	adaptive := runtime.GOOS == "windows" && (isPlaylist(raw) || dashManifest(raw))
+	if source == "" && (adaptive || needsVODHLSRelay(v, raw, p)) && cmsMediaURL(raw) {
 		source = raw
 	}
 	return source

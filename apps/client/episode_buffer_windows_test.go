@@ -66,7 +66,8 @@ func TestDesktopVODRelayHandoff(t *testing.T) {
 		headers, disableAds, relay bool
 	}{
 		{"filtered HLS", "m3u8", false, false, true},
-		{"direct HLS", "m3u8", false, true, false},
+		{"unfiltered HLS", "m3u8", false, true, true},
+		{"headerless DASH", "mpd", false, true, true},
 		{"header HLS", "m3u8", true, true, true},
 		{"file", "mp4", false, false, true},
 		{"indexed FLV", "flv", false, false, true},

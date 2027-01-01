@@ -44,6 +44,8 @@ assert.equal(multi.choose(-1)[1].selected, true);
 const file = boot('https://stream.example/a.mp4');
 assert.deepEqual(file.result.audio, []);
 file.video.audioTracks = [{ language: 'zh', enabled: true }, { label: 'English', enabled: false }];
+// A selection made before the menu reports newly discovered tracks is stale.
+assert.deepEqual(file.choose(1), [{ label: 'zh', selected: true }, { label: 'English', selected: false }]);
 assert.equal(file.choose(1)[1].selected, true);
 assert.equal(file.video.audioTracks[0].enabled, false);
 assert.equal(file.choose(99)[1].selected, true);
