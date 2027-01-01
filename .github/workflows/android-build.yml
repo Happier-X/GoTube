@@ -43,6 +43,9 @@ jobs:
           cache-dependency-path: apps/client/go.sum
       - name: Verify and test Go module
         run: |
+          # Run the companion JVM tests on the build JDK. JDK 24+ rejects java.security.manager=allow.
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
           go mod tidy -diff
           go mod verify
           go tool mygo vet .
