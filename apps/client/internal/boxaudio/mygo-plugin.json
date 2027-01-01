@@ -1,0 +1,19 @@
+{
+  "libraries": [
+    {
+      "name": "gotube_audio",
+      "files": {
+        "android-arm64": {
+          "name": "libgotube_audio.so",
+          "url": "https://raw.githubusercontent.com/Happier-X/GoTube/96b4536a9a5929490ac634bc717b034c8699c363/apps/client/internal/boxaudio/android-arm64/libgotube_audio.so",
+          "sha256": "8158be01133ab57141b472339aed879b053da4d82887d0206c1726e544b38269"
+        },
+        "android-amd64": {
+          "name": "libgotube_audio.so",
+          "url": "https://raw.githubusercontent.com/Happier-X/GoTube/96b4536a9a5929490ac634bc717b034c8699c363/apps/client/internal/boxaudio/android-amd64/libgotube_audio.so",
+          "sha256": "23e8fe09531ccafdf238615cf5521aeb1f790cebc14e87c37df2aaf2b700e9fa"
+        }
+      }
+    }
+  ]
+}

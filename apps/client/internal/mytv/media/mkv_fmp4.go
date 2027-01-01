@@ -12,6 +12,7 @@ import (
 	"math"
 	"math/bits"
 	"net/http"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -391,7 +392,7 @@ func newMKVPlanWithAudio(ctx, life context.Context, client *http.Client, source 
 	for i := range tracks {
 		tracks[i].noDecoder = !systemDecodes(tracks[i].codecID)
 	}
-	sel, err := planMKVTracks(tracks, wantAudio)
+	sel, err := planMKVTracksWithPolicy(tracks, wantAudio, runtime.GOOS == "android")
 	if err != nil {
 		return nil, err
 	}
@@ -1185,6 +1186,10 @@ func selectMKVTracks(tracks []mkvTrack) (video mkvTrack, audio *mkvTrack, err er
 }
 
 func planMKVTracks(tracks []mkvTrack, wantAudio uint64) (mkvTrackSelection, error) {
+	return planMKVTracksWithPolicy(tracks, wantAudio, false)
+}
+
+func planMKVTracksWithPolicy(tracks []mkvTrack, wantAudio uint64, preserveAllAudio bool) (mkvTrackSelection, error) {
 	var sel mkvTrackSelection
 	var bestVideo *mkvTrack
 	var bestAudio *mkvTrack
@@ -1239,6 +1244,11 @@ func planMKVTracks(tracks []mkvTrack, wantAudio uint64) (mkvTrackSelection, erro
 				bestVideo = &cp
 			}
 		case 2: // Audio
+			// Only the PCM path inflates compressed audio blocks.
+			if preserveAllAudio && (tr.unsupportedEncoding || tr.zlibCompressed && !tr.isPCM()) {
+				otherAudio = append(otherAudio, tr.codecID)
+				continue
+			}
 			if tr.sampleRate == 0 {
 				tr.sampleRate = 48000
 			}
@@ -1296,7 +1306,9 @@ func planMKVTracks(tracks []mkvTrack, wantAudio uint64) (mkvTrackSelection, erro
 		}
 		return sel, errors.New("media: MKV has no supported HEVC or H.264 video track")
 	}
-	if bestAudio == nil && len(otherAudio) > 0 {
+	// Media3 can expose the original Matroska tracks to its renderers.
+	// Even a usable AAC fallback can be commentary rather than the main mix.
+	if len(otherAudio) > 0 && (bestAudio == nil || preserveAllAudio) {
 		return sel, fmt.Errorf("%w: MKV audio is %s", ErrNeedsExternalPlayer, strings.Join(otherAudio, ", "))
 	}
 	sel.video = *bestVideo

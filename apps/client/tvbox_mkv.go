@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -60,19 +61,30 @@ func pickMKVSubtitle(tracks []media.SubtitleTrack) uint64 {
 	return pick
 }
 
+func mkvResume(position int64, v videoState) int64 {
+	if v.Ready && v.DurationMS > 0 && !v.Ended {
+		return v.PositionMS / 1000
+	}
+	return position
+}
+
 func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, picker func(), chrome androidPlayback, save func(videoState), newClient func() *http.Client) {
 	audio, manual := ui.NewSignal(uint64(0)), ui.NewSignal(uint64(0))
 	direct := ui.NewSignal(false)
 	resume := position
 	capture := func(v videoState) {
-		if v.Ready && v.DurationMS > 0 && !v.Ended {
-			resume = v.PositionMS / 1000
-		}
+		resume = mkvResume(resume, v)
 		save(v)
 	}
 	ui.Dynamic(func() {
 		if direct.Get() {
-			a.playResolvedMedia(raw, resume, prefs, false, picker, chrome, capture)
+			// Keep the caller's verified URL, including any header/proxy relay.
+			// Library playback has no vodSkip to select the Media3 view.
+			original := chrome
+			if runtime.GOOS == "android" {
+				original.boxMedia = true
+			}
+			a.playResolvedMedia(raw, resume, prefs, false, picker, original, capture)
 			return
 		}
 		number := audio.Get()
@@ -176,6 +188,12 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 			a.playResolvedMedia(route.URL, resume, prefs, false, picker, current, capture)
 			ui.Show(func() bool { return !a.fullscreen.Get() }, func() {
 				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
+					original := func() {
+						ui.Button("播放原文件").Style(touchStyle).OnClick(func() { direct.Set(true) })
+					}
+					if runtime.GOOS == "android" {
+						original()
+					}
 					for _, track := range route.Audio {
 						ui.Button("音轨 · " + track.Label).Style(touchStyle).Disabled(func() bool { return track.TrackNum == route.Active }).OnClick(func() { chrome.recorder.rememberAudio(track.Label); audio.Set(track.TrackNum) })
 					}
@@ -203,7 +221,9 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 							}
 						})
 					})
-					ui.Button("播放原文件").Style(touchStyle).OnClick(func() { direct.Set(true) })
+					if runtime.GOOS != "android" {
+						original()
+					}
 				})
 			})
 		})

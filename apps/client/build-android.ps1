@@ -20,6 +20,8 @@ try {
     $preview | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $config -Encoding utf8NoBOM
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'android-transport.init.gradle') -Destination $initFile
     $env:MYGO_LDFLAGS = "$previousFlags -X main.previewLANHTTP=1".Trim()
+    go run ./internal/boxaudio/prepare.go
+    if ($LASTEXITCODE -ne 0) { throw 'Android audio library verification failed' }
     go tool mygo build -platform android -debug -o build/preview
     if ($LASTEXITCODE -ne 0) { throw "Android preview build exited with $LASTEXITCODE" }
 } finally {

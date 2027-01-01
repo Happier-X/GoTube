@@ -3,7 +3,9 @@ package dev.mygo
 // Standalone JVM checks. Compile with MoonBoxView.kt, run dev.mygo.BoxRecoveryTestKt.
 fun main() {
     val session = BoxRecovery()
-    check(session.audio() && !session.audio())
+    check(!session.softwareAudio)
+    check(session.audio() && session.softwareAudio && !session.audio())
+    check(!session.softwareVideo)
     check(session.video(false) && !session.softwareVideo)
     check(session.timeout() && !session.timeout())
     check(session.video(false) && session.softwareVideo)

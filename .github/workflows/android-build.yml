@@ -83,6 +83,7 @@ jobs:
           jq --arg keystore "$keystore" --arg alias "$ANDROID_KEY_ALIAS" \
             '.android += {keystore: $keystore, keyAlias: $alias}' mygo.json > mygo.ci.json
           mv mygo.ci.json mygo.json
+          go run ./internal/boxaudio/prepare.go
           go tool mygo build -platform android
       - name: Verify signed APK and prepare release files
         run: |
@@ -94,6 +95,7 @@ jobs:
           version_code=$(jq -er '.android.versionCode' mygo.json)
           apk=$(find build/android -maxdepth 1 -name '*.apk' -print -quit)
           test -n "$apk"
+          go run ./internal/boxaudio/prepare.go "$apk"
           mkdir dist
           name="moontvplus-phone-$version-release-signed.apk"
           cp -- "$apk" "dist/$name"

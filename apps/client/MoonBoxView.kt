@@ -77,7 +77,8 @@ private fun transport(source: String): Call.Factory {
 // One policy per source, retained across player replacements and READY events.
 internal class BoxRecovery {
     private var timeoutRetried = false
-    private var audioRetried = false
+    var softwareAudio = false
+        private set
     private var videoRetried = false
     var softwareVideo = false
         private set
@@ -91,8 +92,8 @@ internal class BoxRecovery {
     }
 
     fun audio(): Boolean {
-        if (audioRetried) return false
-        audioRetried = true
+        if (softwareAudio) return false
+        softwareAudio = true
         return true
     }
 
@@ -159,12 +160,17 @@ private val Format.decodeKey get() = "$sampleMimeType $codecs ${width}x$height"
 
 class MoonBoxView(context: Context, private val id: Long, private val source: String) :
     TextureView(context), TextureView.SurfaceTextureListener, Player.Listener {
-    private val factory = DefaultMediaSourceFactory(OkHttpDataSource.Factory(transport(source)))
+    // Verified offline TVBox files are flat media, never remote playlists.
+    // Do not enable file: for playlists obtained over the network.
+    private val offline = source.startsWith("/") && source.endsWith(".media")
+    private val factory = if (offline) {
+        DefaultMediaSourceFactory(androidx.media3.datasource.FileDataSource.Factory())
+    } else DefaultMediaSourceFactory(OkHttpDataSource.Factory(transport(source)))
     private val recovery = BoxRecovery()
     private val captions = MoonBoxText(id)
     private val playedFormats = mutableSetOf<String>()
     private fun buildDecoder(): ExoPlayer {
-        val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+        val renderers = MoonAudioRenderers(context, recovery.softwareAudio).setEnableDecoderFallback(true)
         if (recovery.softwareVideo) {
             renderers.setMediaCodecSelector(MediaCodecSelector { mime, secure, tunneling ->
                 val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
@@ -388,7 +394,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
                 return recoverVideo(reason, beyond)
             }
         }
-        if (!ready && !triedHls && e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) {
+        if (!offline && !ready && !triedHls && e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) {
             triedHls = true
             decoder.setMediaItem(MediaItem.Builder().setUri(source).setMimeType(MimeTypes.APPLICATION_M3U8).build(), false)
             decoder.prepare()
