@@ -117,6 +117,10 @@ var testPGSEnd = testPGSSegment(0x80)
 //	7 s    a box until the next set, which is at 17 s
 //	17 s   a box for 2 s
 func buildPGSMKV(t *testing.T) []byte {
+	return buildPGSMKVWithTracks(t, testMKVTrack(1, 1, "V_MPEGH/ISO/HEVC", testHVCC(), testMKVVideo()))
+}
+
+func buildPGSMKVWithTracks(t *testing.T, tracks ...[]byte) []byte {
 	t.Helper()
 	f32 := func(v float32) []byte { return binary.BigEndian.AppendUint32(nil, math.Float32bits(v)) }
 	deflate := func(b []byte) []byte {
@@ -135,7 +139,7 @@ func buildPGSMKV(t *testing.T) []byte {
 	head := append(encodeTestEBML(ebmlIDInfo, append(
 		encodeTestEBML(ebmlIDTimestampScale, []byte{0x0F, 0x42, 0x40}), encodeTestEBML(ebmlIDDuration, f32(24000))...)),
 		encodeTestEBML(ebmlIDTracks, bytes.Join([][]byte{
-			testMKVTrack(1, 1, "V_MPEGH/ISO/HEVC", testHVCC(), testMKVVideo()),
+			bytes.Join(tracks, nil),
 			testMKVTrack(3, 17, "S_HDMV/PGS", nil, encodeTestEBML(ebmlIDLanguage, []byte("chi"))),
 			testMKVTrack(4, 17, "S_HDMV/PGS", nil, encodeTestEBML(ebmlIDLanguage, []byte("eng")), compressed),
 		}, nil))...)
@@ -198,6 +202,9 @@ func TestMKVPGSStream(t *testing.T) {
 	u, err := Open(t.Context(), server.Client(), server.URL+"/movie.mkv", 0)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !u.HEVC {
+		t.Fatal("missing HEVC flag")
 	}
 	if len(u.Subtitles) != 2 || !u.Subtitles[0].Picture() || !u.Subtitles[1].Picture() {
 		t.Fatal(u.Subtitles)

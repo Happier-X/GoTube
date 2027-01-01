@@ -64,6 +64,8 @@ type settings struct {
 	NextEpisodePreCache    bool           `json:"next_episode_pre_cache,omitempty"`
 	AutoNext               bool           `json:"auto_next,omitempty"`
 	PlaybackSpeed          int            `json:"playback_speed,omitempty"`
+	WindowsVolume          int            `json:"windows_volume,omitempty"` // Last audible percentage, zero means unset.
+	WindowsMuted           bool           `json:"windows_muted,omitempty"`
 	SeekSeconds            int64          `json:"seek_seconds,omitempty"`
 	Gestures               pictureOptions `json:"picture_gestures,omitzero"`
 	IntroSeconds           int64          `json:"intro_seconds,omitempty"`

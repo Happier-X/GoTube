@@ -272,9 +272,7 @@ func (p *platformPlayer) poll(ctx context.Context) (platformVideoState, []webAud
 	p.bufferState = mediaBuffer{report.Buffering, time.Duration(report.BufferedPosition) * time.Millisecond}
 	if len(commands) > 0 {
 		ack := commands[len(commands)-1].ID
-		for len(p.pending) > 0 && p.pending[0].ID <= ack {
-			p.pending = p.pending[1:]
-		}
+		p.acknowledge(ack)
 	}
 	p.mu.Unlock()
 	return platformVideoState{

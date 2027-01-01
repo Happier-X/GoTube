@@ -121,6 +121,10 @@ const (
 // player can.
 var ErrNeedsExternalPlayer = errors.New("media: needs an external player")
 
+// ErrDolbyUnavailable indicates a missing decoder for the requested track
+// or for Dolby audio with no playable fallback.
+var ErrDolbyUnavailable = fmt.Errorf("%w: Dolby decoder unavailable", ErrNeedsExternalPlayer)
+
 // systemDecodes reports whether this system has the decoder of an MKV audio
 // track the player otherwise takes. Only Windows may lack one.
 var systemDecodes = func(codecID string) bool { return true }
@@ -390,7 +394,10 @@ func newMKVPlanWithAudio(ctx, life context.Context, client *http.Client, source 
 	// Parse Tracks and select primary supported video + requested/default audio track.
 	tracks := parseMKVTracks(tracksPayload)
 	for i := range tracks {
-		tracks[i].noDecoder = !systemDecodes(tracks[i].codecID)
+		tr := &tracks[i]
+		if tr.flagEnabled && tr.trackType == 2 && (tr.codecID == "A_AC3" || tr.codecID == "A_EAC3") {
+			tr.noDecoder = !systemDecodes(tr.codecID)
+		}
 	}
 	sel, err := planMKVTracksWithPolicy(tracks, wantAudio, runtime.GOOS == "android")
 	if err != nil {
@@ -1196,6 +1203,8 @@ func planMKVTracksWithPolicy(tracks []mkvTrack, wantAudio uint64, preserveAllAud
 	var pickedAudio *mkvTrack
 	var highBitAVC bool
 	var otherAudio []string
+	var missingDolby bool
+	var requestedDolby string
 
 	for i := range tracks {
 		tr := tracks[i]
@@ -1245,7 +1254,15 @@ func planMKVTracksWithPolicy(tracks []mkvTrack, wantAudio uint64, preserveAllAud
 			}
 		case 2: // Audio
 			// Only the PCM path inflates compressed audio blocks.
-			if preserveAllAudio && (tr.unsupportedEncoding || tr.zlibCompressed && !tr.isPCM()) {
+			if tr.unsupportedEncoding || tr.zlibCompressed && !tr.isPCM() {
+				otherAudio = append(otherAudio, tr.codecID)
+				continue
+			}
+			if tr.noDecoder && (tr.codecID == "A_AC3" || tr.codecID == "A_EAC3") {
+				missingDolby = true
+				if wantAudio != 0 && tr.number == wantAudio {
+					requestedDolby = tr.codecID
+				}
 				otherAudio = append(otherAudio, tr.codecID)
 				continue
 			}
@@ -1259,17 +1276,17 @@ func planMKVTracksWithPolicy(tracks []mkvTrack, wantAudio uint64, preserveAllAud
 			case tr.codecID == "A_AAC" || strings.HasPrefix(tr.codecID, "A_AAC/"):
 				tr.mp4Codec = "mp4a"
 				tr.frameSamples = aacFrameSamples
-			case tr.codecID == "A_AC3" && !tr.noDecoder:
+			case tr.codecID == "A_AC3":
 				tr.mp4Codec = "ac-3"
 				tr.frameSamples = ac3FrameSamples
-			case tr.codecID == "A_EAC3" && !tr.noDecoder:
+			case tr.codecID == "A_EAC3":
 				tr.mp4Codec = "ec-3"
 				tr.frameSamples = ac3FrameSamples
 			case tr.isPCM():
 				if tr.bitDepth == 0 {
 					tr.bitDepth = 16
 				}
-				if tr.unsupportedEncoding || !isSupportedMKVPCM(tr.bitDepth, tr.channels, tr.sampleRate) {
+				if !isSupportedMKVPCM(tr.bitDepth, tr.channels, tr.sampleRate) {
 					otherAudio = append(otherAudio, tr.pcmName())
 					continue
 				}
@@ -1305,6 +1322,12 @@ func planMKVTracksWithPolicy(tracks []mkvTrack, wantAudio uint64, preserveAllAud
 			return sel, fmt.Errorf("%w: MKV video is 10-bit (or 4:2:2/4:4:4) H.264", ErrNeedsExternalPlayer)
 		}
 		return sel, errors.New("media: MKV has no supported HEVC or H.264 video track")
+	}
+	if requestedDolby != "" {
+		return sel, fmt.Errorf("%w: MKV track %d (%s)", ErrDolbyUnavailable, wantAudio, requestedDolby)
+	}
+	if bestAudio == nil && missingDolby {
+		return sel, fmt.Errorf("%w: MKV audio is %s", ErrDolbyUnavailable, strings.Join(otherAudio, ", "))
 	}
 	// Media3 can expose the original Matroska tracks to its renderers.
 	// Even a usable AAC fallback can be commentary rather than the main mix.

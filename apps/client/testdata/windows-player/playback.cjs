@@ -18,8 +18,8 @@ function player(source, engine) {
   class Hls {
     static isSupported() { return true; }
     static ErrorTypes = { MEDIA_ERROR: "media", NETWORK_ERROR: "network" };
-    static ErrorDetails = { FRAG_LOAD_ERROR: "fragLoadError", AUDIO_TRACK_LOAD_TIMEOUT: "audioTrackLoadTimeOut" };
-    static Events = { ERROR: "hlsError" };
+    static ErrorDetails = { MANIFEST_INCOMPATIBLE_CODECS_ERROR: "incompatible", FRAG_LOAD_ERROR: "fragLoadError", AUDIO_TRACK_LOAD_TIMEOUT: "audioTrackLoadTimeOut" };
+    static Events = { ERROR: "hlsError", MANIFEST_LOADED: "hlsManifest" };
     on(name, fn) { events[name] = fn; }
     startLoad(at) { events.restart = at; }
     destroy() {}
@@ -28,12 +28,12 @@ function player(source, engine) {
     attachMedia() {}
   }
   const dash = {
-    initialize() {}, updateSettings() {}, on() {}, attachSource(s) { this.url = s; },
+    initialize() {}, updateSettings() {}, on(name, fn) { events[name] = fn; }, attachSource(s) { this.url = s; },
     addRequestInterceptor(fn) { this.intercept = fn; }, getTracksFor() { return []; },
   };
   const window = {
     addEventListener(name, fn) { events[name] = fn; }, Hls: engine || Hls, MediaSource: {},
-    dashjs: { MediaPlayer: Object.assign(() => ({ create: () => dash }), { events: {} }) },
+    dashjs: { MediaPlayer: Object.assign(() => ({ create: () => dash }), { events: { ERROR: "dashError", MANIFEST_LOADED: "dashManifest" } }) },
   };
   runInNewContext(script, {
     window, URL, Hls: window.Hls, HTMLMediaElement: { HAVE_METADATA: 1, HAVE_FUTURE_DATA: 3 }, MediaError: { MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 },
@@ -44,7 +44,7 @@ function player(source, engine) {
   const send = (...ops) => JSON.parse(window.moonPlayer({
     source, commands: ops.map(([name, value]) => ({ name, value, id: ++id })),
   }));
-  return { send, video, events, dash, retries: () => retries };
+  return { window, send, video, events, dash, retries: () => retries };
 }
 
 // Exercise the shipped parser and audio controller with an in-memory master.
@@ -54,6 +54,7 @@ async function alternateAudio() {
   global.location = { href: "https://example.org/" };
   global.MediaSource = { isTypeSupported: () => true };
   const Hls = require("../../windows-player/hls.min.js");
+  let profile = "avc1.42e01e";
   class MemoryLoader {
     abort() {}
     destroy() {}
@@ -62,7 +63,7 @@ async function alternateAudio() {
       const data = `#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="main",LANGUAGE="zh",NAME="国语",DEFAULT=YES,AUTOSELECT=YES,URI="zh.m3u8"
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="main",LANGUAGE="en",NAME="英语",DEFAULT=NO,AUTOSELECT=YES,URI="en.m3u8"
-#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="main"
+#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS="${profile},mp4a.40.2",AUDIO="main"
 video.m3u8`;
       queueMicrotask(() => callbacks.onSuccess({ url: context.url, data }, { parsing: {}, loading: {} }, context, null));
     }
@@ -83,9 +84,83 @@ video.m3u8`;
   assert.equal(p.send(["audio", 1]).audio[1].selected, true);
   assert.equal(p.send(["audio", 99]).audio[1].selected, true);
   p.events.pagehide();
+
+  profile = "hvc1.1.6.L93.B0";
+  global.MediaSource.isTypeSupported = type => !type.includes("hvc1");
+  const rejected = player("https://example.org/unsupported.m3u8", TestHls);
+  rejected.window.MediaSource = global.MediaSource;
+  rejected.send();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(rejected.send().error, "hevc-unsupported");
+  rejected.events.pagehide();
+}
+
+function codecChecks() {
+  const supports = type => /avc1|mp4a|ec-3/.test(type);
+  const hevc = "hvc1.1.6.L93.B0,mp4a.40.2";
+  for (const [rows, expected, probe] of [
+    [[hevc], "hevc-unsupported", supports],
+    [["avc1.42e01e,ac-3"], "dolby-unsupported", supports],
+    [["avc1.42e01e,ac-3,ec-3"], "codecs-unsupported", supports],
+    [[hevc, "avc1.42e01e,mp4a.40.2"], "codecs-unsupported", supports],
+    [[hevc, undefined], "codecs-unsupported", supports],
+    [[hevc], "codecs-unsupported", () => { throw Error(); }],
+  ]) {
+    const p = player("https://example.org/master.m3u8");
+    p.window.MediaSource.isTypeSupported = probe;
+    p.send();
+    p.events.hlsManifest(null, { levels: rows.map(CODECS => ({ attrs: { CODECS } })) });
+    assert.equal(p.send().error, "");
+    p.events.hlsError(null, { fatal: true, type: "media", details: "incompatible" });
+    assert.equal(p.send().error, expected);
+    assert.equal(p.retries(), 0);
+  }
+  for (const code of [11, 35]) {
+    const p = player("https://example.org/master.mpd");
+    p.window.MediaSource.isTypeSupported = supports;
+    p.send();
+    const set = { mimeType: "video/mp4", Representation: [{ codecs: "hev1.1.6.L93.B0" }] };
+    p.events.dashManifest({ data: { Period: [{ AdaptationSet: [set] }] } });
+    p.events.dashError({ error: { code } });
+    assert.equal(p.send().error, code === 35 ? "hevc-unsupported" : "dash-error");
+  }
+  const p = player("https://example.org/hevc.mkv");
+  p.send();
+  p.video.error = { code: 4 };
+  p.events.error();
+  assert.equal(p.send().error, "unsupported-source");
 }
 
 async function check() {
+  codecChecks();
+  {
+    const p = player("https://cdn.example/volume.mp4");
+    let atPlay;
+    p.video.play = async () => { atPlay = [p.video.volume, p.video.muted]; };
+    p.send(["play"], ["volume", 0]);
+    assert.deepEqual(atPlay, [0, true]);
+    p.send(["volume", 0.37]);
+    for (const event of ["loadstart", "loadedmetadata", "canplay", "playing"]) {
+      p.video.volume = 1;
+      p.video.muted = true;
+      p.events[event]();
+      assert.deepEqual([p.video.volume, p.video.muted], [0.37, false]);
+    }
+    p.send(["volume", NaN], ["volume", Infinity], ["volume", null]);
+    assert.equal(p.video.volume, 0.37);
+    p.send(["volume", -1]);
+    assert.deepEqual([p.video.volume, p.video.muted], [0, true]);
+    p.send(["volume", 2]);
+    assert.deepEqual([p.video.volume, p.video.muted], [1, false]);
+    const h = player("https://cdn.example/volume.m3u8");
+    h.send(["volume", 0.5], ["play"]);
+    h.events.hlsError(null, { type: "media", fatal: true });
+    h.send(["volume", 0]);
+    h.video.volume = 1;
+    h.video.muted = false;
+    h.events.loadedmetadata();
+    assert.deepEqual([h.video.volume, h.video.muted], [0, true]);
+  }
   await alternateAudio();
   const base = "http://127.0.0.1:3124/gotube-live/" + "A".repeat(26) + "/";
   const { send, dash } = player(base + "stream.mpd");
@@ -96,7 +171,7 @@ async function check() {
   assert.equal(native.video.src, "https://example.org/master.m3u8");
   native.video.error = { code: 4 };
   native.events.error();
-  assert.equal(native.send().error, "media-error");
+  assert.equal(native.send().error, "unsupported-source");
   const local = player(base + "stream.m3u8", unsupported);
   local.video.canPlayType = () => "probably";
   assert.equal(local.send().error, "hls-unavailable");

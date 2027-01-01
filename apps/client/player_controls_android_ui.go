@@ -37,45 +37,47 @@ func (chrome androidPlayback) playIntent() *ui.Signal[bool] {
 }
 
 type androidPlayback struct {
-	pictureTools       bool
-	gestures           pictureOptions
-	seekPreview        *ui.Signal[float64]
-	seekFrame          seekFrameReader
-	boxProgress        func()
-	liveFailed         func()
-	liveReconnect      func()
-	boxMedia           bool
-	embeddedCaption    func(int64) string
-	textMenu           *ui.Signal[*boxTextMenu]
-	quality            *episodeQuality
-	cinema             *cinemaActions
-	render             *phoneRender
-	subtitleDelay      *ui.Signal[int64]
-	quick              int64
-	buffer             *episodeBuffer
-	prepared           *preparedEpisode
-	vodSkip            *vodPlaybackSkip
-	recorder           *vodRecorder
-	buffered           *ui.Signal[int]
-	boost              func(bool)
-	level              func(string, float64)
-	onBackground       func(func())
-	readOnly           bool
-	offline            bool
-	commentStyle       *ui.Signal[commentOptions]
-	swipe              func(ui.Touch)
-	subtitles          *ui.Signal[[]subtitleCue]
-	publish            func(time.Duration, bool, float64)
-	follow             *ui.Signal[roomVideo]
-	short              bool
-	comments           *ui.Signal[[]timedComment]
-	hideComments       *ui.Signal[bool]
-	title, episode     string
-	picking            *ui.Signal[bool]
-	recovery           *androidRecoveryHooks
-	openFailureSources func()
-	nextEpisode        func()
-	canAdvance         func() bool
+	pictureTools                bool
+	gestures                    pictureOptions
+	seekPreview                 *ui.Signal[float64]
+	seekFrame                   seekFrameReader
+	boxProgress                 func()
+	liveFailed                  func()
+	liveReconnect               func()
+	boxMedia                    bool
+	hevcVideo, dolbyUnavailable bool
+	tryOtherAudio               func(string) bool
+	embeddedCaption             func(int64) string
+	textMenu                    *ui.Signal[*boxTextMenu]
+	quality                     *episodeQuality
+	cinema                      *cinemaActions
+	render                      *phoneRender
+	subtitleDelay               *ui.Signal[int64]
+	quick                       int64
+	buffer                      *episodeBuffer
+	prepared                    *preparedEpisode
+	vodSkip                     *vodPlaybackSkip
+	recorder                    *vodRecorder
+	buffered                    *ui.Signal[int]
+	boost                       func(bool)
+	level                       func(string, float64)
+	onBackground                func(func())
+	readOnly                    bool
+	offline                     bool
+	commentStyle                *ui.Signal[commentOptions]
+	swipe                       func(ui.Touch)
+	subtitles                   *ui.Signal[[]subtitleCue]
+	publish                     func(time.Duration, bool, float64)
+	follow                      *ui.Signal[roomVideo]
+	short                       bool
+	comments                    *ui.Signal[[]timedComment]
+	hideComments                *ui.Signal[bool]
+	title, episode              string
+	picking                     *ui.Signal[bool]
+	recovery                    *androidRecoveryHooks
+	openFailureSources          func()
+	nextEpisode                 func()
+	canAdvance                  func() bool
 }
 
 var (

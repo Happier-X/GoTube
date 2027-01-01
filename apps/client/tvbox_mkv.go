@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -71,6 +72,9 @@ func mkvResume(position int64, v videoState) int64 {
 func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, picker func(), chrome androidPlayback, save func(videoState), newClient func() *http.Client) {
 	audio, manual := ui.NewSignal(uint64(0)), ui.NewSignal(uint64(0))
 	direct := ui.NewSignal(false)
+	var fallback desktopAudioFallback
+	var dolbyUnavailable bool
+	audioNotice := ui.NewSignal("")
 	resume := position
 	capture := func(v videoState) {
 		resume = mkvResume(resume, v)
@@ -81,6 +85,7 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 			// Keep the caller's verified URL, including any header/proxy relay.
 			// Library playback has no vodSkip to select the Media3 view.
 			original := chrome
+			original.dolbyUnavailable = dolbyUnavailable
 			if runtime.GOOS == "android" {
 				original.boxMedia = true
 			}
@@ -103,6 +108,7 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 					return
 				}
 				if err != nil {
+					dolbyUnavailable = errors.Is(err, media.ErrDolbyUnavailable)
 					direct.Set(true)
 					return
 				}
@@ -124,6 +130,21 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 				return
 			}
 			current := chrome
+			if runtime.GOOS == "windows" {
+				current.hevcVideo = route.HEVC
+				current.tryOtherAudio = func(code string) bool {
+					if life.Err() != nil || audio.Peek() != number {
+						return false
+					}
+					next := fallback.next(route.Audio, route.Active, code)
+					if next == 0 {
+						return false
+					}
+					audioNotice.Set("原音轨解码失败，已切换音轨。")
+					audio.Set(next)
+					return true
+				}
+			}
 			if current.subtitles == nil {
 				current.subtitles = ui.NewSignalFunc([]subtitleCue(nil), nil)
 			}
@@ -186,6 +207,7 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 				return truncateRunes(route.Caption(track, time.Duration(ms)*time.Millisecond), 500)
 			}
 			a.playResolvedMedia(route.URL, resume, prefs, false, picker, current, capture)
+			ui.Show(func() bool { return audioNotice.Get() != "" && !a.fullscreen.Get() }, func() { ui.Text(audioNotice).Style(mutedStyle) })
 			ui.Show(func() bool { return !a.fullscreen.Get() }, func() {
 				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 					original := func() {
@@ -195,7 +217,12 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 						original()
 					}
 					for _, track := range route.Audio {
-						ui.Button("音轨 · " + track.Label).Style(touchStyle).Disabled(func() bool { return track.TrackNum == route.Active }).OnClick(func() { chrome.recorder.rememberAudio(track.Label); audio.Set(track.TrackNum) })
+						ui.Button("音轨 · " + track.Label).Style(touchStyle).Disabled(func() bool { return track.TrackNum == route.Active }).OnClick(func() {
+							chrome.recorder.rememberAudio(track.Label)
+							audioNotice.Set("")
+							fallback = desktopAudioFallback{}
+							audio.Set(track.TrackNum)
+						})
 					}
 					for _, track := range route.Subtitles {
 						ui.Button("字幕 · " + track.Label).Style(touchStyle).Disabled(func() bool { return track.TrackNum == selected() }).OnClick(func() {

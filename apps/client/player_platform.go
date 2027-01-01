@@ -82,6 +82,8 @@ func newPlatformPlayer(win *mygo.Window, source string, tvbox bool) (*platformPl
 
 func (p *platformPlayer) view() ui.NativeWebView { return p.nativePlayback }
 
+func (p *platformPlayer) bindVolume(sessionStore) func() { return nil }
+
 func (p *platformPlayer) textTarget() (int, func(string, any)) {
 	if b, ok := p.nativePlayback.(*boxPlayer); ok {
 		return b.ID, b.command

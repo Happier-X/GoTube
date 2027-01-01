@@ -16,6 +16,7 @@ import (
 // media fragments for a single file. No network address is accepted from a request.
 type Stream struct {
 	URL       string
+	HEVC      bool // The selected MKV video track is HEVC.
 	Audio     []AudioTrack
 	Active    uint64
 	Subtitles []SubtitleTrack
@@ -65,7 +66,7 @@ func Open(ctx context.Context, client *http.Client, source string, audio uint64)
 	if err != nil {
 		return nil, err
 	}
-	stream := &Stream{URL: base + "stream.m3u8", plan: plan}
+	stream := &Stream{URL: base + "stream.m3u8", HEVC: plan.video.codecID == "V_MPEGH/ISO/HEVC", plan: plan}
 	stream.Audio, stream.Active, stream.Subtitles = plan.trackInfo()
 	return stream, nil
 }

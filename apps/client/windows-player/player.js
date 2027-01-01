@@ -1,6 +1,14 @@
 "use strict";
 
 const video = document.querySelector("video");
+let playerVolume = 1;
+function restoreVolume() {
+  video.volume = playerVolume;
+  video.muted = playerVolume === 0;
+}
+for (const event of ["loadstart", "loadedmetadata", "canplay", "playing"]) {
+  video.addEventListener(event, restoreVolume);
+}
 const startButton = document.querySelector("button");
 let source;
 let hls;
@@ -32,6 +40,45 @@ function localMediaRoot(url) {
     !url.search && !url.hash && !url.username && !url.password;
 }
 
+// Probe the exact profiles in the manifest, never infer a codec from a
+// filename. Keep the player's own adaptive selection and network errors.
+let rejectedCodec = "";
+function unsupportedGroup(rows, kind, pattern) {
+  const mse = window.MediaSource;
+  if (!rows.length || typeof mse?.isTypeSupported !== "function") return false;
+  try {
+    return rows.every(row => {
+      const codecs = String(row || "").split(",").map(s => s.trim());
+      const matches = codecs.filter(c => pattern.test(c));
+      if (!matches.length) return false;
+      if (kind === "audio" && codecs.some(c => /^(mp4a|opus|flac)(\.|$)/i.test(c))) return false;
+      if (kind === "video" && codecs.some(c => /^(avc[13]|av01|vp09)(\.|$)/i.test(c))) return false;
+      return matches.every(codec => /^[a-z0-9.-]{1,80}$/i.test(codec) &&
+        mse.isTypeSupported(kind + '/mp4; codecs="' + codec + '"') === false);
+    });
+  } catch { return false; }
+}
+
+function diagnoseCodecs(videoRows, audioRows) {
+  if (unsupportedGroup(videoRows, "video", /^(hvc1|hev1)(\.|$)/i)) return "hevc-unsupported";
+  if (unsupportedGroup(audioRows, "audio", /^(ac-3|ec-3)$/i)) return "dolby-unsupported";
+  return "";
+}
+
+function dashCodecs(manifest) {
+  const video = [], audio = [];
+  for (const period of manifest?.Period || []) {
+    for (const set of period.AdaptationSet || []) {
+      for (const rep of set.Representation || []) {
+        const kind = set.contentType || (rep.mimeType || set.mimeType || "").split("/")[0];
+        if (kind === "audio" || kind === "video")
+          (kind === "video" ? video : audio).push(rep.codecs || set.codecs);
+      }
+    }
+  }
+  return diagnoseCodecs(video, audio);
+}
+
 // dash.js 5.0.3, media player only. The app owns subtitles, playback
 // position, and selection. Never send WebView credentials to an MPD child.
 function startDASH() {
@@ -55,7 +102,15 @@ function startDASH() {
     request.credentials = "omit";
     return request;
   });
-  dash.on(window.dashjs.MediaPlayer.events.ERROR, () => { error = "dash-error"; });
+  const events = window.dashjs.MediaPlayer.events;
+  dash.on(events.MANIFEST_LOADED, event => {
+    try { rejectedCodec = dashCodecs(event.data); } catch { rejectedCodec = ""; }
+  });
+  dash.on(events.ERROR, event => {
+    // dash.js 5.0.3: no playable streams / MediaSource type unsupported.
+    const incompatible = [32, 35].includes(event?.error?.code);
+    error = (incompatible && rejectedCodec) || "dash-error";
+  });
   dash.attachSource(source.href);
 }
 
@@ -79,6 +134,7 @@ function recoverHLS() {
   const restored = () => {
     if (disposed || error) return;
     recoveringHLS = false;
+    restoreVolume();
     video.playbackRate = video.defaultPlaybackRate;
     if (pendingSeek !== undefined && Number.isFinite(video.duration)) {
       video.currentTime = Math.min(video.duration, pendingSeek);
@@ -139,10 +195,18 @@ function startHLS() {
   // One restart after the library exhausts its own segment retries. Wait
   // until its fatal-error handler has stopped loading before restarting.
   let restarted = false;
+  hls.on(Hls.Events.MANIFEST_LOADED, (_, data) => {
+    const rows = data.levels.map(level => level.attrs?.CODECS);
+    rejectedCodec = diagnoseCodecs(rows, rows);
+  });
   hls.on(Hls.Events.ERROR, (_, data) => {
     if (disposed || error || !data.fatal) return;
     const status = data.response?.code;
     const detail = Hls.ErrorDetails;
+    if (data.details && data.details === detail.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {
+      error = rejectedCodec || "codecs-unsupported";
+      return;
+    }
     if (!restarted && data.type === Hls.ErrorTypes.NETWORK_ERROR &&
         (!status || status === 408 || status === 429 || status >= 500) &&
         [detail.FRAG_LOAD_ERROR, detail.FRAG_LOAD_TIMEOUT, detail.LEVEL_LOAD_ERROR,
@@ -166,14 +230,14 @@ function startHLS() {
 
 video.addEventListener("error", () => {
   if (video.error?.code === MediaError.MEDIA_ERR_DECODE) {
-    if (!recoverHLS()) error = "decode-error";
+    if (!recoverHLS()) error = error || rejectedCodec || "decode-error";
     return;
   }
   if (!dash && !hls && !nativeHLS && source && !error && video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
-      !/\.mp4$/i.test(source.pathname)) {
+      !/\.(mp4|mkv|webm|mov|m4v)$/i.test(source.pathname)) {
     startHLS(); // Some endpoints serve an HLS manifest without a file extension.
   } else if (video.error) {
-    error = error || "media-error";
+    error = error || (video.error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED ? "unsupported-source" : "media-error");
   }
 });
 
@@ -274,6 +338,13 @@ function bufferedPosition() {
 }
 
 window.moonPlayer = ({ source: address, commands, caption, picture }) => {
+  // Apply the final volume before attaching media or starting playback.
+  for (const { id, name, value } of commands) {
+    if (name === "volume" && id > lastCommand && Number.isFinite(value)) {
+      playerVolume = Math.max(0, Math.min(1, value));
+      restoreVolume();
+    }
+  }
   if (picture !== undefined) updatePicture(picture);
   const label = document.getElementById("caption");
   if (label.textContent !== caption) label.textContent = caption || "";

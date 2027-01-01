@@ -590,7 +590,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		if watchLive && active && wantPlay.Peek() {
 			if current.Error != "" || current.Ended {
 				reason := current.Error
-				if strings.HasPrefix(reason, "Media3 ERROR_CODE_DECOD") || reason == "decode-error" || reason == "Media3 ERROR_CODE_TIMEOUT" || reason == "Media3 ERROR_CODE_BEHIND_LIVE_WINDOW" {
+				if strings.HasPrefix(reason, "Media3 ERROR_CODE_DECOD") || reason == "decode-error" || strings.HasSuffix(reason, "-unsupported") || reason == "Media3 ERROR_CODE_TIMEOUT" || reason == "Media3 ERROR_CODE_BEHIND_LIVE_WINDOW" {
 					reason = decoderStalled
 				}
 				if recoverLive(reason) {
@@ -608,10 +608,10 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 				checkpoint()
 			}
 			if runtime.GOOS == "windows" {
-				reason := "媒体加载或解码失败，请重试，或换用允许跨域访问的 HTTPS 片源。"
-				if current.Error == "decode-error" {
-					reason = "解码器未能输出画面，请切换画质或线路。"
+				if chrome.tryOtherAudio != nil && chrome.tryOtherAudio(current.Error) {
+					return
 				}
+				reason := desktopFailure(current.Error, chrome.hevcVideo, chrome.dolbyUnavailable)
 				if chrome.recovery != nil {
 					fail(reason)
 				} else {
@@ -803,6 +803,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			checkpoint()
 		}
 	}
+	volumeControls := player.bindVolume(a.store)
 	player.OnState(receive)
 	if prepared.Ready {
 		receive(prepared)
@@ -930,6 +931,9 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 				}
 				return "播放"
 			}).Style(touchStyle).OnClick(toggle)
+			if volumeControls != nil {
+				volumeControls()
+			}
 			if !live {
 				ui.Button(func() string { return fmt.Sprintf("%g×", playbackRates[rate.Get()]) }).
 					Label("切换播放倍速").Style(touchStyle).OnClick(func() {
@@ -980,6 +984,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	})
 	ui.Show(func() bool { return problem.Get() != "" }, func() {
 		ui.Text(problem).Style(dangerStyle)
+		ui.Dynamic(func() { desktopCodecHelp(problem.Get()) })
 		ui.Button("重试播放").Style(touchStyle).OnClick(retry)
 	})
 }

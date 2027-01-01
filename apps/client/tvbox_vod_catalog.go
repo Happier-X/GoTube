@@ -224,6 +224,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 	})
 	var cursor vodCursor
 	retryAvailable := ui.NewSignal(false)
+	lastCodec := ui.NewSignal("")
 	view := ui.Current()
 	advance := func(start func() *vodRecovery) {
 		base := t.a.api.base
@@ -248,6 +249,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					recovery = session
 					retryAvailable.Set(false)
 					t.status.Set("")
+					lastCodec.Set("")
 					video.Set(v)
 				}
 			}, err
@@ -256,6 +258,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 	var handoff *preparedEpisode
 	ui.OnCleanup(func() { handoff.release(); controls.prepared.release() })
 	startEpisode := func(c vodCursor, at time.Duration, sameEpisode bool) {
+		lastCodec.Set("")
 		if t.busy.Peek() {
 			return
 		}
@@ -444,6 +447,9 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					if !canSwitch && loginRetry == nil {
 						return
 					}
+					if reason == hevcMissing || reason == hevcFailure || reason == dolbyMissing {
+						lastCodec.Set(reason)
+					}
 					video.Set(nil)
 					if !canSwitch {
 						loginRetry.at = chrome.vodRetryPosition()
@@ -615,6 +621,12 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 			m.feedback()
 			if d != nil {
 				ui.Show(func() bool { return retryAvailable.Get() && !t.busy.Get() && login.Get() == nil }, func() {
+					ui.Dynamic(func() {
+						if reason := lastCodec.Get(); reason != "" {
+							ui.Text(reason).Style(mutedStyle)
+							desktopCodecHelp(reason)
+						}
+					})
 					ui.Button("重试本集").Style(touchStyle).OnClick(retry)
 				})
 				ui.Text(d.hit.source.sel.sub.Name + " · " + d.hit.source.page.site.Name).Style(mutedStyle)
