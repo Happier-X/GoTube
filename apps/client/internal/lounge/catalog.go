@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -43,38 +44,47 @@ type Catalog struct {
 type request struct {
 	Code, Name, Site, Keyword, ID, Flag, Title, Episode string
 	EpisodeID, Quality                                  string
+	Category                                            string
+	Filters                                             []int
 	Page, Position, Duration                            int
 	Enabled                                             bool
 }
 
 type item struct {
-	Site     string `json:"site"`
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Source   string `json:"source"`
-	Episode  string `json:"episode,omitempty"`
-	Flag     string `json:"flag,omitempty"`
-	Quality  string `json:"quality,omitempty"`
-	Position int    `json:"position,omitempty"`
-	Duration int    `json:"duration,omitempty"`
-	Updated  int64  `json:"updated,omitempty"`
+	Site      string `json:"site"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Source    string `json:"source"`
+	Episode   string `json:"episode,omitempty"`
+	Flag      string `json:"flag,omitempty"`
+	Quality   string `json:"quality,omitempty"`
+	Position  int    `json:"position,omitempty"`
+	Duration  int    `json:"duration,omitempty"`
+	Updated   int64  `json:"updated,omitempty"`
+	Temporary bool   `json:"temporary,omitempty"`
+	detailID  string
 }
 
 type episode struct {
-	Name  string `json:"name"`
-	Flag  string `json:"flag"`
-	ID    string `json:"id"`
-	film  item
-	value string
-	index int
+	Name      string `json:"name"`
+	Flag      string `json:"flag"`
+	ID        string `json:"id"`
+	Route     int    `json:"route"`
+	Number    int    `json:"number"`
+	film      item
+	value     string
+	checkpointKey string
+	index     int
+	generated bool
 }
 
 type key struct{ site, id string }
 type session struct {
-	results   map[key]item
-	episodes  map[string]episode
-	playing   episode
-	qualities []string
+	results     map[key]item
+	episodes    map[string]episode
+	playing     episode
+	qualities   []string
+	directories []directory
 }
 
 var invalid = errors.New("请求无效或内容已过期")
@@ -186,7 +196,7 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		ep := s.playing
-		if ep.ID == "" || ep.film.Site != q.Site || ep.film.ID != q.ID || q.Episode != ep.Name || q.Position < 0 || q.Duration < 0 || q.Duration > 604800 || q.Position > 604800 || (q.Duration > 0 && q.Position > q.Duration+2) {
+		if ep.ID == "" || ep.film.Temporary || ep.film.Site != q.Site || ep.film.ID != q.ID || q.Episode != ep.Name || q.Position < 0 || q.Duration < 0 || q.Duration > 604800 || q.Position > 604800 || (q.Duration > 0 && q.Position > q.Duration+2) {
 			return nil, invalid
 		}
 		if q.EpisodeID != "" && q.EpisodeID != ep.ID {
@@ -199,14 +209,24 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 				break
 			}
 		}
-		return struct{}{}, c.Watch.SaveHistory(tvbox.HistoryEntry{SubscriptionID: src.SubscriptionID, Depot: src.Depot, SiteKey: src.ID, SiteName: src.Name, VodID: q.ID, Title: ep.film.Title, RouteFlag: ep.Flag, EpisodeIdx: ep.index, EpisodeName: ep.Name, EpisodeKey: digestJSON(ep.Name, ep.value), Quality: quality, Position: time.Duration(q.Position) * time.Second, Duration: time.Duration(q.Duration) * time.Second})
+		h:=tvbox.HistoryEntry{
+			SubscriptionID: src.SubscriptionID, Depot: src.Depot, SiteKey: src.ID, SiteName: src.Name,
+			VodID: q.ID, Title: ep.film.Title, RouteFlag: ep.Flag, EpisodeIdx: ep.index,
+			EpisodeKey: ep.checkpointKey, Quality: quality, Position: time.Duration(q.Position) * time.Second,
+			Duration: time.Duration(q.Duration) * time.Second,
+		}
+		if !ep.generated{h.EpisodeName=ep.Name}
+		return struct{}{}, c.Watch.SaveHistory(h)
 	case "/v1/detail", "/v1/favorite":
 		var ok bool
 		movie, ok = c.film(s, k)
-		if !ok || !identifier(q.ID) {
+		if !ok || (!movie.Temporary && !identifier(q.ID)) {
 			return nil, invalid
 		}
 		if path == "/v1/favorite" {
+			if movie.Temporary {
+				return nil, invalid
+			}
 			err := c.Watch.SetFavorite(tvbox.FavoriteEntry{SubscriptionID: src.SubscriptionID, Depot: src.Depot, SiteKey: src.ID, SiteName: src.Name, VodID: q.ID, Title: movie.Title}, q.Enabled)
 			return struct{}{}, err
 		}
@@ -219,7 +239,7 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 		}
 	case "/v1/search":
 		q.Keyword = strings.TrimSpace(q.Keyword)
-		if len(q.Keyword) > 256 || strings.IndexFunc(q.Keyword, unicode.IsControl) >= 0 || q.Page < 0 || q.Page > 1000 {
+		if len(q.Keyword) > 256 || strings.IndexFunc(q.Keyword, unicode.IsControl) >= 0 || q.Page < 0 || q.Page > 1000 || (q.Category != "" && q.Keyword != "") || (q.Category == "" && len(q.Filters) > 0) {
 			return nil, invalid
 		}
 	default:
@@ -231,40 +251,13 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 	}
 	switch path {
 	case "/v1/search":
-		var videos []tvbox.Vod
-		if q.Keyword == "" {
-			home, err := client.Home(ctx, src.Site)
-			if err != nil {
-				return nil, err
-			}
-			videos = home.Items
-		} else {
-			page, err := client.Search(ctx, src.Site, q.Keyword, max(q.Page, 1))
-			if err != nil {
-				return nil, err
-			}
-			videos = page.Items
-		}
-		items := []item{}
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if len(s.results) > 800 {
-			clear(s.results)
-		}
-		for _, v := range videos {
-			if !identifier(v.ID) || v.Action != "" || v.Folder || v.SearchOnly() || label(v.Title) == "" {
-				continue
-			}
-			it := item{Site: src.ID, ID: v.ID, Title: label(v.Title), Source: src.Name}
-			s.results[key{src.ID, v.ID}] = it
-			items = append(items, it)
-			if len(items) == 200 {
-				break
-			}
-		}
-		return map[string]any{"items": items}, nil
+		return c.browse(ctx, client, src, s, q)
 	case "/v1/detail":
-		d, err := client.Detail(ctx, src.Site, q.ID)
+		id := q.ID
+		if movie.Temporary {
+			id = movie.detailID
+		}
+		d, err := client.Detail(ctx, src.Site, id)
 		if err != nil {
 			return nil, err
 		}
@@ -276,15 +269,22 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 		defer c.mu.Unlock()
 		s.results[k] = movie
 		s.episodes = map[string]episode{}
-		for _, r := range d.Routes {
+		for route, r := range d.Routes {
 			if label(r.Flag) != r.Flag {
 				continue
 			}
 			for i, e := range r.Episodes {
-				if len(e.URL) > 16384 || e.URL == "" || label(e.Name) == "" {
+				if len(e.URL) > 16384 || e.URL == "" {
 					continue
 				}
-				ep := episode{ID: rand.Text(), Name: label(e.Name), Flag: r.Flag, film: movie, value: e.URL, index: i}
+				ep := episode{
+					ID:rand.Text(), Name:label(e.Name), Flag:r.Flag, Route:route+1, Number:i+1,
+					film:movie, value:e.URL, index:i, generated:e.GeneratedName,checkpointKey:digestJSON(e.Name,e.URL),
+				}
+				if ep.Name==""{
+					ep.Name=fmt.Sprintf("第%d集",i+1)
+					ep.generated=true
+				}
 				eps = append(eps, ep)
 				s.episodes[ep.ID] = ep
 				if len(eps) == 1000 {
@@ -295,7 +295,15 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 				break
 			}
 		}
-		return map[string]any{"title": movie.Title, "episodes": eps}, nil
+		rule := c.Watch.GetSkipRule(src.ID, q.ID)
+		reply := map[string]any{"title": movie.Title, "episodes": eps, "intro": rule.IntroSec, "outro": rule.OutroSec, "resumeID": ""}
+		if h, ok := c.Watch.LookupHistory(src.ID, q.ID); ok && h.Title == movie.Title {
+			reply["resumeID"] = resumeEpisode(eps, h)
+			reply["position"], reply["duration"] = int(h.Position/time.Second), int(h.Duration/time.Second)
+			reply["finished"] = h.Finished
+			reply["quality"] = label(h.Quality)
+		}
+		return reply, nil
 	default:
 		var streams []stream
 		if src.Site.Type == tvbox.SiteSpider || src.Site.Type == tvbox.SiteT4 {
@@ -320,6 +328,29 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 		// Older TV clients read only the first direct URL.
 		return map[string]any{"url": streams[0].URL, "streams": streams}, nil
 	}
+}
+
+// Match an exact episode first. When signed media links expire, restore
+// only a unique, non-generated label on the same route.
+func resumeEpisode(eps []episode, h tvbox.HistoryEntry) string {
+	var match string
+	count := 0
+	for _, ep := range eps {
+		if ep.Flag != h.RouteFlag {
+			continue
+		}
+		if h.EpisodeKey!="" && h.EpisodeIdx == ep.index && ep.checkpointKey == h.EpisodeKey {
+			return ep.ID
+		}
+		if !ep.generated && ep.Name == h.EpisodeName {
+			match = ep.ID
+			count++
+		}
+	}
+	if count == 1 {
+		return match
+	}
+	return ""
 }
 
 func digestJSON(parts ...string) string { b, _ := json.Marshal(parts); return digest(string(b)) }

@@ -6,12 +6,20 @@ import (
 	"bytes"
 	"html"
 	"io"
+	"io/fs"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/unicode"
 )
+
+// MaxSubtitleBytes bounds the input, extracted entry and decoded UTF-8 text.
+const MaxSubtitleBytes = 2 << 20
 
 var (
 	cueTimeRe   = regexp.MustCompile(`((?:\d+:)?\d{1,2}:\d{2}(?:[,.]\d{1,3})?)\s*-->\s*((?:\d+:)?\d{1,2}:\d{2}(?:[,.]\d{1,3})?)`)
@@ -23,11 +31,10 @@ var (
 // The format is detected from content, with nameOrURL's extension as a hint.
 // A ZIP archive (as online subtitle sites serve) is unpacked first.
 func ParseSubtitle(data []byte, nameOrURL string) []SubtitleCue {
-	if inner, name, ok := unzipSubtitle(data); ok {
-		data, nameOrURL = decodeCharset(inner, "text/plain"), name
+	text, nameOrURL := DecodeSubtitle(data, nameOrURL)
+	if text == "" {
+		return nil
 	}
-	text := strings.TrimPrefix(string(data), "\ufeff")
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	ext := strings.ToLower(pathExt(nameOrURL))
 	var cues []SubtitleCue
 	if strings.Contains(text, "[Events]") || strings.Contains(text, "[Script Info]") ||
@@ -40,21 +47,57 @@ func ParseSubtitle(data []byte, nameOrURL string) []SubtitleCue {
 	return cues
 }
 
+func hasUTF16BOM(data []byte) bool {
+	return bytes.HasPrefix(data, []byte{0xff, 0xfe}) || bytes.HasPrefix(data, []byte{0xfe, 0xff})
+}
+
+// DecodeSubtitle preserves ASS markup for the local styled renderer. Never
+// reinterpret a malformed BOM-tagged file as legacy text, or a failed ZIP
+// as a plain subtitle (a stored archive can contain literal cue lines).
+func DecodeSubtitle(data []byte, name string) (string, string) {
+	if len(data) == 0 || len(data) > MaxSubtitleBytes {
+		return "", ""
+	}
+	if bytes.HasPrefix(data, []byte("PK\x03\x04")) {
+		var ok bool
+		data, name, ok = unzipSubtitle(data)
+		if !ok || bytes.HasPrefix(data, []byte("PK\x03\x04")) {
+			return "", ""
+		}
+	}
+	var err error
+	switch {
+	case hasUTF16BOM(data):
+		if len(data)%2 != 0 {
+			return "", ""
+		}
+		data, err = unicode.UTF16(unicode.LittleEndian, unicode.ExpectBOM).NewDecoder().Bytes(data)
+	case bytes.HasPrefix(data, []byte("\xef\xbb\xbf")):
+		data = data[3:]
+	case !utf8.Valid(data):
+		data, err = simplifiedchinese.GB18030.NewDecoder().Bytes(data)
+	}
+	if err != nil || len(data) > MaxSubtitleBytes || !utf8.Valid(data) || bytes.ContainsRune(data, utf8.RuneError) ||
+		bytes.IndexFunc(data, func(r rune) bool { return r < 32 && r != '\r' && r != '\n' && r != '\t' }) >= 0 {
+		return "", ""
+	}
+	text := strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\r", "\n")
+	return text, name
+}
+
 // unzipSubtitle returns the subtitle file inside a ZIP archive: the first
 // one, unless a later one is more Chinese (简体 over 中文 over 繁體) by name.
 func unzipSubtitle(data []byte) ([]byte, string, bool) {
-	if !bytes.HasPrefix(data, []byte("PK\x03\x04")) {
-		return nil, "", false
-	}
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
+	if err != nil || len(zr.File) > 256 {
 		return nil, "", false
 	}
 	var pick *zip.File
 	pickRank := 0
 	for _, f := range zr.File {
 		name := f.Name
-		if f.FileInfo().IsDir() || strings.HasPrefix(name, "__MACOSX/") || !subtitleExts[strings.ToLower(pathExt(name))] {
+		if !f.Mode().IsRegular() || f.Flags&1 != 0 || !fs.ValidPath(name) || strings.ContainsAny(name, "\\:\x00") ||
+			strings.HasPrefix(name, "__MACOSX/") || strings.HasPrefix(pathBase(name), "._") || !subtitleExts[strings.ToLower(pathExt(name))] {
 			continue
 		}
 		rank := min(subLangRank("", pathBase(name)), 3) // English and others keep archive order
@@ -62,7 +105,7 @@ func unzipSubtitle(data []byte) ([]byte, string, bool) {
 			pick, pickRank = f, rank
 		}
 	}
-	if pick == nil || pick.UncompressedSize64 > maxSubtitleBytes {
+	if pick == nil || pick.UncompressedSize64 > MaxSubtitleBytes {
 		return nil, "", false
 	}
 	rc, err := pick.Open()
@@ -70,8 +113,9 @@ func unzipSubtitle(data []byte) ([]byte, string, bool) {
 		return nil, "", false
 	}
 	defer rc.Close()
-	out, err := io.ReadAll(io.LimitReader(rc, maxSubtitleBytes))
-	if err != nil {
+	// Read past the boundary so the ZIP reader checks CRC at exact size.
+	out, err := io.ReadAll(io.LimitReader(rc, MaxSubtitleBytes+1))
+	if err != nil || len(out) > MaxSubtitleBytes || uint64(len(out)) != pick.UncompressedSize64 {
 		return nil, "", false
 	}
 	return out, pick.Name, true

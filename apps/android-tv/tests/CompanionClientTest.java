@@ -35,6 +35,23 @@ public final class CompanionClientTest {
             check(!CompanionClient.videoAddress(invalid), invalid);
         }
         String pin = "01234567".repeat(8);
+        org.json.JSONArray list = new org.json.JSONArray();
+        for (int i = 0; i < 5; i++) {
+            list.put(new JSONObject().put("id", "id" + i).put("route", i < 3 ? 1 : 2)
+                    .put("number", new int[]{1,2,4,5,6}[i]).put("name", "Episode").put("flag", "HD"));
+        }
+        check(CompanionPlayback.adjacent(list, 0, 1) == 1, "auto next");
+        check(CompanionPlayback.adjacent(list, 1, -1) == 0, "previous");
+        check(CompanionPlayback.adjacent(list, 1, 1) < 0, "missing episode");
+        check(CompanionPlayback.adjacent(list, 2, 1) < 0, "same flag different route");
+        check(CompanionPlayback.adjacent(list, 4, 1) < 0, "last episode");
+        check(CompanionPlayback.resumeIndex(list, new JSONObject().put("resumeID","id1"), null) == 1, "exact resume");
+        check(CompanionPlayback.resumeIndex(list, new JSONObject(), new JSONObject().put("episode","Episode")) == -1, "ambiguous resume");
+        check(CompanionPlayback.startSeconds(8, 15, 100) == 8, "progress wins");
+        check(CompanionPlayback.startSeconds(0, 15, 100) == 15, "intro");
+        check(CompanionPlayback.startSeconds(0, 15, 25) == 0, "short clip");
+        check(CompanionPlayback.reachedOutro(90000, 100000, 10), "outro");
+        check(!CompanionPlayback.reachedOutro(90000, 100000, 0), "no outro");
         JSONObject first = new JSONObject().put("name", "HD").put("url", "https://cdn.example/hd");
         JSONObject last = new JSONObject().put("name", "SD").put("url", "https://cdn.example/sd");
         JSONObject play = new JSONObject().put("streams", new org.json.JSONArray()

@@ -11,6 +11,7 @@ import android.os.Looper;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -52,6 +53,9 @@ public final class CompanionActivity extends Activity {
     private Runnable prepareTimeout;
     private Runnable closePlayer;
     private MediaController controls;
+    private Playback playing;
+    private boolean autoNext;
+    private int seekSeconds;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -60,6 +64,8 @@ public final class CompanionActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
                 View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         store = new CompanionStore(this);
+        autoNext = getPreferences(MODE_PRIVATE).getBoolean("autoNext", false);
+        seekSeconds = getPreferences(MODE_PRIVATE).getInt("seekSeconds", 10);
         page("客厅伴侣", this::finish);
         request(store::read, data -> {
             if (data == null) {
@@ -250,6 +256,18 @@ public final class CompanionActivity extends Activity {
         group("收藏", "favorites");
         group("历史进度", "history");
         group("同步订阅", "subscriptions");
+        action("自动连播  ·  " + (autoNext ? "开" : "关"), () -> {
+            autoNext = !autoNext;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("autoNext", autoNext).apply();
+            home();
+        });
+        action("遥控器快进快退  ·  " + seekSeconds + " 秒", () ->
+                new AlertDialog.Builder(this).setTitle("快进快退步长")
+                        .setItems(new String[]{"10 秒", "30 秒", "60 秒"}, (dialog, which) -> {
+                            seekSeconds = new int[]{10, 30, 60}[which];
+                            getPreferences(MODE_PRIVATE).edit().putInt("seekSeconds", seekSeconds).apply();
+                            home();
+                        }).show());
         action("刷新订阅、收藏和历史", () -> refresh(this::home));
         action("断开并返回电视首页", this::finish);
         action("解除配对", () -> forget(true));
@@ -299,13 +317,21 @@ public final class CompanionActivity extends Activity {
     }
 
     private void browse(JSONObject site, String keyword, int number, Runnable sites) {
-        page(site.optString("name"), sites);
-        EditText search = field("输入片名，留空查看首页推荐", InputType.TYPE_CLASS_TEXT, 80);
-        search.setText(keyword);
-        action("搜索 / 首页推荐", () -> browse(site, search.getText().toString().trim(), 1, sites));
-        if (number > 1) action("上一页", () -> browse(site, keyword, number - 1, sites));
+        browse(site, keyword, number, sites, null, new JSONArray(), 0);
+    }
+
+    private void browse(JSONObject site, String keyword, int number, Runnable sites,
+                        JSONObject directory, JSONArray filters, int depth) {
+        page(directory == null ? site.optString("name") : directory.optString("name"), sites);
+        if (directory == null) {
+            EditText search = field("输入片名，留空查看首页推荐", InputType.TYPE_CLASS_TEXT, 80);
+            search.setText(keyword);
+            action("搜索 / 首页推荐", () -> browse(site, search.getText().toString().trim(), 1, sites));
+        }
+        if (number > 1) action("上一页", () -> browse(site, keyword, number - 1, sites, directory, filters, depth));
         request(() -> client.post("search", json("site", site.optString("id"),
-                "keyword", keyword, "page", number)), data -> {
+                "keyword", keyword, "page", number, "filters", filters,
+                "category", directory == null ? "" : directory.optString("id"))), data -> {
             JSONArray items = rows(data, "items");
             // Keep results and focus when returning from a detail screen.
             ScrollView results = (ScrollView) column.getParent();
@@ -314,13 +340,41 @@ public final class CompanionActivity extends Activity {
                 column = (LinearLayout) results.getChildAt(0);
                 back = sites;
             };
-            column.addView(label("第 " + number + " 页  ·  " + items.length(), 20));
+            JSONArray groups = rows(data, "filters");
+            for (int i = 0; i < groups.length(); i++) {
+                int index = i;
+                JSONObject group = groups.optJSONObject(i);
+                if (group == null) continue;
+                JSONArray options = rows(group, "options");
+                String[] labels = new String[options.length() + 1];
+                labels[0] = "全部";
+                for (int j = 1; j < labels.length; j++) labels[j] = options.optString(j - 1);
+                int current = filters.optInt(index);
+                String name = group.optString("name");
+                action(name + "  ·  " + labels[current >= 0 && current < labels.length ? current : 0], () ->
+                        new AlertDialog.Builder(this).setTitle(name).setItems(labels, (dialog, choice) -> {
+                            JSONArray selected = new JSONArray();
+                            for (int k = 0; k < groups.length(); k++)
+                                selected.put(k == index ? choice : filters.optInt(k));
+                            browse(site, "", 1, sites, directory, selected, depth);
+                        }).show());
+            }
+            JSONArray folders = rows(data, "categories");
+            if (folders.length() > 0) column.addView(label("分类与目录", 20));
+            for (int i = 0; i < folders.length(); i++) {
+                JSONObject child = folders.optJSONObject(i);
+                if (child != null) action(child.optString("name") + "  ›", () -> {
+                    if (depth >= 12) { toast("目录层级过深，请返回上一级"); return; }
+                    browse(site, "", 1, previous, child, new JSONArray(), depth + 1);
+                });
+            }
+            column.addView(label("第 " + number + " 页  ·  " + items.length() + " 部影片", 20));
             for (int i = 0; i < items.length(); i++) {
                 JSONObject item = items.optJSONObject(i);
                 if (item != null) entry(item, previous);
             }
-            if (!keyword.isEmpty() && number < 1000 && items.length() > 0)
-                action("下一页", () -> browse(site, keyword, number + 1, sites));
+            if (number < 1000 && data.optBoolean("more", !keyword.isEmpty() && items.length() > 0))
+                action("下一页", () -> browse(site, keyword, number + 1, sites, directory, filters, depth));
         });
     }
 
@@ -358,32 +412,72 @@ public final class CompanionActivity extends Activity {
         String site = item.optString("site"), id = item.optString("id");
         String title = data.optString("title", item.optString("title"));
         page(title, previous);
-        boolean favorite = find("favorites", item) != null;
-        Button toggle = action(favorite ? "取消收藏" : "加入收藏", () ->
-                request(() -> client.post("favorite", json("site", site, "id", id,
-                        "title", title, "enabled", !favorite)), ignored ->
-                        refresh(() -> episodes(item, previous, data, ""))));
-        toggle.requestFocus();
+        if (item.optBoolean("temporary")) {
+            column.addView(label("此片源使用临时编号，仅支持播放", 17));
+        } else {
+            boolean favorite = find("favorites", item) != null;
+            action(favorite ? "取消收藏" : "加入收藏", () ->
+                    request(() -> client.post("favorite", json("site", site, "id", id,
+                            "title", title, "enabled", !favorite)), ignored ->
+                            refresh(() -> episodes(item, previous, data, ""))));
+        }
         JSONArray episodes = rows(data, "episodes");
-        column.addView(label("选集  ·  " + episodes.length(), 20));
         JSONObject history = find("history", item);
+        JSONObject progress = data.has("resumeID") ? data : history;
+        int saved = CompanionPlayback.resumeIndex(episodes, data, history);
+        int position = progress == null ? 0 : progress.optInt("position");
+        int duration = progress == null ? 0 : progress.optInt("duration");
+        boolean finished = progress != null && (progress.optBoolean("finished")
+                || (duration > 0 && position >= duration - 1));
+        int suggested = finished ? CompanionPlayback.adjacent(episodes, saved, 1) : saved;
+        String preferred = progress == null ? "" : progress.optString("quality");
+        Series series = new Series(item, previous, data);
+        if (suggested >= 0 && (finished || position > 0)) {
+            Button resumeButton = action((finished ? "播放下一集" : "继续观看") + "  ·  "
+                    + episodes.optJSONObject(suggested).optString("name"),
+                    () -> series.open(suggested, finished ? 0 : position, preferred, true));
+            if (focusId.isEmpty()) resumeButton.requestFocus();
+        }
+        column.addView(label("选集  ·  " + episodes.length() + (autoNext ? "  ·  自动连播" : ""), 20));
+        if (data.optInt("intro") > 0 || data.optInt("outro") > 0)
+            column.addView(label("片头 " + data.optInt("intro") + " 秒  ·  连播片尾 "
+                    + data.optInt("outro") + " 秒", 17));
         for (int i = 0; i < episodes.length(); i++) {
             JSONObject episode = episodes.optJSONObject(i);
             if (episode == null) continue;
             String name = episode.optString("name");
-            int resume = history != null && name.equals(history.optString("episode"))
-                    && history.optString("flag", episode.optString("flag")).equals(episode.optString("flag"))
-                    && history.optInt("position") < history.optInt("duration") - 5
-                    ? history.optInt("position") : 0;
+            int index = i;
+            int resume = i == saved && !finished ? position : 0;
             String text = episode.optString("flag") + "  ·  " + name;
             if (resume > 0) text += "  从 " + time(resume) + " 继续";
             String episodeId = episode.optString("id");
-            Button choice = action(text, () -> request(() -> client.post("play", json("site", site,
-                    "id", episodeId, "flag", episode.optString("flag"))),
-                    response -> new Playback(item, episode, resume,
-                            () -> episodes(item, previous, data, episodeId),
-                            CompanionClient.streams(response, history == null ? "" : history.optString("quality"))).choose()));
+            Button choice = action(text, () -> series.open(index, resume, preferred, true));
             if (episodeId.equals(focusId)) choice.requestFocus();
+        }
+    }
+
+    private final class Series {
+        final JSONObject item, detail;
+        final JSONArray list;
+        final Runnable previous;
+
+        Series(JSONObject item, Runnable previous, JSONObject detail) {
+            this.item = item;
+            this.detail = detail;
+            this.previous = previous;
+            list = rows(detail, "episodes");
+        }
+
+        void open(int index, int resume, String preferred, boolean manual) {
+            JSONObject ep = list.optJSONObject(index);
+            if (ep == null || paused || busy) return;
+            request(() -> client.post("play", json("site", item.optString("site"),
+                    "id", ep.optString("id"), "flag", ep.optString("flag"))), response -> {
+                if (paused) return;
+                Playback playback = new Playback(this, index, resume, CompanionClient.streams(response, preferred));
+                if (manual) playback.choose();
+                else playback.attempt();
+            });
         }
     }
 
@@ -391,17 +485,32 @@ public final class CompanionActivity extends Activity {
     // most once and never ask the plugin to resolve the episode again.
     private final class Playback {
         final JSONObject item, episode;
-        final Runnable after;
+        final Series series;
+        final int index;
         final List<JSONObject> choices;
         int resume;
         String quality;
 
-        Playback(JSONObject item, JSONObject episode, int resume, Runnable after, List<JSONObject> choices) {
-            this.item = item;
-            this.episode = episode;
+        Playback(Series series, int index, int resume, List<JSONObject> choices) {
+            this.series = series;
+            this.index = index;
+            item = series.item;
+            episode = series.list.optJSONObject(index);
             this.resume = resume;
-            this.after = after;
             this.choices = choices;
+        }
+
+        int adjacent(int direction) {
+            return CompanionPlayback.adjacent(series.list, index, direction);
+        }
+
+        void changeEpisode(int direction, boolean complete) {
+            int target = adjacent(direction);
+            if (target < 0) { toast("当前线路没有相邻分集"); return; }
+            int duration = video.getDuration();
+            progress(this, complete ? duration : video.getCurrentPosition(), duration);
+            releaseVideo(video);
+            series.open(target, 0, quality, false);
         }
 
         void choose() {
@@ -442,6 +551,7 @@ public final class CompanionActivity extends Activity {
     private void play(String url, Playback playback) {
         VideoView player = new VideoView(this);
         video = player;
+        playing = playback;
         FrameLayout screen = new FrameLayout(this);
         screen.setBackgroundColor(Color.BLACK);
         screen.addView(player, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
@@ -452,8 +562,9 @@ public final class CompanionActivity extends Activity {
         player.setOnPreparedListener(media -> {
             if (video != player) return;
             ui.removeCallbacks(prepareTimeout);
-            if (playback.resume > 0 && playback.resume < player.getDuration() / 1000)
-                player.seekTo(playback.resume * 1000);
+            int start = CompanionPlayback.startSeconds(playback.resume,
+                    playback.series.detail.optInt("intro"), player.getDuration() / 1000);
+            if (start > 0) player.seekTo(start * 1000);
             player.start();
             report = new Runnable() {
                 int ticks;
@@ -461,6 +572,11 @@ public final class CompanionActivity extends Activity {
                     if (video != player) return;
                     if (player.isPlaying()) {
                         int position = player.getCurrentPosition();
+                        if (autoNext && playback.adjacent(1) >= 0 && CompanionPlayback.reachedOutro(
+                                position, player.getDuration(), playback.series.detail.optInt("outro"))) {
+                            stop(playback, true);
+                            return;
+                        }
                         if (position > 0) playback.resume = position / 1000;
                         if (++ticks % 15 == 0) progress(playback, position, player.getDuration());
                     }
@@ -484,13 +600,21 @@ public final class CompanionActivity extends Activity {
     }
 
     private void progress(Playback playback, int position, int duration) {
-        if (position < 1000 || duration < 1000) return;
+        if (position < 1000 || duration < 1000 || playback.item.optBoolean("temporary")) return;
         JSONObject item = playback.item;
         CompanionClient server = client;
         JSONObject body = json("site", item.optString("site"), "id", item.optString("id"),
                 "title", item.optString("title"), "episode", playback.episode.optString("name"),
                 "episodeID", playback.episode.optString("id"), "quality", playback.quality,
                 "position", position / 1000, "duration", duration / 1000);
+        JSONObject detail = playback.series.detail;
+        if (detail.has("resumeID")) {
+            try {
+                detail.put("resumeID", playback.episode.optString("id")).put("position", position / 1000)
+                        .put("duration", duration / 1000).put("quality", playback.quality)
+                        .put("finished", position >= duration - 1000);
+            } catch (org.json.JSONException ignored) { /* valid scalar values */ }
+        }
         IO.execute(() -> {
             try { server.post("progress", body); }
             catch (Exception ignored) { /* Retry with the latest position at the next checkpoint. */ }
@@ -498,15 +622,21 @@ public final class CompanionActivity extends Activity {
     }
 
     private void stop(Playback playback, boolean complete) {
+        if (complete && autoNext && playback.adjacent(1) >= 0 && !paused) {
+            playback.changeEpisode(1, true);
+            return;
+        }
         VideoView player = video;
         int duration = player.getDuration();
         progress(playback, complete ? duration : player.getCurrentPosition(), duration);
         releaseVideo(player);
-        if (!isFinishing()) refresh(playback.after);
+        if (!isFinishing()) refresh(() -> episodes(playback.item, playback.series.previous,
+                playback.series.detail, playback.episode.optString("id")));
     }
 
     private void releaseVideo(VideoView player) {
         video = null;
+        playing = null;
         ui.removeCallbacks(prepareTimeout);
         if (report != null) ui.removeCallbacks(report);
         controls.hide();
@@ -515,6 +645,28 @@ public final class CompanionActivity extends Activity {
         ((android.view.ViewGroup) screen.getParent()).removeView(screen);
         column.setVisibility(View.VISIBLE);
         closePlayer = null;
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (video != null && playing != null) {
+            int key = event.getKeyCode();
+            if (key == KeyEvent.KEYCODE_MEDIA_NEXT || key == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)
+                    playing.changeEpisode(key == KeyEvent.KEYCODE_MEDIA_NEXT ? 1 : -1, false);
+                return true;
+            }
+            if ((key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT)
+                    && !controls.isShowing() && video.getDuration() > 0) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() % 4 == 0) {
+                    int delta = key == KeyEvent.KEYCODE_DPAD_RIGHT ? seekSeconds : -seekSeconds;
+                    int target = Math.min(video.getDuration() - 1, Math.max(0, video.getCurrentPosition() + delta * 1000));
+                    video.seekTo(target);
+                    toast(time(target / 1000));
+                }
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override public void onBackPressed() {

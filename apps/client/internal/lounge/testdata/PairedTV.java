@@ -14,6 +14,12 @@ public final class PairedTV {
         String token = first.post("pair", new JSONObject().put("code", code).put("name", "TV")).getString("token");
         CompanionClient tv = new CompanionClient(args[0], pin, token);
         String site = tv.post("state", new JSONObject()).getJSONArray("sites").getJSONObject(0).getString("id");
+        JSONObject home = tv.post("search", new JSONObject().put("site", site));
+        String category = home.getJSONArray("categories").getJSONObject(0).getString("id");
+        JSONObject listing = tv.post("search", new JSONObject().put("site", site)
+                .put("category", category).put("filters", new org.json.JSONArray().put(1)));
+        if (!listing.getBoolean("more") || listing.getJSONArray("categories").length() != 1)
+            throw new AssertionError("category");
         JSONObject query = new JSONObject().put("site", site).put("keyword", "Film").put("page", 1);
         JSONObject film = tv.post("search", query).getJSONArray("items").getJSONObject(0);
         JSONObject episode = tv.post("detail", film).getJSONArray("episodes").getJSONObject(0);
@@ -23,6 +29,9 @@ public final class PairedTV {
         tv.post("progress", film.put("episode", episode.getString("name")).put("position", 10).put("duration", 80));
         JSONObject state = tv.post("state", new JSONObject());
         if (state.getJSONArray("history").getJSONObject(0).getInt("position") != 10) throw new AssertionError("history");
+        JSONObject detail = tv.post("detail", film);
+        if (!detail.getString("resumeID").equals(detail.getJSONArray("episodes").getJSONObject(0).getString("id")))
+            throw new AssertionError("restore after reopening detail");
         tv.post("unpair", new JSONObject());
     }
 }

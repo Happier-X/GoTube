@@ -46,7 +46,7 @@ func subtitleTime(raw string) int64 {
 }
 
 func parseSubtitles(raw string) []subtitleCue {
-	if len(raw) > 2<<20 || !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) {
+	if len(raw) > tvbox.MaxSubtitleBytes || !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) {
 		return nil
 	}
 	lines := strings.Split(strings.ReplaceAll(strings.TrimPrefix(raw, "\ufeff"), "\r", ""), "\n")
@@ -80,6 +80,9 @@ func parseSubtitles(raw string) []subtitleCue {
 		text = strings.TrimSpace(subtitleTags.ReplaceAllString(text, ""))
 		if a >= 0 && b > a && text != "" {
 			out = append(out, subtitleCue{start: a, end: b, text: truncateRunes(text, 300), style: style, runs: runs})
+			if len(out) >= 20000 {
+				break
+			}
 		}
 	}
 	slices.SortStableFunc(out, func(a, b subtitleCue) int { return int(a.start - b.start) })
@@ -139,9 +142,8 @@ func readTVSubtitles(ctx context.Context, client *http.Client, track tvSubtitle)
 	if res.StatusCode != 200 {
 		return nil
 	}
-	const limit = 2 << 20
-	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil || len(raw) > limit {
+	raw, err := io.ReadAll(io.LimitReader(res.Body, tvbox.MaxSubtitleBytes+1))
+	if err != nil || len(raw) > tvbox.MaxSubtitleBytes {
 		return nil
 	}
 	var out []subtitleCue
@@ -174,21 +176,25 @@ func (t subLookupTransport) CloseIdleConnections() {
 	}
 }
 
-func pickDesktopSubtitle() (string, error) {
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "选择 UTF-8 字幕", Filters: []mygo.FileFilter{{Name: "字幕", Extensions: []string{"srt", "vtt", "ass", "ssa"}}}})
+func pickDesktopSubtitle() ([]byte, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "选择字幕", Filters: []mygo.FileFilter{{Name: "字幕", Extensions: []string{"srt", "vtt", "ass", "ssa", "zip"}}}})
 	if err != nil || len(paths) != 1 {
-		return "", err
+		return nil, err
 	}
 	if !localDriveRoot(paths[0]) {
-		return "", errCMS
+		return nil, errCMS
 	}
 	f, err := os.Open(paths[0])
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 2<<20+1))
-	return string(data), err
+	return io.ReadAll(io.LimitReader(f, tvbox.MaxSubtitleBytes+1))
+}
+
+func localSubtitle(data []byte) ([]subtitleCue, string) {
+	text, _ := tvbox.DecodeSubtitle(data, "")
+	return parseSubtitles(text), advancedScript(text)
 }
 
 func subtitleQuery(q tvbox.OnlineSubQuery, title, season, episode string) (tvbox.OnlineSubQuery, bool) {
@@ -231,7 +237,7 @@ func (a *app) subtitleTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int
 		t.status.Set("")
 		ctx, cancel := context.WithTimeout(t.ctx, 3*time.Minute)
 		a.runRequest(ctx, cancel, func(ctx context.Context, _ *apiClient) func() {
-			var raw string
+			var raw []byte
 			var dst any
 			if method == "pickSubtitle" {
 				dst = &raw
@@ -242,19 +248,18 @@ func (a *app) subtitleTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int
 			} else {
 				err = mygo.Native(moonAndroidPlugin).Call(ctx, method, nil, dst)
 			}
-			parsed := parseSubtitles(raw)
-			script := advancedScript(raw)
+			parsed, script := localSubtitle(raw)
 			return func() {
 				t.busy.Set(false)
 				if err != nil {
 					t.status.Set("系统功能不可用或文件读取失败")
 					return
 				}
-				if method != "pickSubtitle" || raw == "" {
+				if method != "pickSubtitle" || len(raw) == 0 {
 					return
 				}
 				if len(parsed) == 0 && (script == "" || render == nil) {
-					t.status.Set("请选择 2 MB 内的 UTF-8 字幕（SRT / VTT / ASS）")
+					t.status.Set("请选择 2 MiB 内的 SRT、VTT、ASS、SSA 字幕或 ZIP，支持 UTF-8、带 BOM 的 UTF-16 和 GB18030")
 					return
 				}
 				delay.Set(0)

@@ -509,12 +509,18 @@ func pickSubtitles(videoName string, siblings []remoteItem, urlFor func(remoteIt
 	var matched, all []SubtitleTrack
 	for _, it := range siblings {
 		ext := fileExt(it.Name)
-		if it.IsDir || !subtitleExts[ext] {
+		if it.IsDir || (!subtitleExts[ext] && ext != ".zip") {
 			continue
 		}
 		subStem := strings.ToLower(strings.TrimSuffix(it.Name, path.Ext(it.Name)))
 		track := SubtitleTrack{URL: urlFor(it), Name: it.Name, Format: ext[1:]}
-		if rest, ok := strings.CutPrefix(subStem, stem); ok {
+		rest, ok := strings.CutPrefix(subStem, stem)
+		// A directory can contain arbitrary archives. Offer only ZIPs
+		// matching the video's name, with an optional language suffix.
+		if ext == ".zip" && (!ok || rest != "" && !strings.ContainsAny(rest[:1], "._- ")) {
+			continue
+		}
+		if ok {
 			track.Lang = strings.Trim(rest, "._- ")
 			matched = append(matched, track)
 		}

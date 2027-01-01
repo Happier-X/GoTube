@@ -70,6 +70,55 @@ func TestDesktopRule(t *testing.T) {
 	}
 }
 
+func TestDesktopRuleDetailFields(t *testing.T) {
+	const rule = `var rule={host:"https://feed.example",searchUrl:"/search",
+	二级:{title:"h2&&Text||h1&&Text;em&&Text",desc:".note&&Text;.meta:eq(0)&&Text;.meta:eq(1)&&Text;.meta:eq(-2)&&Text;.meta:eq(-1)&&Text",
+	img:"img&&data-src||img&&src",content:"p&&Text",tabs:"b",tab_text:"data-name||Text",tab_rename:{"高清":"主线"},
+	lists:".line-#idv&&a",list_text:"i&&Text||title",list_url:"data-play||href"}}`
+	const html = `<h1>正片</h1><em>剧情</em><img src="art.jpg"><p>简介</p><div class="note">更新</div>
+	<span class="meta">2026</span><i></i><span class="meta">中国</span>
+	<span class="meta">甲</span><span class="meta">乙</span>
+	<b data-name="高清">默认</b><b>备用</b><b>bad, a</b>
+	<div class="line-备用"><a data-play="../backup" title="备用集"></a></div>
+	<div class="line-高清"><a href="one"><i>第一集</i></a><a href="two"></a></div>`
+	const id = `["https://feed.example/shows/detail","简称","图"]`
+	check := func(rule string) map[string]string {
+		t.Helper()
+		c, p, s := desktopRuleFixture(t, rule)
+		c.direct.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.String() {
+			case s.Plugin.Jar:
+				return updateResponse(200, rule), nil
+			case "https://feed.example/shows/detail":
+				return updateResponse(200, html), nil
+			}
+			return nil, fmt.Errorf("unexpected request: %s", r.URL)
+		})
+		raw, err := c.direct.runManagedScript(t.Context(), p, s, "detail", id, "")
+		var detail struct{ List []map[string]string }
+		if err != nil || json.Unmarshal([]byte(raw), &detail) != nil || len(detail.List) != 1 {
+			t.Fatalf("detail: %v %s", err, raw)
+		}
+		return detail.List[0]
+	}
+	row := check(rule)
+	for field, want := range map[string]string{
+		"vod_name": "正片", "type_name": "剧情", "vod_pic": "https://feed.example/shows/art.jpg",
+		"vod_content": "简介", "vod_remarks": "更新", "vod_year": "2026", "vod_area": "中国",
+		"vod_actor": "甲", "vod_director": "乙", "vod_play_from": "主线$$$备用",
+		"vod_play_url": "第一集$https://feed.example/shows/one#$https://feed.example/shows/two$$$备用集$https://feed.example/backup",
+	} {
+		if row[field] != want {
+			t.Errorf("%s got %q want %q", field, row[field], want)
+		}
+	}
+	indexed := strings.NewReplacer(".line-#idv", "div[class^=line-]:eq(#id)", ".note&&Text;.meta:eq(0)&&Text;", ";;").Replace(rule)
+	row = check(indexed)
+	if row["vod_year"] != "" || row["vod_area"] != "中国" || !strings.HasPrefix(row["vod_play_url"], "备用集$") {
+		t.Fatal(row)
+	}
+}
+
 func TestDesktopRuleGroupsFiltersAndRoutes(t *testing.T) {
 	const rule = `var rule = {
  host:"https://feed.example",class_name:"电影&广告",class_url:"1&0",

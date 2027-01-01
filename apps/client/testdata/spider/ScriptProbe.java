@@ -12,6 +12,15 @@ public final class ScriptProbe {
         JSONObject args = new JSONObject().put("plugin",plugin).put("op",op).put("flag",flag).put("value",value);
         String json = MoonScriptEngine.run(code.getBytes(StandardCharsets.UTF_8),args,url -> {
             switch (url) {
+                case "https://demo.example/shows/detail":
+                    return """
+                        <h1>正片</h1><em>剧情</em><img src="art.jpg"><p>简介</p><div class="note">更新</div>
+                        <span class="meta">2026</span><i></i><span class="meta">中国</span>
+                        <span class="meta">甲</span><span class="meta">乙</span>
+                        <b data-name="高清">默认</b><b>备用</b><b>bad, a</b>
+                        <div class="line-备用"><a data-play="../backup" title="备用集"></a></div>
+                        <div class="line-高清"><a href="one"><i>第一集</i></a><a href="two"></a></div>
+                        """;
                 case "https://demo.example/":
                     return "<a href='/cat/2'>电影</a><a href='/cat/2'>重复</a>";
                 case "https://demo.example/first/2?year=2026":
@@ -78,6 +87,7 @@ public final class ScriptProbe {
         JSONObject menu = run("js",config,"action","LoginShow");
         check("LoginShow".equals(menu.getJSONArray("option").getJSONObject(0).getString("action")));
         drpyProbe();
+        detailFieldsProbe();
         String home = "module.exports={home:function(){return {class:[{type_id:7,type_name:'剧集'}]}}}";
         check(run("js",home,"home","").getJSONArray("class").length()==1);
         String paged = "module.exports={search:function(w,q,p){return [{vod_id:p,vod_name:w}]}}";
@@ -288,6 +298,28 @@ public final class ScriptProbe {
         check(detail.getString("vod_play_url").equals("正片$https://demo.example/ep$$$一$https://demo.example/backup1$$$二$https://demo.example/backup2"));
         JSONObject fallback = first(run("drpy",rule,"detail",id.replace("/lines","/series")));
         check(fallback.getString("vod_name").equals("简称") && fallback.getString("vod_pic").equals("图"));
+    }
+
+    private static void detailFieldsProbe() throws Exception {
+        String rule = """
+            var rule={host:"https://demo.example",searchUrl:"/search",
+            二级:{title:"h2&&Text||h1&&Text;em&&Text",desc:".note&&Text;.meta:eq(0)&&Text;.meta:eq(1)&&Text;.meta:eq(-2)&&Text;.meta:eq(-1)&&Text",
+            img:"img&&data-src||img&&src",content:"p&&Text",tabs:"b",tab_text:"data-name||Text",tab_rename:{"高清":"主线"},
+            lists:".line-#idv&&a",list_text:"i&&Text||title",list_url:"data-play||href"}}
+            """;
+        String id = "[\"https://demo.example/shows/detail\",\"简称\",\"图\"]";
+        JSONObject row = first(run("drpy",rule,"detail",id));
+        check(row.getString("vod_name").equals("正片") && row.getString("type_name").equals("剧情"));
+        check(row.getString("vod_pic").equals("https://demo.example/shows/art.jpg"));
+        check(row.getString("vod_content").equals("简介") && row.getString("vod_remarks").equals("更新"));
+        check(row.getString("vod_year").equals("2026") && row.getString("vod_area").equals("中国"));
+        check(row.getString("vod_actor").equals("甲") && row.getString("vod_director").equals("乙"));
+        check(row.getString("vod_play_from").equals("主线$$$备用"));
+        check(row.getString("vod_play_url").equals("第一集$https://demo.example/shows/one#$https://demo.example/shows/two$$$备用集$https://demo.example/backup"));
+        String indexed = rule.replace(".line-#idv","div[class^=line-]:eq(#id)").replace(".note&&Text;.meta:eq(0)&&Text;",";;");
+        row = first(run("drpy",indexed,"detail",id));
+        check(!row.has("vod_year") && row.getString("vod_area").equals("中国"));
+        check(row.getString("vod_play_url").startsWith("备用集$"));
     }
 
     private static void driveProbe() {

@@ -306,7 +306,9 @@ class MoonAndroidPlugin : MyGoPlugin {
                             size += n
                         }
                         require(size <= limit)
-                        String(data, 0, size, Charsets.UTF_8)
+                        // Preserve BOMs, legacy encodings and ZIP bytes. The Go
+                        // picker decodes the JSON string directly into []byte.
+                        android.util.Base64.encodeToString(data, 0, size, android.util.Base64.NO_WRAP)
                     }
                 }
                 activity.runOnUiThread {

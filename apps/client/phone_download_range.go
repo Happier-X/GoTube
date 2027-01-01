@@ -44,7 +44,7 @@ func parseMovieInit(base *url.URL, line string) (*hlsPart, error) {
 		if a == nil || a[3] == "," && len(a[0]) == len(line) || !strings.HasPrefix(a[2], `"`) {
 			return nil, errMovieRange
 		}
-		if _, dup := attrs[a[1]]; dup {
+		if _, dup := attrs[a[1]]; dup || (a[1] != "URI" && a[1] != "BYTERANGE") {
 			return nil, errMovieRange
 		}
 		attrs[a[1]] = strings.Trim(a[2], `"`)
@@ -54,7 +54,11 @@ func parseMovieInit(base *url.URL, line string) (*hlsPart, error) {
 	if attrs["URI"] == "" || err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
 		return nil, errMovieRange
 	}
-	span, err := parseMovieRange(attrs["BYTERANGE"])
+	value, ranged := attrs["BYTERANGE"]
+	if !ranged {
+		return &hlsPart{raw: u.String()}, nil
+	}
+	span, err := parseMovieRange(value)
 	if err != nil || span.offset < 0 {
 		return nil, errMovieRange
 	}
@@ -69,22 +73,29 @@ func (s movieRange) bounds() string {
 // must not inherit the byte range of a previous segment.
 func applyMovieRange(req *http.Request) {
 	if span, ok := req.Context().Value(movieRangeKey{}).(movieRange); ok {
-		req.Header.Set("Range", "bytes="+span.bounds())
+		if span.length > 0 {
+			req.Header.Set("Range", "bytes="+span.bounds())
+		}
 		req.Header.Set("Accept-Encoding", "identity")
 	}
 }
 
 func (s movieRange) validResponse(r *http.Response) bool {
-	if r.StatusCode != http.StatusPartialContent || r.Uncompressed ||
-		r.ContentLength >= 0 && r.ContentLength != s.length ||
-		len(r.Header.Values("Content-Range")) != 1 ||
-		strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/") {
+	if r.Uncompressed || strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/") {
 		return false
 	}
 	for _, enc := range r.Header.Values("Content-Encoding") {
 		if !strings.EqualFold(enc, "identity") {
 			return false
 		}
+	}
+	if s.length == 0 {
+		return r.StatusCode == http.StatusOK && len(r.Header.Values("Content-Range")) == 0
+	}
+	if r.StatusCode != http.StatusPartialContent ||
+		r.ContentLength >= 0 && r.ContentLength != s.length ||
+		len(r.Header.Values("Content-Range")) != 1 {
+		return false
 	}
 	prefix, size, found := strings.Cut(r.Header.Get("Content-Range"), "/")
 	if !found || !strings.EqualFold(prefix, "bytes "+s.bounds()) {
@@ -98,7 +109,7 @@ func (s movieRange) validResponse(r *http.Response) bool {
 }
 
 func (p *partReader) downloadPart(ctx context.Context, fetch movieFetch, out io.Writer, part hlsPart, mp4, init bool) (int64, error) {
-	if part.span.length != 0 {
+	if mp4 || part.span.length != 0 {
 		ctx = context.WithValue(ctx, movieRangeKey{}, part.span)
 	}
 	resp, err := fetch(ctx, part.raw)
@@ -106,7 +117,7 @@ func (p *partReader) downloadPart(ctx context.Context, fetch movieFetch, out io.
 		return 0, errors.New("分片下载失败")
 	}
 	defer resp.Body.Close()
-	if part.span.length == 0 {
+	if !mp4 && part.span.length == 0 {
 		if resp.StatusCode != http.StatusOK {
 			return 0, errors.New("分片下载失败")
 		}
@@ -115,10 +126,17 @@ func (p *partReader) downloadPart(ctx context.Context, fetch movieFetch, out io.
 	if !part.span.validResponse(resp) {
 		return 0, errMovieRange
 	}
-	r := io.LimitReader(resp.Body, part.span.length)
+	length := part.span.length
+	if length == 0 {
+		length = resp.ContentLength
+	}
+	var r io.Reader = resp.Body
+	if length >= 0 {
+		r = io.LimitReader(r, length)
+	}
 	var n int64
 	if mp4 {
-		n, err = copyMovieBoxes(out, r, part.span.length, init)
+		n, err = copyMovieBoxes(out, r, length, init)
 	} else {
 		n, err = p.copyPart(out, r, part)
 	}
@@ -127,7 +145,7 @@ func (p *partReader) downloadPart(ctx context.Context, fetch movieFetch, out io.
 	}
 	// Check the actual bytes even for a chunked response without Content-Length.
 	var extra [1]byte
-	if n != part.span.length {
+	if length >= 0 && n != length {
 		return n, errMovieRange
 	}
 	if _, err := io.ReadFull(resp.Body, extra[:]); err != io.EOF {
@@ -142,8 +160,13 @@ func copyMovieBoxes(dst io.Writer, r io.Reader, size int64, init bool) (int64, e
 	var off int64
 	var moov, moof, mdat bool
 	var header [16]byte
-	for off < size {
+	for size < 0 || off < size {
 		if _, err := io.ReadFull(r, header[:8]); err != nil {
+			// A standalone object may have no Content-Length. Only a clean
+			// EOF exactly between complete boxes is a valid terminator.
+			if size < 0 && err == io.EOF {
+				break
+			}
 			return off, errMovieRange
 		}
 		length := int64(binary.BigEndian.Uint32(header[:4]))
@@ -155,7 +178,7 @@ func copyMovieBoxes(dst io.Writer, r io.Reader, size int64, init bool) (int64, e
 			length = int64(binary.BigEndian.Uint64(header[8:]))
 			h = 16
 		}
-		if length < h || length > size-off {
+		if length < h || length > math.MaxInt64-off || size >= 0 && length > size-off {
 			return off, errMovieRange
 		}
 		kind := string(header[4:8])

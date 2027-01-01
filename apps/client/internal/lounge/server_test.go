@@ -108,9 +108,21 @@ func TestPairPersistenceAndRevocation(t *testing.T) {
 func fixtureCatalog(t *testing.T) *Catalog {
 	c := tvbox.NewSpiderReader(func(_ context.Context, op, value, flag string) (string, error) {
 		switch op {
+		case "home":
+			return `{"class":[{"type_id":"private-category","type_name":"Films"}],"filters":{"private-category":[{"key":"area","name":"Location","value":[{"n":"East","v":"private-area"}]}]}}`, nil
+		case "category":
+			if value == "private-category" && flag == "1\n{\"area\":\"private-area\"}" {
+				return `{"page":1,"pagecount":2,"list":[{"vod_tag":"folder","vod_id":"private-folder","vod_name":"Directory"}]}`, nil
+			}
+			if value == "private-folder" {
+				return `{"list":[{"vod_id":"https://private.example/id","vod_name":"Temporary Film"}]}`, nil
+			}
 		case "search":
 			return `{"list":[{"vod_id":"42","vod_name":"Film"}]}`, nil
 		case "detail":
+			if value == "https://private.example/id" {
+				return `{"list":[{"vod_id":"https://private.example/id","vod_name":"Temporary Film","vod_play_from":"line","vod_play_url":"First$private-value"}]}`, nil
+			}
 			return `{"list":[{"vod_id":"42","vod_name":"Film","vod_play_from":"line","vod_play_url":"First$private-value"}]}`, nil
 		case "play":
 			if value == "private-value" && flag == "line" {
@@ -120,6 +132,84 @@ func fixtureCatalog(t *testing.T) *Catalog {
 		return "", invalid
 	})
 	return &Catalog{Watch: tvbox.NewStore(t.TempDir()), Sources: []Source{{ID: "a", Name: "Demo", Site: tvbox.Site{Key: "test", API: "csp_Demo", Ext: "private-value", Type: tvbox.SiteSpider}, Open: func(context.Context) (*tvbox.Client, error) { return c, nil }}}}
+}
+
+func TestBrowseTVDirectories(t *testing.T) {
+	cat := fixtureCatalog(t)
+	srv, post := startTest(t, t.TempDir(), cat)
+	pair := func() string {
+		return pairToken(t, post("pair", "", map[string]string{"name": "TV", "code": srv.NewCode()}, 200))
+	}
+	token, other := pair(), pair()
+	query := map[string]any{"site": "a"}
+	type page struct {
+		Categories []directory
+		Items      []item
+		More       bool
+	}
+	read := func() page {
+		t.Helper()
+		raw := post("search", token, query, 200)
+		var p page
+		if bytes.Contains(raw, []byte("private")) || json.Unmarshal(raw, &p) != nil {
+			t.Fatal(string(raw))
+		}
+		return p
+	}
+	home := read()
+	if len(home.Categories) != 1 {
+		t.Fatal(home)
+	}
+	query["category"] = home.Categories[0].ID
+	post("search", other, query, 422)
+	query["filters"] = []int{2}
+	post("search", token, query, 422)
+	query["filters"] = []int{1}
+	category := read()
+	if len(category.Categories) != 1 || !category.More {
+		t.Fatal(category)
+	}
+	query["category"] = category.Categories[0].ID
+	delete(query, "filters")
+	folder := read()
+	if len(folder.Items) != 1 || !folder.Items[0].Temporary {
+		t.Fatal(folder)
+	}
+	ref := folder.Items[0]
+	post("detail", other, ref, 422)
+	post("favorite", token, ref, 422)
+	var d struct{ Episodes []episode }
+	raw := post("detail", token, ref, 200)
+	if bytes.Contains(raw, []byte("private")) || json.Unmarshal(raw, &d) != nil || len(d.Episodes) != 1 {
+		t.Fatal(string(raw))
+	}
+	post("play", token, map[string]string{"site": "a", "id": d.Episodes[0].ID, "flag": "line"}, 200)
+	ref.Episode = "First"
+	post("progress", token, ref, 422)
+	if len(cat.Watch.History())+len(cat.Watch.Favorites()) != 0 {
+		t.Fatal("temporary data persisted")
+	}
+}
+
+func TestTVResumeIdentity(t *testing.T) {
+	eps := []episode{{ID: "1", Name: "First", Flag: "A", value: "one"}, {ID: "2", Name: "First", Flag: "A", value: "two", index: 1}}
+	h := tvbox.HistoryEntry{EpisodeName: "First", RouteFlag: "A", EpisodeIdx: 1}
+	if resumeEpisode(eps, h) != "" {
+		t.Fatal("duplicate label")
+	}
+	h.EpisodeKey = digestJSON("First", "two")
+	eps[1].checkpointKey=h.EpisodeKey
+	if resumeEpisode(eps, h) != "2" {
+		t.Fatal("exact episode lost")
+	}
+	eps[1].Flag = "B"
+	if resumeEpisode(eps, h) != "1" {
+		t.Fatal("unique label lost")
+	}
+	eps[0].generated = true
+	if resumeEpisode(eps, h) != "" {
+		t.Fatal("unsafe generated label")
+	}
 }
 
 func TestTVClientInterop(t *testing.T) {

@@ -38,7 +38,6 @@ const (
 	searchWorkers      = 6
 	maxAPIBytes        = 16 << 20
 	maxImageBytes      = 16 << 20
-	maxSubtitleBytes   = 8 << 20
 	maxPicIDs          = 40
 	httpFallbackTTL    = 30 * time.Minute
 )
@@ -841,7 +840,7 @@ func roundTrip(ctx context.Context, api *http.Client, method, target string, bod
 // already valid UTF-8 is kept even when mislabeled; binary bodies (images)
 // pass through untouched.
 func decodeCharset(data []byte, contentType string) []byte {
-	if utf8.Valid(data) || isImageMagic(data) {
+	if utf8.Valid(data) || isImageMagic(data) || hasUTF16BOM(data) || bytes.HasPrefix(data, []byte("PK\x03\x04")) {
 		return data
 	}
 	mt, params, _ := mime.ParseMediaType(contentType)
@@ -1806,7 +1805,7 @@ func (c *Client) FetchSubtitle(ctx context.Context, track SubtitleTrack, headers
 	if !isHTTP(u) {
 		return nil, fmt.Errorf("tvbox: refusing to fetch non-http subtitle %q", track.URL)
 	}
-	data, _, err := c.do(ctx, http.MethodGet, u, nil, headers, DefaultUserAgent, maxSubtitleBytes)
+	data, _, err := c.do(ctx, http.MethodGet, u, nil, headers, DefaultUserAgent, MaxSubtitleBytes)
 	if err != nil {
 		return nil, err
 	}

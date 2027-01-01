@@ -3,10 +3,13 @@ package dev.mygo;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Element;
+import org.jsoup.select.Elements;
 import org.mozilla.javascript.BaseFunction;
 import org.mozilla.javascript.Context;
 import org.mozilla.javascript.ContextFactory;
@@ -42,12 +45,55 @@ final class MoonScriptEngine {
         return query.replace("&&", " ").trim();
     }
 
-    private static String field(Element root, String query) {
+    private static final Pattern INDEX = Pattern.compile(":eq\\((-?\\d{1,9})\\)$");
+
+    // DRPY indexes the matching set, while jsoup's :eq(n) indexes siblings.
+    // Resolve indexed groups before descending into the next selector.
+    private static Elements select(Element root, String query) {
         if (query.length() > 512) throw new IllegalArgumentException();
+        if (!query.contains(":eq(")) return root.select(css(query));
+        String[] parts = query.split("&&");
+        Elements matches = new Elements();
+        for (String part : parts) {
+            String selector = part.trim();
+            Matcher index = INDEX.matcher(selector);
+            if (index.find()) {
+                matches = root.select(selector.substring(0, index.start()));
+                int offset = Integer.parseInt(index.group(1));
+                if (offset < 0) offset += matches.size();
+                if (offset < 0 || offset >= matches.size()) return new Elements();
+                matches = new Elements(matches.get(offset));
+            } else {
+                matches = root.select(selector);
+            }
+            if (matches.isEmpty()) break;
+            root = matches.first();
+        }
+        return matches;
+    }
+
+    private static String field(Element root, String query) {
+        if (root == null || query.isEmpty() || query.length() > 512) return "";
+        String[] options = query.split("\\|\\|", 9);
+        for (int i = 0; i < Math.min(8, options.length); i++) {
+            String key = options[i].trim();
+            if (key.isEmpty() || key.equals("*")) continue;
+            String value = fieldValue(root, key).trim();
+            if (!value.isEmpty()) return value;
+        }
+        return "";
+    }
+
+    private static String fieldValue(Element root, String query) {
         int cut = query.lastIndexOf("&&");
         String attr = query.substring(cut < 0 ? 0 : cut + 2).trim();
-        String selector = cut < 0 ? "" : css(query.substring(0, cut));
-        Element item = selector.isEmpty() ? root : root.selectFirst(selector);
+        String selector = cut < 0 ? "" : query.substring(0, cut);
+        Element item;
+        if (selector.isEmpty()) {
+            item = root instanceof org.jsoup.nodes.Document doc ? doc.body().children().first() : root;
+        } else {
+            item = selector.contains(":eq(") ? select(root, selector).first() : root.selectFirst(css(selector));
+        }
         if (item == null) return "";
         if ("Text".equalsIgnoreCase(attr)) return item.text();
         if ("Html".equalsIgnoreCase(attr)) return item.html();
@@ -57,7 +103,7 @@ final class MoonScriptEngine {
     private static String elements(Element doc, String query) {
         JSONArray list = new JSONArray();
         int size = 0;
-        for (Element item : doc.select(css(query))) {
+        for (Element item : select(doc, query)) {
             String s = item.outerHtml();
             size += s.length();
             if (size > LIMIT) throw new IllegalArgumentException();
@@ -104,7 +150,7 @@ final class MoonScriptEngine {
         String page = args.getString(0), text = args.getString(2), link = args.getString(3);
         StringBuilder out = new StringBuilder();
         int count = 0;
-        for (Element node : doc.select(css(args.getString(1)))) {
+        for (Element node : select(doc, args.getString(1))) {
             String href = field(node, link).trim();
             if (href.isEmpty() || href.length() > 8192) continue;
             try { href = url(page, href); }
@@ -144,9 +190,7 @@ final class MoonScriptEngine {
                     switch (op) {
                         case "get": return fetch.get(url("", raw));
                         case "join": return url(raw, key);
-                        case "one":
-                            org.jsoup.nodes.Document doc = parse(raw, false);
-                            return field(key.lastIndexOf("&&") > 0 ? doc : doc.body().children().first(), key);
+                        case "one": return field(parse(raw, false), key);
                         case "all": return elements(parse(raw, true), key);
                         case "searchRows": return searchRows(parse(raw, true), key);
                         case "episodes": return episodes(parse(raw, true), key);
@@ -279,10 +323,15 @@ final class MoonScriptEngine {
             if (spec === '*') row.vod_play_url = '正片$' + page;
             else {
                 var html = fetch(page);
-                var title = (spec.title || '').split(';');
+                var title = String(spec.title || '').split(';');
                 row.vod_name = pdfh(html,title[0]).trim() || row.vod_name;
                 var type = pdfh(html,title[1]).trim();
                 if (type) row.type_name = type;
+                var desc = String(spec.desc || '').split(';');
+                ['remarks','year','area','actor','director'].forEach(function(key,i){
+                    var value = pdfh(html,desc[i]);
+                    if (value) row['vod_'+key] = value;
+                });
                 var pic = pdfh(html,spec.img).trim();
                 if (pic) {
                     try { row.vod_pic = urljoin(page,pic); } catch (invalid) {}
@@ -299,8 +348,10 @@ final class MoonScriptEngine {
                     name = name.trim() || ('线路' + (i+1));
                     if ((exclude && name.match(exclude)) || (Array.isArray(remove) && remove.indexOf(name) >= 0)) continue;
                     // Select by the original tab index before sorting or renaming.
+                    if (spec.lists.indexOf('#idv') >= 0 && !/^[A-Za-z0-9_\\u3400-\\u9fff-]{1,64}$/.test(name)) continue;
+                    var selector = spec.lists.split('#idv').join(name).split('#id').join(String(i));
                     var episodes = __bridge('episodes',html,JSON.stringify([page,
-                        spec.lists.replace(/#id/g,String(i)),spec.list_text || 'Text',spec.list_url || 'href']));
+                        selector,spec.list_text || 'Text',spec.list_url || 'href']));
                     if (!episodes.length) continue;
                     var rank = order.indexOf(name), alias = rename && rename[name];
                     if (typeof alias === 'string' && alias) name = alias;

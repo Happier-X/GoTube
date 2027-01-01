@@ -209,7 +209,7 @@ func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 	var out moviePlaylist
 	var key playlistKey
 	var pending movieRange
-	var ranged, encrypted bool
+	var rangedOrMapped, encrypted bool
 	var seq uint64
 	var ticks int64
 	var discontinuity bool
@@ -249,13 +249,13 @@ func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 				ticks = int64(math.Round(seconds * tsClockHz))
 			}
 		case strings.HasPrefix(line, "#EXT-X-STREAM-INF:"):
-			if ranged {
+			if rangedOrMapped {
 				return out, errMovieRange
 			}
 			master = true
 			attrs = strings.TrimPrefix(line, "#EXT-X-STREAM-INF:")
 		case strings.HasPrefix(line, "#EXT-X-MEDIA:"):
-			if ranged {
+			if rangedOrMapped {
 				return out, errMovieRange
 			}
 			master = true
@@ -282,7 +282,7 @@ func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 			if err != nil {
 				return out, err
 			}
-			ranged = true
+			rangedOrMapped = true
 		case strings.HasPrefix(line, "#EXT-X-MAP:"):
 			if master || pending.length != 0 || len(out.parts) != 0 || out.init != nil {
 				return out, errMovieRange
@@ -292,7 +292,7 @@ func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 				return out, err
 			}
 			out.init = init
-			ranged = true
+			rangedOrMapped = true
 		case line == "" || strings.HasPrefix(line, "#"):
 			continue
 		default:
@@ -338,7 +338,14 @@ func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 				}
 			}
 			if out.init != nil {
-				if pending.length == 0 || discontinuity || ticks <= 0 {
+				// Stick to one representation for the entire presentation:
+				// independent fMP4 objects or a set of validated byte ranges.
+				if (pending.length == 0) != (out.init.span.length == 0) || discontinuity || ticks <= 0 {
+					return out, errMovieRange
+				}
+				// A map can also describe a TS playlist. Only fragmented MP4
+				// is supported here; validate the boxes even for opaque URLs.
+				if pending.length == 0 && strings.HasSuffix(strings.ToLower(u.Path), ".ts") {
 					return out, errMovieRange
 				}
 			} else if pending.length != 0 && (pending.length < 2*tsSize || pending.length%tsSize != 0) {
@@ -363,7 +370,7 @@ func parseMoviePlaylist(base *url.URL, r io.Reader) (moviePlaylist, error) {
 		}
 		return out, errors.New("没有可单独下载的画质，请在线播放")
 	}
-	if pending.length != 0 || (ranged && encrypted) {
+	if pending.length != 0 || (rangedOrMapped && encrypted) {
 		return out, errMovieRange
 	}
 	if len(out.parts) == 0 || !end {

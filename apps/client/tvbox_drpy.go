@@ -25,8 +25,19 @@ export default (() => {
         return row == null ? "" : row;
     }
     function field(row, key) {
-        if (!key) return "";
-        return pdfh(row, key.includes("&&") ? key : "body>*&&" + key);
+        if (typeof key !== "string" || !key || key.length > 512) return "";
+        for (const option of key.split("||",8)) {
+            const k = option.trim();
+            if (!k || k === "*") continue;
+            const value = pdfh(row, k.includes("&&") ? k : "body>*&&" + k).trim();
+            if (value) return value;
+        }
+        return "";
+    }
+    // A page-provided tab name may only fill one plain selector token.
+    function listSelector(lists,index,name) {
+        if (lists.includes("#idv") && !/^[A-Za-z0-9_\u3400-\u9fff-]{1,64}$/.test(name)) return "";
+        return lists.split("#idv").join(name).split("#id").join(String(index));
     }
     function template(url, pg, filters) {
         const first = url.match(/\[([^\[\]]+)\]$/);
@@ -117,9 +128,15 @@ export default (() => {
             if (spec === "*") row.vod_play_url = "正片$"+page;
             else {
                 const html = await get(page), routes = [];
-                const [nameKey,typeKey] = (spec.title || "").split(";");
+                const [nameKey,typeKey] = String(spec.title || "").split(";");
                 row.vod_name = field(html,nameKey) || title;
                 if (typeKey) row.type_name = field(html,typeKey);
+                // Keep empty slots: ";;.area&&Text" supplies only the region.
+                const desc = String(spec.desc || "").split(";");
+                ["remarks","year","area","actor","director"].forEach((key,i) => {
+                    const value = field(html,desc[i]);
+                    if (value) row["vod_"+key] = value;
+                });
                 try { row.vod_pic = urljoin(page,field(html,spec.img)) || pic; } catch {}
                 row.vod_content = field(html,spec.content);
                 const tabs = spec.tabs && spec.lists.includes("#id") ? pdfa(html,spec.tabs) : [];
@@ -131,11 +148,14 @@ export default (() => {
                     const original = (tabs[i] ? field(tabs[i],spec.tab_text || "Text") : row.vod_play_from).trim() || "线路"+(i+1);
                     if (excluded(spec.tab_exclude ?? r.tab_exclude,original) || (Array.isArray(remove) && remove.includes(original))) continue;
                     const eps = [];
-                    for (const el of pdfa(html,spec.lists.split("#id").join(String(i))).slice(0,1000)) {
-                        const name = field(el,spec.list_text || "Text").replace(/[$#]/g,"");
+                    const selector = listSelector(spec.lists,i,original);
+                    if (!selector) continue;
+                    for (const el of pdfa(html,selector).slice(0,1000)) {
+                        const name = field(el,spec.list_text || "Text").replace(/[$#]/g,"").trim();
                         let href;
                         try { href = urljoin(page,field(el,spec.list_url || "href")); } catch { continue; }
-                        if (href && !href.includes("#") && !href.includes("$$$")) eps.push((name || String(eps.length+1))+"$"+href);
+                        // A generated number must not be used for cross-route matching.
+                        if (href && href.length <= 8192 && !href.includes("#") && !href.includes("$$$")) eps.push(name+"$"+href);
                     }
                     if (!eps.length) continue;
                     const alias = rename && rename[original];

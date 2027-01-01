@@ -72,10 +72,12 @@ func TestMovieRangeTS(t *testing.T) {
 	}
 }
 
+func movieTestBox(kind, data string) string {
+	return string(binary.BigEndian.AppendUint32(nil, uint32(len(data)+8))) + kind + data
+}
+
 func TestMovieRangeFragmentedMP4(t *testing.T) {
-	box := func(kind, data string) string {
-		return string(binary.BigEndian.AppendUint32(nil, uint32(len(data)+8))) + kind + data
-	}
+	box := movieTestBox
 	init := box("ftyp", "iso6abcd") + box("moov", "metadata")
 	fragment := box("styp", "msdh") + box("moof", "fragment") + box("mdat", "frames")
 	list := fmt.Sprintf(`#EXTM3U
@@ -116,10 +118,135 @@ movie.mp4?a=1,2
 	}
 }
 
+const standaloneMovieList = `#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-MAP:URI="video/init.mp4?sig=a,b"
+#EXTINF:2,
+video/1.m4s
+#EXTINF:1.5,
+video/2.m4s
+#EXT-X-ENDLIST`
+
+func TestMovieStandaloneFragmentedMP4(t *testing.T) {
+	box := movieTestBox
+	init := box("ftyp", "iso6abcd") + box("moov", "metadata")
+	first := box("styp", "msdh") + box("moof", "first") + box("mdat", "frames")
+	last := box("sidx", "index") + box("moof", "last") + box("mdat", "frames")
+	want := init + first + last
+	calls := 0
+	fetch := movieRangeFetch(t, standaloneMovieList, func(req *http.Request) *http.Response {
+		calls++
+		if req.Header.Get("Range") != "" {
+			t.Fatal("unexpected range on whole object", req.Header)
+		}
+		switch req.URL.RequestURI() {
+		case "/video/init.mp4?sig=a,b":
+			return updateResponse(http.StatusOK, init)
+		case "/video/1.m4s":
+			r := updateResponse(http.StatusOK, first)
+			r.ContentLength = -1
+			return r
+		case "/video/2.m4s":
+			return updateResponse(http.StatusOK, last)
+		default:
+			t.Fatal(req.URL)
+			return nil
+		}
+	})
+	dir := t.TempDir()
+	movie := (vodCursor{watchFilm(), 0, 0}).offlineMovie()
+	var progress int64
+	if err := movie.save(t.Context(), dir, "https://cdn.example/index.m3u8", fetch, func(n int64) { progress = n }); err != nil {
+		t.Fatal(err)
+	}
+	rows := phoneMovies(dir)
+	if calls != 3 || len(rows) != 1 || rows[0].Size != int64(len(want)) || progress != rows[0].Size ||
+		rows[0].VOD == nil || rows[0].VOD.MKV || len(rows[0].VOD.Parts) != 0 {
+		t.Fatal(calls, rows, progress)
+	}
+	// Android opens the merged file. Windows serves the same bytes as MP4
+	// over a local range-capable relay, with no TS playlist.
+	file := rows[0].key() + ".media"
+	data, err := os.ReadFile(filepath.Join(dir, file))
+	if err != nil || string(data) != want || !mediaHeader(data) {
+		t.Fatal("invalid offline MP4", err)
+	}
+	raw, err := serveLocalVideo(t.Context(), dir, file, "video/mp4", "", rows[0].Size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), "GET", raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-", len(init)+len(first)))
+	client := localVideoClient()
+	defer client.CloseIdleConnections()
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err = io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != 206 || resp.Header.Get("Content-Type") != "video/mp4" || string(data) != last {
+		t.Fatal(err, resp.Status, resp.Header, len(data))
+	}
+}
+
+func TestMovieStandaloneRejectResponse(t *testing.T) {
+	box := movieTestBox
+	init := box("ftyp", "iso6abcd") + box("moov", "metadata")
+	part := box("moof", "fragment") + box("mdat", "frames")
+	for _, tc := range []struct {
+		body, name, value string
+		status            int
+		length            int64
+	}{
+		{part, "", "", 206, -1},
+		{part, "Content-Range", "bytes 0-9/50", 200, -1},
+		{part, "Content-Encoding", "gzip", 200, -1},
+		{part, "", "", 200, int64(len(part) + 1)},
+		{part + "X", "", "", 200, int64(len(part))},
+		{part + "X", "", "", 200, -1},
+		{part[:len(part)-1], "", "", 200, -1},
+		{init, "", "", 200, -1},
+		{"not a media segment", "", "", 200, -1},
+	} {
+		fetch := movieRangeFetch(t, standaloneMovieList, func(req *http.Request) *http.Response {
+			if req.URL.Path == "/video/init.mp4" {
+				return updateResponse(200, init)
+			}
+			resp := updateResponse(tc.status, tc.body)
+			resp.ContentLength = tc.length
+			if tc.name != "" {
+				resp.Header.Set(tc.name, tc.value)
+			}
+			return resp
+		})
+		dir := t.TempDir()
+		movie := (vodCursor{watchFilm(), 0, 0}).offlineMovie()
+		if err := movie.save(t.Context(), dir, "https://cdn.example/index.m3u8", fetch, func(int64) {}); err == nil {
+			t.Fatal(tc)
+		}
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+			t.Fatal("partial files", files, err)
+		}
+	}
+}
+
 func TestMovieRangeRejectPlaylist(t *testing.T) {
 	base, _ := url.Parse("https://cdn.example/index.m3u8")
 	const media = "#EXTINF:1,\n#EXT-X-BYTERANGE:376@0\nx"
+	const init = "#EXT-X-MAP:URI=\"init.mp4\"\n"
+	const whole = "#EXTINF:1,\n1.m4s\n"
 	for _, line := range []string{
+		init + media,
+		init + whole + media,
+		init + whole + "#EXT-X-DISCONTINUITY\n" + whole,
+		init + whole + init + whole,
+		init + "#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\n" + whole,
+		"#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"24@0\"\n" + whole,
+		"#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"\"\n" + whole,
 		"#EXT-X-BYTERANGE:376\nx",
 		"#EXT-X-BYTERANGE:0@0\nx",
 		"#EXT-X-BYTERANGE:376@-1\nx",
