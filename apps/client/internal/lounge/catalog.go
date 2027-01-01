@@ -66,16 +66,16 @@ type item struct {
 }
 
 type episode struct {
-	Name      string `json:"name"`
-	Flag      string `json:"flag"`
-	ID        string `json:"id"`
-	Route     int    `json:"route"`
-	Number    int    `json:"number"`
-	film      item
-	value     string
+	Name          string `json:"name"`
+	Flag          string `json:"flag"`
+	ID            string `json:"id"`
+	Route         int    `json:"route"`
+	Number        int    `json:"number"`
+	film          item
+	value         string
 	checkpointKey string
-	index     int
-	generated bool
+	index         int
+	generated     bool
 }
 
 type key struct{ site, id string }
@@ -209,13 +209,15 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 				break
 			}
 		}
-		h:=tvbox.HistoryEntry{
+		h := tvbox.HistoryEntry{
 			SubscriptionID: src.SubscriptionID, Depot: src.Depot, SiteKey: src.ID, SiteName: src.Name,
 			VodID: q.ID, Title: ep.film.Title, RouteFlag: ep.Flag, EpisodeIdx: ep.index,
 			EpisodeKey: ep.checkpointKey, Quality: quality, Position: time.Duration(q.Position) * time.Second,
 			Duration: time.Duration(q.Duration) * time.Second,
 		}
-		if !ep.generated{h.EpisodeName=ep.Name}
+		if !ep.generated {
+			h.EpisodeName = ep.Name
+		}
 		return struct{}{}, c.Watch.SaveHistory(h)
 	case "/v1/detail", "/v1/favorite":
 		var ok bool
@@ -278,12 +280,12 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 					continue
 				}
 				ep := episode{
-					ID:rand.Text(), Name:label(e.Name), Flag:r.Flag, Route:route+1, Number:i+1,
-					film:movie, value:e.URL, index:i, generated:e.GeneratedName,checkpointKey:digestJSON(e.Name,e.URL),
+					ID: rand.Text(), Name: label(e.Name), Flag: r.Flag, Route: route + 1, Number: i + 1,
+					film: movie, value: e.URL, index: i, generated: e.GeneratedName, checkpointKey: digestJSON(e.Name, e.URL),
 				}
-				if ep.Name==""{
-					ep.Name=fmt.Sprintf("第%d集",i+1)
-					ep.generated=true
+				if ep.Name == "" {
+					ep.Name = fmt.Sprintf("第%d集", i+1)
+					ep.generated = true
 				}
 				eps = append(eps, ep)
 				s.episodes[ep.ID] = ep
@@ -339,7 +341,7 @@ func resumeEpisode(eps []episode, h tvbox.HistoryEntry) string {
 		if ep.Flag != h.RouteFlag {
 			continue
 		}
-		if h.EpisodeKey!="" && h.EpisodeIdx == ep.index && ep.checkpointKey == h.EpisodeKey {
+		if h.EpisodeKey != "" && h.EpisodeIdx == ep.index && ep.checkpointKey == h.EpisodeKey {
 			return ep.ID
 		}
 		if !ep.generated && ep.Name == h.EpisodeName {

@@ -198,7 +198,7 @@ func TestTVResumeIdentity(t *testing.T) {
 		t.Fatal("duplicate label")
 	}
 	h.EpisodeKey = digestJSON("First", "two")
-	eps[1].checkpointKey=h.EpisodeKey
+	eps[1].checkpointKey = h.EpisodeKey
 	if resumeEpisode(eps, h) != "2" {
 		t.Fatal("exact episode lost")
 	}
