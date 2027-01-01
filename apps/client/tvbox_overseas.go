@@ -4,7 +4,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"runtime"
 	"strings"
 	"time"
@@ -18,15 +17,14 @@ import (
 // the Android playlist relay (including its ad settings) and selected variants.
 func vodRelaySource(v *libraryPlayback, raw string, proxy bool) string {
 	if raw == v.media && v.remote != "" {
-		if u, err := url.Parse(v.remote); err == nil && (proxy || isDirectVideoFile(u.Path)) {
+		if proxy || progressiveVOD(v.remote) {
 			raw = v.remote
 		}
 	}
 	if !cmsMediaURL(raw) {
 		return ""
 	}
-	u, _ := url.Parse(raw)
-	if proxy || len(v.headers) > 0 || isDirectVideoFile(u.Path) {
+	if proxy || len(v.headers) > 0 || progressiveVOD(raw) {
 		return raw
 	}
 	return ""
@@ -48,10 +46,10 @@ func vodPlaybackRelay(v *libraryPlayback, raw string, p settings) string {
 	return source
 }
 
-// A relay's random local URL is part of the staged WebView's document.
+// A relay's random local URL is part of the staged player's media item.
 // Its lifetime must outlive the lookup task and follow the prepared player.
 func (p *preparedEpisode) stageSource(prefs settings) (string, error) {
-	if runtime.GOOS != "windows" || p.vod == nil {
+	if p.vod == nil || runtime.GOOS != "windows" && runtime.GOOS != "android" {
 		return p.media, nil
 	}
 	v := p.vod.video
@@ -59,7 +57,7 @@ func (p *preparedEpisode) stageSource(prefs settings) (string, error) {
 		return "", errCMS
 	}
 	source := vodPlaybackRelay(v, p.media, prefs)
-	if source == "" {
+	if source == "" || runtime.GOOS == "android" && !progressiveVOD(source) {
 		return p.media, nil
 	}
 	if platformMediaURLProblem(source, p.client.base) != "" {
@@ -68,7 +66,7 @@ func (p *preparedEpisode) stageSource(prefs settings) (string, error) {
 	life, stop := context.WithCancel(context.Background())
 	client := playbackHTTP("", true, false)
 	closeRelay := func() { stop(); client.CloseIdleConnections() }
-	local, err := openPlaybackRelay(life, client, source, v.headers, filterVODAds(v, prefs))
+	local, err := openVODRelay(life, client, source, v.headers, filterVODAds(v, prefs))
 	if err != nil {
 		closeRelay()
 		return "", err

@@ -29,7 +29,7 @@ func (p vodProfile) stageVOD(ctx context.Context, c vodCursor, quality string) *
 	if err != nil || ctx.Err() != nil || mkvCandidate(v.media) {
 		return nil
 	}
-	if !supportedPreload(v.media, p.api.base) && !(runtime.GOOS == "windows" && dashManifest(v.media) && platformMediaURLProblem(v.media, p.api.base) == "") {
+	if !supportedPreload(v.media, p.api.base) && !(runtime.GOOS == "windows" && (dashManifest(v.media) || flvVOD(v.media)) && platformMediaURLProblem(v.media, p.api.base) == "") {
 		return nil
 	}
 	return &vodStage{c, v, session}

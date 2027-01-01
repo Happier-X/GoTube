@@ -29,12 +29,14 @@ var (
 )
 
 type flvTSMuxer struct {
-	buf     []byte
-	ccPAT   byte
-	ccPMT   byte
-	ccVideo byte
-	ccAudio byte
-	pcrLag  int64 // 90 kHz ticks the program clock runs behind the DTS
+	// Independently requested VOD segments start fresh counters on each PID.
+	resetPID map[uint16]bool
+	buf      []byte
+	ccPAT    byte
+	ccPMT    byte
+	ccVideo  byte
+	ccAudio  byte
+	pcrLag   int64 // 90 kHz ticks the program clock runs behind the DTS
 }
 
 func (m *flvTSMuxer) flvWritePAT() {
@@ -94,8 +96,15 @@ func (m *flvTSMuxer) flvWritePSI(pid uint16, cc *byte, section []byte) {
 	pkt[2] = byte(pid & 0xFF)
 	pkt[3] = 0x10 | (*cc & 0x0F)
 	*cc = (*cc + 1) & 0x0F
-	pkt[4] = 0x00 // pointer_field = 0
-	copy(pkt[5:], section)
+	at := 4
+	if m.resetPID[pid] {
+		delete(m.resetPID, pid)
+		pkt[3] |= 0x20
+		pkt[4], pkt[5] = 1, 0x80 // discontinuity_indicator
+		at += 2
+	}
+	pkt[at] = 0x00 // pointer_field = 0
+	copy(pkt[at+1:], section)
 	m.buf = append(m.buf, pkt[:]...)
 }
 
@@ -151,6 +160,10 @@ func (m *flvTSMuxer) flvWritePESPackets(pid uint16, cc *byte, pesHdr, payload []
 		pkt[2] = byte(pid & 0xFF)
 
 		remaining := total - offset
+		reset := first && m.resetPID[pid]
+		if reset {
+			delete(m.resetPID, pid)
+		}
 		if first && withPCR {
 			// Adaptation field with 6-byte PCR: 1 (len) + 1 (flags) + 6 (PCR) = 8 bytes min.
 			const minAdapt = 8
@@ -165,12 +178,24 @@ func (m *flvTSMuxer) flvWritePESPackets(pid uint16, cc *byte, pesHdr, payload []
 			if randomAccess {
 				afFlags |= 0x40 // random_access_indicator
 			}
+			if reset {
+				afFlags |= 0x80
+			}
 			pkt[5] = afFlags
 			flvEncodePCR(pkt[6:12], pcrBase-m.pcrLag)
 			for i := 0; i < pad; i++ {
 				pkt[12+i] = 0xFF
 			}
 			flvCopyPESChunk(pkt[4+1+adaptLen:], pesHdr, payload, offset, take)
+			offset += take
+		} else if reset {
+			take := min(remaining, flvTSPacketSize-6)
+			pkt[3] = 0x30 | (*cc & 0x0F)
+			pkt[4], pkt[5] = byte(flvTSPacketSize-5-take), 0x80
+			for i := 6; i < flvTSPacketSize-take; i++ {
+				pkt[i] = 0xff
+			}
+			flvCopyPESChunk(pkt[flvTSPacketSize-take:], pesHdr, payload, offset, take)
 			offset += take
 		} else if remaining >= flvTSPacketSize-4 {
 			pkt[3] = 0x10 | (*cc & 0x0F) // payload only

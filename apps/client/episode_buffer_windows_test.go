@@ -69,6 +69,7 @@ func TestDesktopVODRelayHandoff(t *testing.T) {
 		{"direct HLS", "m3u8", false, true, false},
 		{"header HLS", "m3u8", true, true, true},
 		{"file", "mp4", false, false, true},
+		{"indexed FLV", "flv", false, false, true},
 		{"DASH", "mpd", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
