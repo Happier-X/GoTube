@@ -24,7 +24,7 @@ func vodRelaySource(v *libraryPlayback, raw string, proxy bool) string {
 	if !cmsMediaURL(raw) {
 		return ""
 	}
-	if proxy || v.dpScope != nil || len(v.headers) > 0 || progressiveVOD(raw) {
+	if proxy || len(v.headers) > 0 || progressiveVOD(raw) {
 		return raw
 	}
 	return ""

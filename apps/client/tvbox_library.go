@@ -56,7 +56,6 @@ type libraryPage struct {
 }
 
 type libraryPlayback struct {
-	dpScope              *dpMediaScope
 	nextLine             *liveLine
 	retryLine            *liveLine
 	private              *libraryAccess

@@ -4,41 +4,14 @@ import (
 	"bytes"
 	"context"
 	"image"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/atomicfile"
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
-
-// Only the validated origin belongs in this account's local profile. The
-// password and the Web session stay with the client until the page closes.
-func (p vodProfile) dpOrigin() string {
-	if p.dir == "" {
-		return ""
-	}
-	raw, err := os.ReadFile(filepath.Join(p.dir, "dongpian-origin"))
-	if err != nil {
-		return ""
-	}
-	c, err := newDPClient(string(raw), "")
-	if err != nil {
-		return ""
-	}
-	return c.origin
-}
-
-func (p vodProfile) rememberDP(c *dpClient) error {
-	if p.dir == "" {
-		return errVODWrite
-	}
-	return atomicfile.Write(filepath.Join(p.dir, "dongpian-origin"), []byte(c.origin), 0600)
-}
 
 type dpBrowsePage struct {
 	client           *dpClient
@@ -48,7 +21,7 @@ type dpBrowsePage struct {
 	next             string
 }
 
-// The gateway uses opaque cursors. Keep the trail, without retaining the
+// The plugin uses opaque cursors. Keep the trail, without retaining the
 // previous pages' artwork or copying a newly edited search into pagination.
 func (p dpBrowsePage) move(forward bool) (dpBrowsePage, bool) {
 	if forward {
@@ -72,7 +45,6 @@ func (m *vodManager) dpCatalog(back func()) {
 	detail := ui.NewSignal[*tvbox.VodDetail](nil)
 	query := ui.NewSignal("")
 	load := func(p dpBrowsePage) {
-		connecting := page.Peek() == nil
 		if len(p.cursors) == 0 {
 			p.cursors = []string{""}
 		}
@@ -82,19 +54,20 @@ func (m *vodManager) dpCatalog(back func()) {
 				return nil, err
 			}
 			p.items, p.next = items, next
-			failedSave := connecting && ctx.Err() == nil && m.profile.rememberDP(p.client) != nil
 			return func() {
 				if ctx.Err() != nil {
 					return
 				}
 				page.Set(&p)
 				query.Set(p.keyword)
-				if failedSave {
-					t.status.Set("已连接，服务地址未能保存到本机")
-				}
 			}, nil
 		})
 	}
+	ui.Current().Post(func() {
+		if t.ctx.Err() == nil && page.Peek() == nil && !t.busy.Peek() {
+			load(dpBrowsePage{client: newDPClient(""), channel: "home"})
+		}
+	})
 	ui.Show(func() bool { return detail.Get() != nil }, func() {
 		m.dpPlayer(page.Peek().client, detail.Peek(), func() {
 			t.status.Set("")
@@ -106,7 +79,7 @@ func (m *vodManager) dpCatalog(back func()) {
 				ui.Button("返回").Style(touchStyle).OnClick(back)
 				ui.Text("懂片帝").Style(titleStyle)
 				ui.Show(func() bool { return page.Get() != nil }, func() {
-					ui.Button("断开连接").Style(touchStyle).Disabled(t.busy).OnClick(func() {
+					ui.Button("授权设置").Style(touchStyle).Disabled(t.busy).OnClick(func() {
 						page.Set(nil)
 						query.Set("")
 						t.status.Set("")
@@ -139,24 +112,15 @@ func (m *vodManager) dpCatalog(back func()) {
 
 func (m *vodManager) dpConnect(load func(dpBrowsePage)) {
 	t := m.task
-	address, password := ui.NewSignal(m.profile.dpOrigin()), ui.NewSignal("")
-	ui.Watch(address.Get, func(_, _ string) { password.Set("") })
+	key := ui.NewSignal("")
 	connect := func() {
-		if t.busy.Peek() {
-			return
+		if !t.busy.Peek() {
+			load(dpBrowsePage{client: newDPClient(key.Peek()), channel: "home"})
 		}
-		c, err := newDPClient(strings.TrimSpace(address.Peek()), password.Peek())
-		if err != nil {
-			t.status.Set(err.Error())
-			return
-		}
-		load(dpBrowsePage{client: c, channel: "home"})
 	}
-	ui.Text("连接已启用懂片帝插件的 MyDouyin Web 服务。请使用你信任的公网 HTTPS 地址。").Style(mutedStyle)
-	ui.TextInput(address).Autocorrect(false).ReadOnly(t.busy).Placeholder("https://example.org").Label("MyDouyin Web 地址").Style(s.Width(s.Fill), s.MinHeight(46))
-	ui.TextInput(password).Password(true).Autocorrect(false).ReadOnly(t.busy).OnSubmit(connect).Placeholder("访问口令（选填）").Label("访问口令（选填）").Style(s.Width(s.Fill), s.MinHeight(46))
-	ui.Text("本机仅记住服务地址，访问口令仅本次使用。").Style(mutedStyle)
-	ui.Button("连接并浏览").Style(primaryStyle).Disabled(t.busy).OnClick(connect)
+	ui.Text("内置懂片帝直接访问 www.dongpian.ai。如需授权，请使用服务方提供的 API 签名密钥，仅本次使用。").Style(mutedStyle)
+	ui.TextInput(key).Password(true).Autocorrect(false).ReadOnly(t.busy).OnSubmit(connect).Label("API 密钥（选填）").Style(s.Width(s.Fill), s.MinHeight(46))
+	ui.Button("加载推荐").Style(primaryStyle).Disabled(t.busy).OnClick(connect)
 }
 
 func (m *vodManager) dpResults(p dpBrowsePage, query *ui.Signal[string], load func(dpBrowsePage), open func(tvbox.Vod)) {

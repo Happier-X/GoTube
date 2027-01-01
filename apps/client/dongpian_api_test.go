@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,133 +10,132 @@ import (
 	"testing"
 )
 
-func TestDongpianAPIGateway(t *testing.T) {
-	c, err := newDPClient("https://DP.example.org/", "test pass")
-	if err != nil || c.origin != "https://dp.example.org" {
-		t.Fatal(err)
-	}
-	ctx := t.Context()
-	var logins, plays, closed int
-	c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+func TestDPDirectCatalog(t *testing.T) {
+	c := newDPClient("fixture")
+	c.api.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
+		if r.URL.Host != "www.dongpian.ai" || r.Header.Get("X-AI-Movie-Signature") == "" {
+			t.Fatal(r.URL)
+		}
 		q := r.URL.Query()
-		if r.URL.Host != "dp.example.org" {
-			t.Fatal("wrong host")
-		}
-		if r.URL.Path != "/login" && r.Header.Get("Cookie") != "mydouyin_web=test-session" {
-			t.Fatal("missing web session")
-		}
-		switch r.Method + " " + r.URL.Path {
-		case "POST /login":
-			var body struct{ Password string }
-			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Password != "test pass" {
-				t.Fatal("login body")
-			}
-			logins++
-			w.Header().Add("Set-Cookie", "mydouyin_web=test-session; HttpOnly; Path=/; Secure")
-			w.WriteHeader(204)
-		case "GET /api/v1/modes/dongpian/feed":
-			if q.Get("channel") != "home" {
+		switch r.URL.Path {
+		case "/v1/feed/home":
+			io.WriteString(w, `{"sections":[{"cards":[{"variant_id":"film","title":"心诉","year":2026,"poster_url":"https://img.example.org/p.jpg"}]}],"meta":{"next_cursor":"abc"}}`)
+		case "/v1/browse/catalog":
+			if q.Get("q") != "心诉 &" || q.Get("page") != "2" {
 				t.Fatal(q)
 			}
-			io.WriteString(w, `{"hero":{"id":"1","title":"心诉","cover":"/api/v1/image?url=a"},"shelves":[{"items":[{"id":"1","title":"心诉"},{"id":"2","title":"第二部"}]}],"hasMore":true,"nextCursor":"c+2"}`)
-		case "GET /api/v1/image":
-			io.WriteString(w, "cover")
-		case "GET /api/v1/search":
-			if q.Get("mode") != "dongpian" || q.Get("q") != "心诉 &" || q.Get("cursor") != "c+2" {
-				t.Fatal(q)
-			}
-			io.WriteString(w, `{"sections":[{"source":"dongpian","items":[{"id":"1","title":"心诉"}],"nextCursor":"3"}]}`)
-		case "GET /api/v1/modes/dongpian/detail":
-			if q.Get("id") != "1" {
-				t.Fatal(q)
-			}
-			io.WriteString(w, `{"card":{"id":"1","title":"心诉"},"routes":[{"id":"auto","name":"智能优选","episodes":[{"id":"locked","locked":true},{"id":"token|4","title":"第4集","index":3}]},{"id":"route-S","name":"官方S","episodes":[{"id":"token|4","title":"第4集","index":3}]}]}`)
-		case "POST /api/v1/play":
-			var req struct {
-				ID, Source, RouteID, EpisodeID, Quality string
-				EpisodeIndex                            int
-			}
-			if json.NewDecoder(r.Body).Decode(&req) != nil || req.ID != "1" || req.Source != "dongpian" || req.EpisodeIndex != 3 || req.EpisodeID != "token|4" {
-				t.Fatal(req)
-			}
-			if plays == 0 && (req.RouteID != "auto" || req.Quality != "") || plays == 1 && (req.RouteID != "route-S" || req.Quality != "line:33") {
-				t.Fatal(req)
-			}
-			var qualities []map[string]any
-			for n := 0; n < 34; n++ {
-				qualities = append(qualities, map[string]any{"id": fmt.Sprintf("line:%d", n), "label": "同名资源", "active": n == 33*plays})
-			}
-			plays++
-			json.NewEncoder(w).Encode(map[string]any{"sessionId": fmt.Sprintf("sess-%d", plays), "streamUrl": "/media/s/path/stream.m3u8?u=a%2Fb", "qualities": qualities, "routes": []map[string]any{{"id": "route-S", "name": "官方S", "active": true}}, "danmaku": map[string]any{"supported": true, "endpoint": "/api/v1/danmaku?source=dongpian&id=1%7C4&ep=3"}})
-		case "GET /api/v1/danmaku":
-			if q.Get("seg") == "1" {
-				io.WriteString(w, `{"items":[{"text":"弹幕","timeSec":361.5}]}`)
+			io.WriteString(w, `{"cards":[{"selected_variant_id":"film","title":"心诉"}],"pagination":{"has_more":true}}`)
+		case "/v1/watch-calendar":
+			io.WriteString(w, `{"days":[{"groups":{"series":{"preview":[{"title":"心诉","id":"film"}]}}}]}`)
+		case "/v1/short-drama/feed":
+			io.WriteString(w, `{"items":[{"card":{"default_variant_id":"film","title":"心诉"}}]}`)
+		case "/v1/catalog/film/detail":
+			io.WriteString(w, `{"card":{"id":"film","title":"心诉"}}`)
+		case "/v1/catalog/film/episodes":
+			if q.Get("offset") == "0" {
+				io.WriteString(w, `{"episodes":[{"locked":true},{"token":"two"}],"episode_pagination":{"has_more":true}}`)
+			} else if q.Get("offset") == "2" {
+				io.WriteString(w, `{"episodes":[{"token":"three"},{"token":"four","title":"第4集"}]}`)
 			} else {
-				io.WriteString(w, `{"items":[]}`)
+				t.Fatal(q)
 			}
-		case "DELETE /api/v1/play/sess-1":
-			closed++
 		default:
-			t.Fatalf("unexpected request %s", r.URL.Path)
+			t.Fatal(r.URL)
 		}
 		return w.Result(), nil
 	})
-	items, next, err := c.browse(ctx, "", "home", "")
-	if err != nil || len(items) != 2 || next != "c+2" {
-		t.Fatalf("feed: %+v %s %v", items, next, err)
+	for _, test := range []struct{ channel, keyword, cursor, next string }{{"home", "", "", "abc"}, {"short", "", "", ""}, {"calendar", "", "", ""}, {"", "心诉 &", "2", "3"}} {
+		items, next, err := c.browse(t.Context(), test.keyword, test.channel, test.cursor)
+		if err != nil || len(items) != 1 || items[0].ID != "film" || next != test.next {
+			t.Fatal(test, items, next, err)
+		}
 	}
-	if b, err := c.cover(ctx, items[0].CoverURL); err != nil || string(b) != "cover" {
-		t.Fatal(err)
-	}
-	items, next, err = c.browse(ctx, "心诉 &", "", next)
-	if err != nil || len(items) != 1 || next != "3" {
-		t.Fatal(err)
-	}
-	d, err := c.detail(ctx, items[0].ID)
-	if err != nil || len(d.Routes) != 2 || len(d.Routes[0].Episodes) != 1 {
+	d, err := c.detail(t.Context(), "film")
+	if err != nil || len(d.Routes) != 6 || len(d.Routes[0].Episodes) != 3 || d.Routes[5].Episodes[2].Index != 3 {
 		t.Fatal(d, err)
 	}
-	ep := d.Routes[0].Episodes[0]
-	s, err := c.play(ctx, d.Vod.ID, d.Routes[0].Flag, ep, ep.Index, "")
-	if err != nil || len(s.Qualities) != 34 || s.Selected != "line:0" || s.Route != "官方S" || len(s.Routes) != 1 || s.URL != "https://dp.example.org/media/s/path/stream.m3u8?u=a%2Fb" || s.Headers["Cookie"] != "mydouyin_web=test-session" {
-		t.Fatal("auto", err)
-	}
-	batch, err := c.comments(ctx, s.Danmaku, 420)
-	if err != nil || len(batch.items) != 1 || batch.items[0].Second != 361 {
-		t.Fatal(batch, err)
-	}
-	c.closePlay(ctx, s.SessionID)
-	s, err = c.play(ctx, d.Vod.ID, d.Routes[1].Flag, ep, ep.Index, s.Qualities[33].URL)
-	if err != nil || s.Selected != "line:33" || plays != 2 || logins != 1 || closed != 1 {
-		t.Fatal("explicit quality", err)
-	}
 }
-
-func TestDongpianAPIBoundaries(t *testing.T) {
-	for _, raw := range []string{"http://example.org", "https://127.0.0.1", "https://user@example.org", "https://example.org/path", "https://example.org?secret=x", "https://example.org:8443"} {
-		if _, err := newDPClient(raw, ""); err == nil {
-			t.Fatal(raw)
-		}
-	}
-	c, err := newDPClient("https://dp.example.org", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, raw := range []string{"//evil.org/media/file", "https://evil.org/media/file", "/media/../login", "/media/%2E%2E/login", "/media/%252e%252e/login", "/api/v1/play", "/media/\\..\\login"} {
-		if c.endpoint(raw, "/media/") != "" {
-			t.Fatal(raw)
-		}
-	}
-	c.http.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host != "dp.example.org" || r.Header.Get("Cookie") != "" {
-			t.Fatal("unexpected redirect or authentication")
-		}
+func TestDPDirectLines(t *testing.T) {
+	c := newDPClient("")
+	var tickets []string
+	c.api.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
-		http.Redirect(w, r, "https://other.example.org/", 302)
+		if r.Header.Get("X-AI-Movie-Signature") != "" {
+			t.Fatal("unexpected credentials")
+		}
+		switch r.URL.Path {
+		case "/v1/playback/resolve/four":
+			lines := []any{}
+			for i := 0; i < 34; i++ {
+				provider, raw := "bytevod-lv3", fmt.Sprintf("resolve://ticket%d", i)
+				if i == 1 {
+					provider, raw = "cdn", "https://cdn.example.org/v.m3u8"
+				}
+				lines = append(lines, map[string]any{"id": fmt.Sprint(i), "label": "同名", "provider_id": provider, "url": raw})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"current_episode": map[string]string{"id": "four"}, "line_options": lines})
+		case "/v1/playback/resolve-line":
+			var req struct{ Ticket string }
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&req) != nil {
+				t.Fatal("invalid resolve")
+			}
+			tickets = append(tickets, req.Ticket)
+			if req.Ticket == "ticket33" {
+				io.WriteString(w, `{"line":{"url":"https://cdn.example.org/34.mp4"}}`)
+			} else {
+				w.WriteHeader(503)
+			}
+		default:
+			t.Fatal(r.URL)
+		}
 		return w.Result(), nil
 	})
-	if _, _, err = c.browse(t.Context(), "", "", ""); err == nil {
-		t.Fatal("accepted redirect")
+	d := dpFixture()
+	v, s, err := c.video(t.Context(), d, 0, 0, "", "")
+	if err != nil || len(s.Qualities) != 34 || len(tickets) != 3 || v.media != "https://cdn.example.org/v.m3u8" || len(s.Routes) != 3 {
+		t.Fatal(v, s, tickets, err)
+	}
+	v, s, err = c.video(t.Context(), d, 0, 0, s.Qualities[33].URL, "")
+	if err != nil || len(tickets) != 4 || tickets[3] != "ticket33" || v.media != "https://cdn.example.org/34.mp4" || s.Selected != s.Qualities[33].URL {
+		t.Fatal(v, s, err)
+	}
+	_, _, err = c.video(t.Context(), d, 5, 0, "", "")
+	if err != nil || len(tickets) != 4 {
+		t.Fatal(err, tickets)
+	}
+}
+func TestDPDirectScope(t *testing.T) {
+	c := newDPClient("fixture")
+	c.api.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if r.URL.Path == "/v1/danmuku/episodes/four/source" {
+			io.WriteString(w, `{"status":"ready","manifest_url":"https://cdn.example.org/manifest"}`)
+		} else {
+			w.WriteHeader(401)
+		}
+		return w.Result(), nil
+	})
+	c.assets.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if r.Header.Get("Cookie") != "" || r.Header.Get("X-AI-Movie-Signature") != "" || r.URL.Host != "cdn.example.org" {
+			t.Fatal("media scope")
+		}
+		if r.URL.Path == "/manifest" {
+			io.WriteString(w, `{"timebase":"ms","windows":[{"url":"seg"}]}`)
+		} else {
+			io.WriteString(w, `{"items":[[1200,1,0,0,"一"],{"text":"二","time_ms":2200}]}`)
+		}
+		return w.Result(), nil
+	})
+	if _, _, err := c.browse(t.Context(), "", "home", ""); !errors.Is(err, errDPAuth) {
+		t.Fatal(err)
+	}
+	if _, err := c.cover(t.Context(), "https://127.0.0.1/admin"); err == nil {
+		t.Fatal("local asset accepted")
+	}
+	b, err := c.comments(t.Context(), "four")
+	if err != nil || len(b.items) != 2 || b.items[1].Second != 2 {
+		t.Fatal(b, err)
 	}
 }

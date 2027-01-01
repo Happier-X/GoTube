@@ -89,11 +89,6 @@ func (a *app) playHeaderMediaAt(video *libraryPlayback, prefs settings, chrome a
 		proxy = prefs.liveProxy()
 	}
 	client := playbackHTTP(proxy, true, video.live)
-	if scope := video.dpScope; scope != nil {
-		scoped := *scope
-		scoped.base = client.Transport
-		client.Transport = scoped
-	}
 	ui.OnCleanup(client.CloseIdleConnections)
 	open := openVODRelay
 	if video.live {

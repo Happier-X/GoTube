@@ -1,231 +1,238 @@
+// Native adapter for MyDouyin b832a7eb's Dongpian 0.1.8 data model.
+// Apache-2.0, see internal/mytv/NOTICE. Only caller-authorized API keys are used.
 package main
 
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
 )
 
-// Speak the MyDouyin Web gateway contract. The plugin and its provider
-// credentials stay at the gateway. A quality ID is never a playback URL.
-const dpSiteKey = "dongpian"
-const dpModePath = "/api/v1/modes/dongpian/"
+const dpOrigin = "https://www.dongpian.ai"
+
+var errDPResponse = errors.New("懂片帝返回的数据不可用")
+var errDPAuth = errors.New("懂片帝拒绝访问，请检查 API 授权或当前线路权限")
 
 type dpClient struct {
-	origin           string
-	http             *http.Client
-	auth             sync.Mutex
-	password, cookie string
-	routes           sync.Map // plugin manifest route name -> route ID
+	api, assets *http.Client
+	key         string
 }
 
-var errDPResponse = errors.New("懂片帝服务响应无效，请检查 MyDouyin Web 地址和版本")
-
-func newDPClient(origin, password string) (*dpClient, error) {
-	origin = strings.TrimSpace(origin)
-	u, err := url.Parse(origin)
-	if err != nil || !allowedVOD(origin) || (u.Path != "" && u.Path != "/") || u.RawPath != "" || strings.Contains(origin, "#") || strings.HasSuffix(u.Host, ":") {
-		return nil, errors.New("请填写 MyDouyin Web 公网 HTTPS 根地址")
-	}
+func newDPClient(key string) *dpClient {
 	h := newCMSHTTP()
-	h.Timeout = 45 * time.Second
-	return &dpClient{origin: "https://" + strings.ToLower(u.Host), http: h, password: password}, nil
+	h.Timeout = 20 * time.Second
+	h.Jar, _ = cookiejar.New(nil)
+	return &dpClient{api: h, assets: newCMSHTTP(), key: strings.TrimSpace(key)}
 }
 
-// Only accept local paths returned by the gateway's rewriteResponse. Do not
-// resolve scheme-relative references or follow a server supplied redirect.
-func (c *dpClient) endpoint(raw, expected string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Fragment != "" || u.Opaque != "" || u.RawPath != "" || strings.ContainsAny(u.Path, "\\%") || path.Clean(u.Path) != u.Path || (u.IsAbs() && u.Scheme+"://"+u.Host != c.origin) || (!u.IsAbs() && u.Host != "") {
-		return ""
-	}
-	if expected == "/media/" {
-		if !strings.HasPrefix(u.Path, expected) {
-			return ""
-		}
-	} else if u.Path != expected {
-		return ""
-	}
-	return c.origin + u.RequestURI()
-}
-
-func (c *dpClient) request(ctx context.Context, method, endpoint string, body any, cookie string) (*http.Response, error) {
-	var encoded []byte
-	if body != nil {
-		var err error
-		if encoded, err = json.Marshal(body); err != nil {
-			return nil, errDPResponse
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(encoded))
-	if err != nil || req.URL.User != nil || req.URL.Scheme+"://"+req.URL.Host != c.origin {
+// API and CDN requests never share a cookie jar or signing headers.
+func (c *dpClient) read(ctx context.Context, raw string, body any, asset bool, limit int64) ([]byte, error) {
+	if !cmsMediaURL(raw) {
 		return nil, errDPResponse
 	}
+	method := http.MethodGet
+	var b []byte
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		method = http.MethodPost
+		var err error
+		b, err = json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if cookie != "" {
-		req.Header.Set("Cookie", cookie)
+	req, err := http.NewRequestWithContext(ctx, method, raw, bytes.NewReader(b))
+	if err != nil {
+		return nil, errDPResponse
 	}
-	res, err := c.http.Do(req)
+	client := c.assets
+	if !asset {
+		if !strings.HasPrefix(raw, dpOrigin+"/v1/") || !libraryPath(req.URL.Path) {
+			return nil, errDPResponse
+		}
+		client = c.api
+		req.Header.Set("Accept", "application/json")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if c.key != "" {
+			var nonce [16]byte
+			if _, err := rand.Read(nonce[:]); err != nil {
+				return nil, err
+			}
+			ts, n := strconv.FormatInt(time.Now().UnixMilli(), 10), hex.EncodeToString(nonce[:])
+			mac := hmac.New(sha256.New, []byte(c.key))
+			fmt.Fprintf(mac, "%s\n%s\n%s\n%s", method, req.URL.RequestURI(), ts, n)
+			req.Header.Set("X-AI-Movie-Site-Host", req.URL.Host)
+			req.Header.Set("X-AI-Movie-Timestamp", ts)
+			req.Header.Set("X-AI-Movie-Nonce", n)
+			req.Header.Set("X-AI-Movie-Signature", hex.EncodeToString(mac.Sum(nil)))
+			req.Header.Set("X-AI-Movie-Client-Name", "GoTube")
+			req.Header.Set("X-AI-Movie-Protocol-Version", "2026-07-05.library-v2.playback-v1")
+		}
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("无法连接懂片帝服务")
+		return nil, errors.New("无法连接懂片帝，请检查网络")
+	}
+	defer res.Body.Close()
+	if res.StatusCode == 401 || res.StatusCode == 403 {
+		return nil, errDPAuth
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		res.Body.Close()
-		if res.StatusCode == 401 || res.StatusCode == 403 {
-			return nil, errors.New("请检查 MyDouyin Web 访问口令并重新连接")
-		}
 		return nil, fmt.Errorf("懂片帝请求失败（HTTP %d）", res.StatusCode)
 	}
-	return res, nil
-}
-
-func (c *dpClient) session(ctx context.Context) (string, error) {
-	c.auth.Lock()
-	defer c.auth.Unlock()
-	if c.password == "" {
-		return c.cookie, nil
-	}
-	res, err := c.request(ctx, http.MethodPost, c.origin+"/login", map[string]string{"password": c.password}, "")
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	for _, cookie := range res.Cookies() {
-		if cookie.Name == "mydouyin_web" && cookie.Value != "" && cookie.MaxAge >= 0 {
-			c.cookie, c.password = cookie.Name+"="+cookie.Value, ""
-			return c.cookie, nil
-		}
-	}
-	return "", errDPResponse
-}
-
-func (c *dpClient) read(ctx context.Context, method, endpoint string, body any, limit int64) ([]byte, error) {
-	if endpoint == "" {
+	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || int64(len(data)) > limit {
 		return nil, errDPResponse
 	}
-	cookie, err := c.session(ctx)
-	if err != nil {
-		return nil, err
-	}
-	res, err := c.request(ctx, method, endpoint, body, cookie)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil || int64(len(b)) > limit {
-		return nil, errDPResponse
-	}
-	return b, nil
+	return data, nil
 }
-
-func (c *dpClient) call(ctx context.Context, route string, body, out any) error {
-	method := http.MethodGet
-	if body != nil {
-		method = http.MethodPost
-	}
-	b, err := c.read(ctx, method, c.origin+route, body, 32<<20)
+func (c *dpClient) call(ctx context.Context, path string, body, out any) error {
+	data, err := c.read(ctx, dpOrigin+"/v1/"+path, body, false, 12<<20)
 	if err != nil {
 		return err
 	}
-	if json.Unmarshal(b, out) != nil {
+	if json.Unmarshal(data, out) != nil {
 		return errDPResponse
 	}
 	return nil
 }
+func (c *dpClient) cover(ctx context.Context, raw string) ([]byte, error) {
+	return c.read(ctx, raw, nil, true, 5<<20)
+}
 
 type dpCard struct {
-	ID, Title, Cover, Badge, Subtitle, Score string
-	Extra                                    struct{ ContentKind string }
+	ID, Title, Remarks, Description, Area string
+	Year, Score                           cmsValue
+	Actors, Genres                        []string
+	Variant                               string `json:"variant_id"`
+	Selected                              string `json:"selected_variant_id"`
+	Default                               string `json:"default_variant_id"`
+	Poster                                string `json:"poster_url"`
+	Kind                                  string `json:"content_kind"`
 }
 
-func (c *dpClient) vod(card dpCard) tvbox.Vod {
-	return tvbox.Vod{ID: card.ID, SiteKey: dpSiteKey, SiteName: "懂片帝", Title: card.Title, Remarks: firstNonempty(card.Badge, card.Subtitle), Score: card.Score, TypeName: card.Extra.ContentKind, CoverURL: c.endpoint(card.Cover, "/api/v1/image")}
+func (v dpCard) vod() tvbox.Vod {
+	return tvbox.Vod{ID: firstNonempty(v.Variant, v.Selected, v.Default, v.ID), SiteKey: "dongpian", SiteName: "懂片帝", Title: v.Title, Remarks: v.Remarks, Score: string(v.Score), Year: string(v.Year), Content: v.Description, Area: v.Area, Actor: strings.Join(v.Actors, " / "), Class: strings.Join(v.Genres, ","), CoverURL: v.Poster, TypeName: v.Kind}
 }
-
-func (c *dpClient) cover(ctx context.Context, raw string) ([]byte, error) {
-	return c.read(ctx, http.MethodGet, c.endpoint(raw, "/api/v1/image"), nil, 8<<20)
-}
-
 func (c *dpClient) browse(ctx context.Context, keyword, channel, cursor string) ([]tvbox.Vod, string, error) {
+	type pagination struct {
+		More *bool  `json:"has_more"`
+		Next string `json:"next_cursor"`
+	}
 	type group struct {
-		Items                     []dpCard
-		NextCursor, Error, Source string
+		Cards, Items []dpCard
+		Groups       map[string]struct{ Preview, Cards []dpCard }
 	}
-	var page struct {
-		Hero              *dpCard
-		Shelves, Sections []group
-		Items             []dpCard
-		HasMore           bool
-		NextCursor        string
+	var res struct {
+		pagination
+		Pagination, Meta pagination
+		Sections, Days   []group
+		Cards            []dpCard
+		Items            []struct {
+			dpCard
+			Card *dpCard
+		}
 	}
-	params := url.Values{"cursor": {cursor}}
-	route := dpModePath + "feed"
-	if keyword = strings.TrimSpace(keyword); keyword != "" {
-		params.Set("mode", dpSiteKey)
-		params.Set("q", keyword)
-		route = "/api/v1/search"
-	} else {
-		params.Set("channel", firstNonempty(channel, "home"))
+	params := url.Values{}
+	path := "browse/catalog"
+	keyword = strings.TrimSpace(keyword)
+	if keyword != "" {
+		channel = ""
 	}
-	if err := c.call(ctx, route+"?"+params.Encode(), nil, &page); err != nil {
+	page, _ := strconv.Atoi(cursor)
+	page = max(page, 1)
+	switch channel {
+	case "home":
+		path = "feed/home"
+		params.Set("scope", "public")
+		params.Set("sections", "6")
+		params.Set("cards", "12")
+		params.Set("mode", "preview")
+		if cursor != "" {
+			params.Set("mode", "page")
+			params.Set("cursor", cursor)
+		}
+	case "short":
+		path = "short-drama/feed"
+		params.Set("sort", "latest")
+		params.Set("limit", "24")
+		if cursor != "" {
+			params.Set("cursor", cursor)
+		}
+	case "calendar":
+		path = "watch-calendar"
+	default:
+		params.Set("page", strconv.Itoa(page))
+		params.Set("limit", "24")
+		if keyword != "" {
+			params.Set("q", keyword)
+			params.Set("query_mode", "fast_v3")
+			params.Set("search_fields", "all")
+		} else {
+			params.Set("kind", channel)
+		}
+	}
+	if len(params) > 0 {
+		path += "?" + params.Encode()
+	}
+	if err := c.call(ctx, path, nil, &res); err != nil {
 		return nil, "", err
 	}
 	var items []tvbox.Vod
 	seen := map[string]bool{}
-	add := func(cards []dpCard) {
+	add := func(cards ...dpCard) {
 		for _, card := range cards {
-			if card.ID != "" && card.Title != "" && !seen[card.ID] {
-				items = append(items, c.vod(card))
-				seen[card.ID] = true
+			v := card.vod()
+			if v.ID != "" && v.Title != "" && !seen[v.ID] {
+				seen[v.ID] = true
+				items = append(items, v)
 			}
 		}
 	}
-	var next string
-	if keyword != "" {
-		failed := false
-		for _, section := range page.Sections {
-			if section.Source != "" && section.Source != dpSiteKey {
-				continue
-			}
-			failed = failed || section.Error != ""
-			add(section.Items)
-			next = firstNonempty(next, section.NextCursor)
+	for _, s := range append(res.Sections, res.Days...) {
+		add(s.Cards...)
+		add(s.Items...)
+		for _, k := range []string{"series", "anime", "variety", "movie", "short_drama"} {
+			add(s.Groups[k].Preview...)
+			add(s.Groups[k].Cards...)
 		}
-		if failed && len(items) == 0 {
-			return nil, "", errors.New("懂片帝搜索失败，请稍后重试")
+	}
+	add(res.Cards...)
+	for _, v := range res.Items {
+		if v.Card != nil {
+			add(*v.Card)
+		} else {
+			add(v.dpCard)
 		}
-	} else {
-		if page.Hero != nil {
-			add([]dpCard{*page.Hero})
-		}
-		for _, s := range page.Shelves {
-			add(s.Items)
-		}
-		add(page.Items)
-		if page.HasMore {
-			next = page.NextCursor
-		}
+	}
+	next := firstNonempty(res.Next, res.Meta.Next)
+	more := res.More
+	if res.Pagination.More != nil {
+		more = res.Pagination.More
+	}
+	if more != nil && !*more {
+		next = ""
+	} else if more != nil && strings.HasPrefix(path, "browse/") {
+		next = strconv.Itoa(page + 1)
 	}
 	if next == cursor {
 		next = ""
@@ -234,161 +241,61 @@ func (c *dpClient) browse(ctx context.Context, keyword, channel, cursor string) 
 }
 
 func (c *dpClient) detail(ctx context.Context, id string) (*tvbox.VodDetail, error) {
-	var res struct {
-		Card                    dpCard
-		Description, Year, Area string
-		Actors, Tags            []string
-		Routes                  []struct {
-			ID, Name string
-			Episodes []struct {
-				ID, Title string
-				Index     int
-				Locked    bool
-			}
-		}
+	prefix := "catalog/" + url.PathEscape(id) + "/"
+	var info struct {
+		dpCard
+		Card *dpCard
 	}
-	if err := c.call(ctx, dpModePath+"detail?id="+url.QueryEscape(id), nil, &res); err != nil {
+	if err := c.call(ctx, prefix+"detail", nil, &info); err != nil {
 		return nil, err
 	}
-	v := c.vod(res.Card)
+	v := info.vod()
+	if info.Card != nil {
+		v = info.Card.vod()
+		v.Content = firstNonempty(info.Description, v.Content)
+	}
 	v.ID = id
-	v.Year, v.Area, v.Actor, v.Content, v.Class = res.Year, res.Area, strings.Join(res.Actors, " / "), res.Description, strings.Join(res.Tags, ",")
-	d := &tvbox.VodDetail{Vod: v}
-	for _, route := range res.Routes {
-		if route.ID == "" {
-			continue
+	var episodes []tvbox.Episode
+	seen := map[string]bool{}
+	for offset := 0; offset < 2000; {
+		var page struct {
+			Episodes []struct {
+				ID, Token, Title string
+				Number           cmsValue
+				Locked           bool
+			}
+			Pagination struct {
+				More  *bool `json:"has_more"`
+				Total int   `json:"total_count"`
+			} `json:"episode_pagination"`
 		}
-		r := tvbox.PlayRoute{Flag: firstNonempty(route.Name, route.ID)}
-		for _, ep := range route.Episodes {
-			if ep.Locked || ep.ID == "" {
+		if err := c.call(ctx, prefix+"episodes?fallback=default&limit=48&offset="+strconv.Itoa(offset), nil, &page); err != nil {
+			return nil, err
+		}
+		before := len(episodes)
+		for i, e := range page.Episodes {
+			if e.Locked || e.Token == "" || seen[e.Token] {
 				continue
 			}
-			r.Episodes = append(r.Episodes, tvbox.Episode{URL: ep.ID, Name: firstNonempty(ep.Title, fmt.Sprintf("第%d集", ep.Index+1)), Index: ep.Index})
+			seen[e.Token] = true
+			n := firstNonempty(string(e.Number), strconv.Itoa(offset+i+1))
+			episodes = append(episodes, tvbox.Episode{URL: e.Token, Index: offset + i, Name: firstNonempty(e.Title, "第"+n+"集")})
 		}
-		if len(r.Episodes) > 0 {
-			c.routes.Store(r.Flag, route.ID)
-			d.Routes = append(d.Routes, r)
+		offset += len(page.Episodes)
+		more := offset < page.Pagination.Total
+		if page.Pagination.More != nil {
+			more = *page.Pagination.More
+		}
+		if !more || len(page.Episodes) == 0 || (before == len(episodes) && before > 0) {
+			break
 		}
 	}
-	if len(d.Routes) == 0 {
+	if len(episodes) == 0 {
 		return nil, errors.New("懂片帝暂无可播放的分集")
 	}
+	d := &tvbox.VodDetail{Vod: v}
+	for _, r := range dpRoutes {
+		d.Routes = append(d.Routes, tvbox.PlayRoute{Flag: r.name, Episodes: episodes})
+	}
 	return d, nil
-}
-
-type dpStream struct {
-	URL, Selected, Danmaku, Route, SessionID, StreamType string
-	DurationSec                                          int
-	Qualities                                            []streamQuality
-	Routes                                               []string
-	Headers                                              map[string]string
-}
-
-func (c *dpClient) play(ctx context.Context, id, flag string, ep tvbox.Episode, index int, quality string) (*dpStream, error) {
-	routeID, ok := c.routes.Load(flag)
-	if !ok || ep.URL == "" || id == "" || index < 0 {
-		return nil, errors.New("请重新打开懂片帝详情并选择分集")
-	}
-	body := map[string]any{"source": dpSiteKey, "id": id, "routeId": routeID, "episodeId": ep.URL, "episodeIndex": index, "quality": quality}
-	var res struct {
-		SessionID, StreamURL, StreamType string
-		DurationSec                      int
-		Qualities                        []struct {
-			ID, Label string
-			Active    bool
-		}
-		Routes []struct {
-			ID, Name string
-			Active   bool
-		}
-		Danmaku struct {
-			Supported bool
-			Endpoint  string
-		}
-	}
-	if err := c.call(ctx, "/api/v1/play", body, &res); err != nil {
-		return nil, err
-	}
-	stream := &dpStream{SessionID: res.SessionID, URL: c.endpoint(res.StreamURL, "/media/"), StreamType: res.StreamType, DurationSec: res.DurationSec}
-	if stream.URL == "" || !cmsID.MatchString(res.SessionID) {
-		c.closePlay(ctx, res.SessionID)
-		return nil, errDPResponse
-	}
-	if cookie, _ := c.session(ctx); cookie != "" {
-		stream.Headers = map[string]string{"Cookie": cookie}
-	}
-	if res.Danmaku.Supported {
-		stream.Danmaku = c.endpoint(res.Danmaku.Endpoint, "/api/v1/danmaku")
-	}
-	for _, q := range res.Qualities {
-		if q.ID == "" {
-			continue
-		}
-		stream.Qualities = append(stream.Qualities, streamQuality{Name: firstNonempty(q.Label, q.ID), URL: q.ID})
-		if q.Active {
-			stream.Selected = q.ID
-		}
-	}
-	for _, r := range res.Routes {
-		if r.ID == "" {
-			continue
-		}
-		name := firstNonempty(r.Name, r.ID)
-		stream.Routes = append(stream.Routes, name)
-		if r.Active {
-			stream.Route = name
-		}
-	}
-	return stream, nil
-}
-
-func (c *dpClient) closePlay(ctx context.Context, sessionID string) {
-	if cmsID.MatchString(sessionID) {
-		_, _ = c.read(ctx, http.MethodDelete, c.origin+"/api/v1/play/"+sessionID, nil, 4096)
-	}
-}
-
-// MyDouyin segments comments in six-minute windows. Empty windows can occur
-// between populated ones, including at the beginning of an episode.
-func (c *dpClient) comments(ctx context.Context, endpoint string, durationSec int) (commentBatch, error) {
-	raw := c.endpoint(endpoint, "/api/v1/danmaku")
-	if raw == "" {
-		return commentBatch{}, errDPResponse
-	}
-	u, _ := url.Parse(raw)
-	q := u.Query()
-	if q.Get("source") != dpSiteKey || q.Get("id") == "" {
-		return commentBatch{}, errDPResponse
-	}
-	if durationSec <= 0 {
-		durationSec = 60 * 60
-	}
-	var batch commentBatch
-	for seg := 0; seg*360 < min(durationSec, 6*3600); seg++ {
-		q.Set("seg", strconv.Itoa(seg))
-		var res struct {
-			Items []struct {
-				TimeSec float64
-				Text    string
-			}
-		}
-		if err := c.call(ctx, u.Path+"?"+q.Encode(), nil, &res); err != nil {
-			if len(batch.items) > 0 && ctx.Err() == nil {
-				break
-			}
-			return commentBatch{}, err
-		}
-		for _, row := range res.Items {
-			if row.TimeSec < float64(seg*360) || row.TimeSec >= float64((seg+1)*360) {
-				continue
-			}
-			if txt := truncateRunes(strings.Join(strings.Fields(row.Text), " "), 60); txt != "" {
-				batch.items = append(batch.items, timedComment{Second: int(row.TimeSec), Text: txt})
-			}
-			if len(batch.items) >= 100000 {
-				return batch, nil
-			}
-		}
-	}
-	return batch, nil
 }

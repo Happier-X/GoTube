@@ -84,21 +84,7 @@ func (m *vodManager) dpPlayer(c *dpClient, d *tvbox.VodDetail, back func()) {
 	playing := ui.NewSignal[*dpPlayback](nil)
 	route := ui.NewSignal(0)
 	life, stop := context.WithCancel(t.ctx)
-	release := func(stream *dpStream) {
-		if stream != nil && stream.SessionID != "" {
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				c.closePlay(ctx, stream.SessionID)
-			}()
-		}
-	}
-	ui.OnCleanup(func() {
-		stop()
-		if p := playing.Peek(); p != nil {
-			release(p.stream)
-		}
-	})
+	ui.OnCleanup(stop)
 	play := func(q dpChoice, automatic bool) {
 		ep, ok := q.episode(d)
 		if !ok || t.busy.Peek() || life.Err() != nil {
@@ -120,15 +106,8 @@ func (m *vodManager) dpPlayer(c *dpClient, d *tvbox.VodDetail, back func()) {
 			if err != nil {
 				return nil, err
 			}
-			// m.run drops results after page cancellation. Transfer ownership
-			// to the visible player only when its UI callback actually runs.
-			claim := context.AfterFunc(ctx, func() { release(stream) })
 			return func() {
-				if !claim() {
-					return
-				}
 				if ctx.Err() != nil || life.Err() != nil || playing.Peek() != old {
-					release(stream)
 					return
 				}
 				chrome := libraryChrome(d.Vod.Title)
@@ -143,9 +122,7 @@ func (m *vodManager) dpPlayer(c *dpClient, d *tvbox.VodDetail, back func()) {
 							failures = old.failures
 						}
 					}
-					if old.stream.SessionID != stream.SessionID {
-						release(old.stream)
-					}
+
 				}
 				t.status.Set("")
 				if q.quality != "" && q.quality != stream.Selected || q.quality == "" && q.route != 0 && stream.Route != "" && d.Routes[q.route].Flag != stream.Route {
@@ -184,7 +161,7 @@ func (m *vodManager) dpPlayer(c *dpClient, d *tvbox.VodDetail, back func()) {
 			if active() {
 				t.a.setVideoFullscreen(false)
 				playing.Set(nil)
-				release(p.stream)
+
 				t.status.Set("")
 			}
 		})
