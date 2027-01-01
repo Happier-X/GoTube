@@ -154,28 +154,30 @@ func (p vodProfile) resolveEpisode(ctx context.Context, cfg *tvbox.LoadedConfig,
 // Keep the untried qualities and parsers for this episode only. A player
 // failure can then advance without calling playerContent a second time.
 type vodResolver struct {
-	danmaku   string
-	download  bool
-	preferred string
-	choices   []streamQuality
-	selected  string
-	subs      []tvSubtitle
-	share     driveShare
-	page      vodPage
-	ep        tvbox.Episode
-	input     string
-	headers   map[string]string
-	reply     playbackReply
-	parsers   []boxParse
+	danmaku        string
+	download       bool
+	preferred      string
+	choices        []streamQuality
+	selected       string
+	subs           []tvSubtitle
+	share          driveShare
+	page           vodPage
+	ep             tvbox.Episode
+	input          string
+	headers        map[string]string
+	reply          playbackReply
+	parsers        []boxParse
+	directFallback string
 }
 
 func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig, q vodPage, detailID, flag string, ep tvbox.Episode) (*vodResolver, error) {
 	site := q.site
-	raw, inline := splitInlineHeaders(ep.URL)
-	headers := mergeHeaderMaps(site.Headers, inline)
-	reply := playbackReply{urls: []string{raw}, playURL: site.PlayURL}
+	headers := site.Headers
+	reply := playbackReply{urls: []string{ep.URL}, playURL: site.PlayURL}
 	var rules []boxParse
 	if site.Type == tvbox.SiteSpider || site.Type == tvbox.SiteT4 {
+		_, inline := splitInlineHeaders(ep.URL)
+		headers = mergeHeaderMaps(headers, inline)
 		reader, err := p.reader(ctx, &q)
 		if err != nil {
 			return nil, err
@@ -204,11 +206,16 @@ func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig
 	}
 	r := &vodResolver{page: q, ep: ep, headers: headers, reply: reply, subs: reply.subs, danmaku: reply.danmaku}
 	r.rememberShare(reply)
-	clean, extra := splitInlineHeaders(reply.urls[0])
+	clean, extra := playbackAddress(reply.urls[0])
 	// T4 and playerContent explicitly indicate when the returned URL needs
 	// parsing. A signed media endpoint may have no filename extension.
-	cmsPage := (site.Type == tvbox.SiteCMSJSON || site.Type == tvbox.SiteCMSXML) && !directVideoLike(clean)
-	if !reply.needsParse && !strings.HasPrefix(reply.playURL, "json:") && (!cmsPage || pickBoxParse(rules, flag, "") == nil) {
+	cms := site.Type == tvbox.SiteCMSJSON || site.Type == tvbox.SiteCMSXML
+	direct := tvbox.IsDirectMediaURL(clean) || directVideoLike(clean)
+	parse := reply.needsParse
+	if cms {
+		parse = strings.HasPrefix(reply.playURL, "json:") || !direct && pickBoxParse(rules, flag, "") != nil
+	}
+	if !parse {
 		return r, nil
 	}
 	if _, share := parseDriveShare(clean); share {
@@ -221,6 +228,17 @@ func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig
 	}
 	r.input, r.reply = clean, playbackReply{}
 	r.headers = mergeHeaderMaps(mergeHeaderMaps(headers, reply.headers), extra)
+	// As in MyDouyin's tvResolve, a failed JSON parser need not strand a
+	// directly playable episode. Never fall back to a web page or JX result.
+	if direct && cmsMediaURL(clean) && (cms || reply.allowDirectFallback) {
+		r.directFallback = clean
+	}
+	r.parsers = playbackParsers(rules, flag, reply.playURL)
+	return r, nil
+}
+
+func playbackParsers(rules []boxParse, flag, playURL string) []boxParse {
+	var parsers []boxParse
 	seen := map[string]bool{}
 	add := func(rule *boxParse) {
 		if rule == nil || !validVODParser(rule.URL) {
@@ -232,13 +250,13 @@ func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig
 			return
 		}
 		seen[endpoint] = true
-		r.parsers = append(r.parsers, *rule)
+		parsers = append(parsers, *rule)
 	}
-	add(pickBoxParse(nil, flag, reply.playURL))
+	add(pickBoxParse(nil, flag, playURL))
 	for i := range rules {
 		add(pickBoxParse(rules[i:i+1], flag, ""))
 	}
-	return r, nil
+	return parsers
 }
 
 func (r *vodResolver) rememberShare(reply playbackReply) {
@@ -262,8 +280,7 @@ func (r *vodResolver) checkGrant(ctx context.Context, p vodProfile) error {
 
 func (r *vodResolver) candidate(ctx context.Context, raw, base string) (*libraryPlayback, error) {
 	ep, site := r.ep, r.page.site
-	ep.URL = raw
-	site.Headers = mergeHeaderMaps(r.headers, r.reply.headers)
+	ep.URL, site.Headers = r.reply.stream(raw, r.headers)
 	if r.download {
 		return vodMedia(site, ep, base)
 	}
@@ -292,7 +309,7 @@ func (r *vodResolver) selectQuality(ctx context.Context, p vodProfile, raw, base
 }
 
 func (r *vodResolver) markSelected(raw string, seen map[string]bool) {
-	clean, _ := splitInlineHeaders(raw)
+	clean, _ := playbackAddress(raw)
 	seen[androidMediaKey(clean)] = true
 	r.selected = raw
 }
@@ -302,6 +319,10 @@ func (r *vodResolver) next(ctx context.Context, p vodProfile, base string, seen 
 		return nil, err
 	}
 	for ctx.Err() == nil {
+		if len(r.reply.urls) == 0 && len(r.parsers) == 0 && r.directFallback != "" {
+			r.reply = playbackReply{urls: []string{r.directFallback}}
+			r.directFallback, r.choices = "", nil
+		}
 		if len(r.reply.urls) == 0 {
 			if len(r.parsers) == 0 {
 				return nil, errVODParse
@@ -322,7 +343,7 @@ func (r *vodResolver) next(ctx context.Context, p vodProfile, base string, seen 
 		}
 		if r.choices == nil {
 			for _, raw := range r.reply.urls {
-				clean, _ := splitInlineHeaders(raw)
+				clean, _ := playbackAddress(raw)
 				if _, share := parseDriveShare(clean); !share && cmsMediaURL(clean) && platformMediaURLProblem(clean, base) == "" {
 					r.choices = append(r.choices, streamQuality{Name: r.reply.labels[raw], URL: raw})
 				}
@@ -331,7 +352,7 @@ func (r *vodResolver) next(ctx context.Context, p vodProfile, base string, seen 
 		}
 		raw := r.reply.urls[0]
 		r.reply.urls = r.reply.urls[1:]
-		clean, _ := splitInlineHeaders(raw)
+		clean, _ := playbackAddress(raw)
 		key := androidMediaKey(clean)
 		if _, share := parseDriveShare(clean); share || seen[key] {
 			continue

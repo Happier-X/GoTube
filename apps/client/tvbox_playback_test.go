@@ -26,8 +26,8 @@ func TestVODTranscodeRecovery(t *testing.T) {
 	if len(r.lines) != 3 || r.lines[1].flag != "夸克智#2" || r.lines[2].flag != "备用" {
 		t.Fatalf("wrong recovery order: %+v", r.lines)
 	}
-	if len(newVODRecovery(tvbox.State{}, d, routes[0].Flag, ep, false).lines) != 1 {
-		t.Fatal("ignored auto switch setting")
+	if off := newVODRecovery(tvbox.State{}, d, routes[0].Flag, ep, false); len(off.lines) != 2 || off.lines[1].flag != "夸克智#2" || off.search || len(off.hits) != 0 {
+		t.Fatal("disabled automatic switching should allow only the paired transcode", off.lines)
 	}
 	both := tvbox.PlayRoute{Episodes: []tvbox.Episode{{Name: "S01E02.mp4", URL: "a"}, {Name: "S02E02.mp4", URL: "b"}}}
 	if _, ok := matchingVODEpisode(ep, both, false); ok {

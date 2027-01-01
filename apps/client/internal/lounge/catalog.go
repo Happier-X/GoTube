@@ -66,11 +66,12 @@ type item struct {
 }
 
 type episode struct {
-	Name          string `json:"name"`
-	Flag          string `json:"flag"`
-	ID            string `json:"id"`
-	Route         int    `json:"route"`
-	Number        int    `json:"number"`
+	Name          string   `json:"name"`
+	Flag          string   `json:"flag"`
+	ID            string   `json:"id"`
+	Route         int      `json:"route"`
+	Number        int      `json:"number"`
+	Alternates    []string `json:"alternates,omitempty"`
 	film          item
 	value         string
 	checkpointKey string
@@ -214,6 +215,7 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 			VodID: q.ID, Title: ep.film.Title, RouteFlag: ep.Flag, EpisodeIdx: ep.index,
 			EpisodeKey: ep.checkpointKey, Quality: quality, Position: time.Duration(q.Position) * time.Second,
 			Duration: time.Duration(q.Duration) * time.Second,
+			Finished: q.Duration > 0 && q.Position >= q.Duration,
 		}
 		if !ep.generated {
 			h.EpisodeName = ep.Name
@@ -297,6 +299,7 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 				break
 			}
 		}
+		linkRoutes(eps, d.Routes)
 		rule := c.Watch.GetSkipRule(src.ID, q.ID)
 		reply := map[string]any{"title": movie.Title, "episodes": eps, "intro": rule.IntroSec, "outro": rule.OutroSec, "resumeID": ""}
 		if h, ok := c.Watch.LookupHistory(src.ID, q.ID); ok && h.Title == movie.Title {
@@ -314,13 +317,18 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 				return nil, err
 			}
 			streams = directStreams(b)
-		} else if PublicURL(chosen.value) {
-			streams = []stream{{URL: chosen.value}}
+		} else if v, ok := directStream(chosen.value, "", nil); ok {
+			streams = []stream{v}
 		}
 		if len(streams) == 0 {
 			return nil, invalid
 		}
+		addSiteHeaders(streams, src.Site.Headers)
 		c.mu.Lock()
+		if s.episodes[chosen.ID].ID == "" || c.lists[dev] != s {
+			c.mu.Unlock()
+			return nil, invalid
+		}
 		s.playing = chosen
 		s.qualities = nil
 		for _, v := range streams {
@@ -332,21 +340,34 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 	}
 }
 
-// Match an exact episode first. When signed media links expire, restore
-// only a unique, non-generated label on the same route.
+// Match the original episode first. Expired signed links require a unique,
+// non-generated label, preferring the original route.
 func resumeEpisode(eps []episode, h tvbox.HistoryEntry) string {
 	var match string
+	routePresent := false
 	count := 0
 	for _, ep := range eps {
 		if ep.Flag != h.RouteFlag {
 			continue
 		}
+		routePresent = true
 		if h.EpisodeKey != "" && h.EpisodeIdx == ep.index && ep.checkpointKey == h.EpisodeKey {
 			return ep.ID
 		}
 		if !ep.generated && ep.Name == h.EpisodeName {
 			match = ep.ID
 			count++
+		}
+	}
+	// A removed route may be replaced only by an unambiguous explicit
+	// episode. Never guess from the old index on a partial route.
+	if !routePresent && h.EpisodeName != "" {
+		want := episodeLabel(h.EpisodeName)
+		for _, ep := range eps {
+			if !ep.generated && want != "" && episodeLabel(ep.Name) == want && !tvbox.NetdiskLine(ep.Flag) {
+				match = ep.ID
+				count++
+			}
 		}
 	}
 	if count == 1 {
@@ -358,12 +379,13 @@ func resumeEpisode(eps []episode, h tvbox.HistoryEntry) string {
 func digestJSON(parts ...string) string { b, _ := json.Marshal(parts); return digest(string(b)) }
 
 type stream struct {
-	Name string `json:"name"`
-	URL  string `json:"url"`
+	Name    string            `json:"name"`
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 func directOnly(result map[string]any) bool {
-	for _, k := range []string{"parse", "jx", "header", "headers", "playUrl", "playurl"} {
+	for _, k := range []string{"parse", "jx", "playUrl", "playurl"} {
 		switch v := result[k].(type) {
 		case nil:
 		case float64:
@@ -391,12 +413,17 @@ func directOnly(result map[string]any) bool {
 
 func directStreams(b []byte) []stream {
 	var result map[string]any
-	if json.Unmarshal(b, &result) != nil || !directOnly(result) {
+	if json.Unmarshal(b, &result) != nil {
+		return nil
+	}
+	headers, ok := streamHeaders(result, nil)
+	if !ok {
 		return nil
 	}
 	if _, ok := result["url"]; !ok {
 		result, _ = result["data"].(map[string]any)
-		if !directOnly(result) {
+		headers, ok = streamHeaders(result, headers)
+		if !ok {
 			return nil
 		}
 	}
@@ -409,6 +436,7 @@ func directStreams(b []byte) []stream {
 	var pending string
 	for _, v := range values {
 		var raw, name string
+		row := headers
 		switch x := v.(type) {
 		case string:
 			raw = strings.TrimSpace(x)
@@ -418,18 +446,18 @@ func directStreams(b []byte) []stream {
 			}
 			name = pending
 		case map[string]any:
-			if directOnly(x) {
+			if row, ok = streamHeaders(x, headers); ok {
 				raw, _ = x["url"].(string)
 				name, _ = x["name"].(string)
 			}
 		}
 		pending = ""
-		raw = strings.TrimSpace(raw)
-		if seen[raw] || !PublicURL(raw) {
+		st, ok := directStream(raw, name, row)
+		if !ok || seen[st.URL] {
 			continue
 		}
-		seen[raw] = true
-		out = append(out, stream{label(name), raw})
+		seen[st.URL] = true
+		out = append(out, st)
 		if len(out) == 8 {
 			break
 		}

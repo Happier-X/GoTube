@@ -107,6 +107,22 @@ public final class ScriptProbe {
         MoonSpiderPlayback.resolve("7", () -> {calls.append("p");return "";}, id -> "detail");
         check("pp".equals(calls.toString()));
         check("".equals(MoonSpiderPlayback.resolve("", () -> "", id -> {throw new AssertionError();})));
+        String ctrl = "http://127.0.0.1:9979/proxy?type=dwnz&file_id=a%2Bb";
+        String wrapper = "http://127.0.0.1:10079/p/32/null/262144/" +
+            java.util.Base64.getUrlEncoder().encodeToString(ctrl.getBytes(StandardCharsets.UTF_8)) + "/01.mp4";
+        String link = "https://cdn.example/01.mp4@Headers={\"Referer\":\"https://pan.example/\"}###TS:0";
+        String wrapped = new JSONObject().put("data",new JSONObject().put("url",new org.json.JSONArray()
+            .put("HD").put(wrapper).put(new JSONObject().put("url",ctrl)))).toString();
+        JSONObject played = new JSONObject(MoonSpiderPlayback.controls(wrapped, params -> {
+            check("a+b".equals(params.get("file_id")));
+            return new Object[]{200,"text/plain",new java.io.ByteArrayInputStream(link.getBytes(StandardCharsets.UTF_8))};
+        }));
+        org.json.JSONArray streams = played.getJSONObject("data").getJSONArray("url");
+        check(link.equals(streams.getString(1)) && link.equals(streams.getJSONObject(2).getString("url")));
+        for (String url : new String[]{"https://other.example/proxy?type=dwnz", "http://127.0.0.1:9979/proxy?type=other"}) {
+            String original = new JSONObject().put("url",url).toString();
+            check(original.equals(MoonSpiderPlayback.controls(original, params -> {throw new AssertionError();})));
+        }
         String longRule = """
             var rule = {host:'https://demo.example',searchUrl:'/long',
                 搜索:'li;span&&Text;;;a&&href',二级:{content:'p&&Text',lists:'li',list_text:'span&&Text',list_url:'a&&href'}};

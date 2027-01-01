@@ -50,6 +50,17 @@ public final class CompanionClientTest {
         check(CompanionPlayback.startSeconds(8, 15, 100) == 8, "progress wins");
         check(CompanionPlayback.startSeconds(0, 15, 100) == 15, "intro");
         check(CompanionPlayback.startSeconds(0, 15, 25) == 0, "short clip");
+        check(CompanionPlayback.startSeconds(23, 12, 0) == 23, "unknown duration");
+        JSONObject progress = new JSONObject().put("position", 85).put("duration", 100);
+        check(CompanionPlayback.resumeSeconds(progress) == 0 && !CompanionPlayback.finished(progress), "last 15 seconds");
+        check(CompanionPlayback.resumeSeconds(progress.put("position", 84)) == 84, "normal resume");
+        check(CompanionPlayback.resumeSeconds(progress.put("duration", 0)) == 84, "unknown length");
+        check(CompanionPlayback.finished(progress.put("finished", true)), "explicit completion");
+        list.getJSONObject(0).put("alternates", new org.json.JSONArray()
+                .put("missing").put("id1").put("id3").put("id3").put("id4"));
+        java.util.ArrayDeque<Integer> alternatives = CompanionPlayback.alternates(list, 0);
+        check(alternatives.size() == 1 && alternatives.removeFirst() == 3, "one issued ID per other route");
+        check(CompanionPlayback.alternates(list, -1).isEmpty(), "no saved episode");
         check(CompanionPlayback.reachedOutro(90000, 100000, 10), "outro");
         check(!CompanionPlayback.reachedOutro(90000, 100000, 0), "no outro");
         JSONObject first = new JSONObject().put("name", "HD").put("url", "https://cdn.example/hd");
@@ -59,6 +70,25 @@ public final class CompanionClientTest {
         check(CompanionClient.streams(play, "SD").get(0) == last, "preferred quality");
         check(CompanionClient.streams(play, "").size() == 2, "unique valid streams");
         check(CompanionClient.streams(first, "").size() == 1, "older server");
+        JSONObject headers = new JSONObject().put("referer", "https://watch.example/").put("user-agent", "TV/1");
+        first.put("headers", headers);
+        check("TV/1".equals(CompanionClient.mediaHeaders(first).get("User-Agent")), "media UA");
+        check("https://watch.example/".equals(CompanionClient.mediaHeaders(first).get("Referer")), "referer");
+        for (String name : new String[]{"Cookie", "AUTHORIZATION", "Proxy-Authorization", "Host", "Range"}) {
+            headers.put(name, "private");
+            check(CompanionClient.streams(play, "").size() == 1, "blocked header " + name);
+            headers.remove(name);
+        }
+        for (String bad : new String[]{"https://tv.local/", "https://user@site.test/", "https://site.test/?token=x",
+                "https://127.0.0.1/", "http://site.test/"}) {
+            headers.put("referer", bad);
+            check(CompanionClient.mediaHeaders(first) == null, "bad referer");
+        }
+        headers.remove("referer");
+        for (String bad : new String[]{"a\r\nCookie: private", "x".repeat(1025), "", "bad\tua"}) {
+            headers.put("user-agent", bad);
+            check(CompanionClient.mediaHeaders(first) == null, "bad UA");
+        }
         check(CompanionClient.displayFingerprint(pin).equals(("01234567 ".repeat(8)).trim()), "full fingerprint");
         CompanionClient unauthenticated = new CompanionClient("10.0.0.1", pin, null);
         try {

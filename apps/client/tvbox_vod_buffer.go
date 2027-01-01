@@ -22,7 +22,7 @@ func (p vodProfile) stageVOD(ctx context.Context, c vodCursor, quality string) *
 	if ctx.Err() != nil || src.page.grant != nil || src.page.site.Type == tvbox.SiteSpider || c.film.bookmark().VodID == "" {
 		return nil
 	}
-	session := newVODRecovery(tvbox.State{}, c.film, c.line().Flag, c.episode(), false)
+	session := newVODPrimary(c.film, c.line().Flag, c.episode())
 	session.preferred = quality
 	v, err := session.next(ctx, p, p.api.base)
 	if err != nil || ctx.Err() != nil || !supportedPreload(v.media, p.api.base) || mkvCandidate(v.media) {
@@ -55,12 +55,9 @@ func (b *episodeBuffer) takeVOD(a *app, c vodCursor) *preparedEpisode {
 }
 func (s *vodStage) activate(st tvbox.State, auto bool) *vodRecovery {
 	r := s.session
-	if !auto {
-		return r
-	}
 	// Attach normal failover candidates without resolving the first URL twice.
 	c := s.cursor
-	full := newVODRecovery(st, c.film, c.line().Flag, c.episode(), true)
+	full := newVODRecovery(st, c.film, c.line().Flag, c.episode(), auto)
 	full.lines = full.lines[1:]
 	full.resolver, full.seen, full.current, full.preferred, full.share = r.resolver, r.seen, r.current, r.preferred, r.share
 	return full

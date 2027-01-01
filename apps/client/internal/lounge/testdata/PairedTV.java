@@ -23,13 +23,23 @@ public final class PairedTV {
         JSONObject query = new JSONObject().put("site", site).put("keyword", "Film").put("page", 1);
         JSONObject film = tv.post("search", query).getJSONArray("items").getJSONObject(0);
         JSONObject episode = tv.post("detail", film).getJSONArray("episodes").getJSONObject(0);
-        String media = tv.post("play", episode.put("site", site)).getString("url");
+        JSONObject result = tv.post("play", episode.put("site", site));
+        String media = result.getString("url");
         if (!media.equals("https://video.example/file.mp4")) throw new AssertionError("play");
+        JSONObject choice = CompanionClient.streams(result, "SD").get(0);
+        java.util.Map<String, String> headers = CompanionClient.mediaHeaders(choice);
+        if (!"SD".equals(choice.getString("name")) || headers.size() != 2 || !"TV/1".equals(headers.get("User-Agent"))
+                || !"https://watch.example/".equals(headers.get("Referer")) || result.toString().contains("private"))
+            throw new AssertionError("media headers");
         tv.post("favorite", film.put("enabled", true));
         tv.post("progress", film.put("episode", episode.getString("name")).put("position", 10).put("duration", 80));
         JSONObject state = tv.post("state", new JSONObject());
         if (state.getJSONArray("history").getJSONObject(0).getInt("position") != 10) throw new AssertionError("history");
         JSONObject detail = tv.post("detail", film);
+        // Reloading the detail expires the previous ID. A rejected play is
+        // an empty queue so the player can advance to the next issued line.
+        if (!CompanionClient.streams(tv.post("play", episode), "").isEmpty())
+            throw new AssertionError("expired play must allow line fallback");
         if (!detail.getString("resumeID").equals(detail.getJSONArray("episodes").getJSONObject(0).getString("id")))
             throw new AssertionError("restore after reopening detail");
         tv.post("unpair", new JSONObject());

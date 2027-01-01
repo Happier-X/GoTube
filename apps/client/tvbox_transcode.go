@@ -19,6 +19,7 @@ var (
 	tvEpShortEpRe    = regexp.MustCompile(`(?i)^(?:EP?|第)\s*(\d{1,4})(?:\s*集)?(?:$|[.\s_\-])`)
 	tvEpLeadNumRe    = regexp.MustCompile(`^(\d{1,4})(?:$|[.\s_\-])`)
 	tvOriginalRoute  = regexp.MustCompile(`原[画畫]|直[链鏈连連]`)
+	tvEpExtraRe      = regexp.MustCompile(`(?i)预告|預告|花絮|片段|片花|番外|彩蛋|特别篇|特別篇|试看|試看|TRAILER|PREVIEW|PART[ ._-]*[0-9]|[（(【\[][上中下](?:集|篇|部|半)?[）)】\]]|[0-9]集?(?:[上中下]|[ ]*(?:` + episodeRangeSeparator + `)[ ]*(?:第|EP?)?[0-9])`)
 )
 
 func tvCleanEpisodeRaw(raw string) string {
@@ -38,6 +39,7 @@ func tvCleanEpisodeRaw(raw string) string {
 	return s
 }
 func tvEpisodeNumbers(name string) (season, episode int) {
+	name = episodeLabelNotation(name)
 	if m := tvEpSeasonEpRe.FindStringSubmatch(name); m != nil {
 		season, _ = strconv.Atoi(m[1])
 		episode, _ = strconv.Atoi(m[2])
@@ -63,25 +65,36 @@ func matchingVODEpisode(src tvbox.Episode, dst tvbox.PlayRoute, movie bool) (tvb
 	key := vodLabel(src)
 	season, number := tvEpisodeNumbers(name)
 	var hit tvbox.Episode
-	count := 0
+	extra := tvEpExtraRe.MatchString(src.Name) || bonusEpisode(name)
 	for _, ep := range dst.Episodes {
 		if ep.GeneratedName || ep.URL == "" || strings.TrimSpace(ep.Name) == "" {
 			continue
 		}
 		other := tvCleanEpisodeRaw(ep.Name)
+		if extra || tvEpExtraRe.MatchString(ep.Name) || bonusEpisode(other) {
+			// Cleaning trailing tags can turn the two halves of an episode
+			// (or its preview and the main feature) into identical names.
+			if !strings.EqualFold(strings.TrimSpace(src.Name), strings.TrimSpace(ep.Name)) {
+				continue
+			}
+		}
 		s, n := tvEpisodeNumbers(other)
-		if season != 0 && s != 0 && season != s || bonusEpisode(name) != bonusEpisode(other) {
+		if season != 0 && s != 0 && season != s {
 			continue
 		}
-		if strings.EqualFold(other, name) || key != "" && vodLabel(ep) == key || number > 0 && number == n && !bonusEpisode(name) && !bonusEpisode(other) {
-			count++
+		// Exact spelling cannot break a tie between equivalent labels such
+		// as 第2集 and 第02集. Both candidates represent the same number.
+		if strings.EqualFold(other, name) || key != "" && vodLabel(ep) == key || number > 0 && number == n {
+			if hit.URL != "" {
+				return tvbox.Episode{}, false
+			}
 			hit = ep
 		}
 	}
-	if count > 0 {
-		return hit, count == 1
+	if hit.URL != "" {
+		return hit, true
 	}
-	if movie && len(dst.Episodes) == 1 && !dst.Episodes[0].GeneratedName && dst.Episodes[0].URL != "" {
+	if movie && !extra && len(dst.Episodes) == 1 && !dst.Episodes[0].GeneratedName && dst.Episodes[0].URL != "" && !tvEpExtraRe.MatchString(dst.Episodes[0].Name) {
 		for _, v := range []string{name, tvCleanEpisodeRaw(dst.Episodes[0].Name)} {
 			if strings.TrimSpace(v) == "" || bonusEpisode(v) || numberedEpisode(v) != "" || tvEpShortEpRe.MatchString(v) || tvEpSeasonEpRe.MatchString(v) || tvEpLeadNumRe.MatchString(v) {
 				return tvbox.Episode{}, false
@@ -92,11 +105,16 @@ func matchingVODEpisode(src tvbox.Episode, dst tvbox.PlayRoute, movie bool) (tvb
 	return tvbox.Episode{}, false
 }
 
-func preferredTranscode(routes []tvbox.PlayRoute, flag string, ep tvbox.Episode, movie bool) int {
-	name, group, _ := strings.Cut(flag, "#")
-	if !tvOriginalRoute.MatchString(name) || tvTranscodeRoute(flag) {
+func tvOriginalQuality(flag string) bool {
+	name, _, _ := strings.Cut(flag, "#")
+	return tvOriginalRoute.MatchString(name) && !tvTranscodeRoute(flag)
+}
+
+func preferredTranscode(routes []tvbox.PlayRoute, flag string, matches []tvbox.Episode) int {
+	if !tvOriginalQuality(flag) {
 		return -1
 	}
+	name, group, _ := strings.Cut(flag, "#")
 	bare := strings.Trim(tvOriginalRoute.ReplaceAllString(name, ""), " /、-_") == ""
 	index := -1
 	for i, r := range routes {
@@ -104,7 +122,7 @@ func preferredTranscode(routes []tvbox.PlayRoute, flag string, ep tvbox.Episode,
 		if !tvTranscodeRoute(r.Flag) || group != "" && other != "" && group != other || !bare && !tvbox.MatchesPanApp(target, name) {
 			continue
 		}
-		if _, ok := matchingVODEpisode(ep, r, movie); !ok {
+		if matches[i].URL == "" {
 			continue
 		}
 		if !bare {

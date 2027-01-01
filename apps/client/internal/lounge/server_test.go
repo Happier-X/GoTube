@@ -223,6 +223,7 @@ func TestTVClientInterop(t *testing.T) {
 		t.Fatal(string(out), err)
 	}
 	cat := fixtureCatalog(t)
+	cat.Sources[0].Site.Headers = map[string]string{"Referer": "https://watch.example/", "User-Agent": "TV/1", "Cookie": "private", "Authorization": "private"}
 	srv, err := Start(t.TempDir(), host+":0", cat)
 	if err != nil {
 		t.Fatal(err)

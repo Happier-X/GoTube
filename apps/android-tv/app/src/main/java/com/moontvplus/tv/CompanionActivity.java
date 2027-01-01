@@ -4,7 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.net.Uri;
+import android.os.SystemClock;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -22,13 +22,12 @@ import android.widget.MediaController;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.widget.VideoView;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
-import java.util.Collections;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -48,7 +47,7 @@ public final class CompanionActivity extends Activity {
     private int generation;
     private boolean busy;
     private boolean paused;
-    private VideoView video;
+    private CompanionVideo video;
     private Runnable report;
     private Runnable prepareTimeout;
     private Runnable closePlayer;
@@ -425,13 +424,12 @@ public final class CompanionActivity extends Activity {
         JSONObject history = find("history", item);
         JSONObject progress = data.has("resumeID") ? data : history;
         int saved = CompanionPlayback.resumeIndex(episodes, data, history);
-        int position = progress == null ? 0 : progress.optInt("position");
-        int duration = progress == null ? 0 : progress.optInt("duration");
-        boolean finished = progress != null && (progress.optBoolean("finished")
-                || (duration > 0 && position >= duration - 1));
+        int position = CompanionPlayback.resumeSeconds(progress);
+        boolean finished = CompanionPlayback.finished(progress);
         int suggested = finished ? CompanionPlayback.adjacent(episodes, saved, 1) : saved;
         String preferred = progress == null ? "" : progress.optString("quality");
         Series series = new Series(item, previous, data);
+        ArrayDeque<Integer> sameEpisode = CompanionPlayback.alternates(episodes, saved);
         if (suggested >= 0 && (finished || position > 0)) {
             Button resumeButton = action((finished ? "播放下一集" : "继续观看") + "  ·  "
                     + episodes.optJSONObject(suggested).optString("name"),
@@ -447,7 +445,7 @@ public final class CompanionActivity extends Activity {
             if (episode == null) continue;
             String name = episode.optString("name");
             int index = i;
-            int resume = i == saved && !finished ? position : 0;
+            int resume = !finished && (i == saved || sameEpisode.contains(i)) ? position : 0;
             String text = episode.optString("flag") + "  ·  " + name;
             if (resume > 0) text += "  从 " + time(resume) + " 继续";
             String episodeId = episode.optString("id");
@@ -469,35 +467,64 @@ public final class CompanionActivity extends Activity {
         }
 
         void open(int index, int resume, String preferred, boolean manual) {
-            JSONObject ep = list.optJSONObject(index);
-            if (ep == null || paused || busy) return;
-            request(() -> client.post("play", json("site", item.optString("site"),
-                    "id", ep.optString("id"), "flag", ep.optString("flag"))), response -> {
-                if (paused) return;
-                Playback playback = new Playback(this, index, resume, CompanionClient.streams(response, preferred));
-                if (manual) playback.choose();
-                else playback.attempt();
-            });
+            if (list.optJSONObject(index) == null || paused || busy) return;
+            new Playback(this, index, resume, preferred).resolve(manual);
         }
     }
 
-    // Only keep the choices for this episode in memory. Retry each URL at
-    // most once and never ask the plugin to resolve the episode again.
+    // One bounded retry queue per requested episode. Resolve each route only
+    // when needed, so progress always belongs to the active episode ID.
     private final class Playback {
-        final JSONObject item, episode;
+        final JSONObject item;
         final Series series;
-        final int index;
-        final List<JSONObject> choices;
+        final ArrayDeque<Integer> lines;
+        JSONObject episode;
+        int index;
+        List<JSONObject> choices;
+        long started = SystemClock.elapsedRealtime();
         int resume;
         String quality;
 
-        Playback(Series series, int index, int resume, List<JSONObject> choices) {
+        Playback(Series series, int index, int resume, String preferred) {
             this.series = series;
             this.index = index;
             item = series.item;
-            episode = series.list.optJSONObject(index);
             this.resume = resume;
-            this.choices = choices;
+            quality = preferred;
+            lines = CompanionPlayback.alternates(series.list, index);
+        }
+
+        void resolve(boolean manual) {
+            episode = series.list.optJSONObject(index);
+            JSONObject body = json("site", item.optString("site"), "id", episode.optString("id"),
+                    "flag", episode.optString("flag"));
+            request(() -> client.post("play", body), response -> {
+                if (paused) return;
+                choices = CompanionClient.streams(response, quality);
+                if (manual && choices.size() > 1) choose();
+                else attempt();
+            });
+        }
+
+        void changeLine(boolean manual) {
+            if (lines.isEmpty() || (!manual && SystemClock.elapsedRealtime() - started > 40000)) {
+                toast(manual ? "没有可切换的同集线路" : "播放失败，请尝试其他线路");
+                return;
+            }
+            if (manual) {
+                checkpoint();
+                releaseVideo(video);
+                started = SystemClock.elapsedRealtime();
+            }
+            index = lines.removeFirst();
+            toast("切换线路  ·  " + series.list.optJSONObject(index).optString("flag"));
+            resolve(false);
+        }
+
+        void checkpoint() {
+            int position = video.getCurrentPosition();
+            if (position >= 1000) resume = position / 1000;
+            progress(this, position, video.getDuration());
         }
 
         int adjacent(int direction) {
@@ -515,8 +542,6 @@ public final class CompanionActivity extends Activity {
 
         void choose() {
             if (paused) return;
-            if (choices.isEmpty()) { toast("仅支持公开的 HTTPS 直连视频"); return; }
-            if (choices.size() == 1) { attempt(); return; }
             String[] labels = new String[choices.size()];
             for (int i = 0; i < choices.size(); i++) {
                 String name = choices.get(i).optString("name");
@@ -530,26 +555,28 @@ public final class CompanionActivity extends Activity {
         }
 
         void attempt() {
-            if (choices.isEmpty()) { toast("播放失败，请尝试其他线路"); return; }
+            if (paused || isFinishing()) return;
+            if (choices.isEmpty()) { changeLine(false); return; }
             JSONObject row = choices.remove(0);
-            request(() -> CompanionClient.playable(row.optString("url")) ? row : null, stream -> {
-                if (paused) return;
-                if (stream == null) { attempt(); return; }
-                quality = stream.optString("name");
-                play(stream.optString("url"), this);
-            });
+            quality = row.optString("name");
+            play(row, this);
         }
 
-        void failed(VideoView player) {
+        void failed(CompanionVideo player) {
             if (video != player) return;
+            if (started == 0) {
+                started = SystemClock.elapsedRealtime();
+                checkpoint();
+            }
             releaseVideo(player);
             if (!choices.isEmpty()) toast("正在尝试本集其他地址");
             attempt();
         }
     }
 
-    private void play(String url, Playback playback) {
-        VideoView player = new VideoView(this);
+    private void play(JSONObject row, Playback playback) {
+        controls = new MediaController(this);
+        CompanionVideo player = new CompanionVideo(this, controls, CompanionClient.mediaHeaders(row));
         video = player;
         playing = playback;
         FrameLayout screen = new FrameLayout(this);
@@ -557,11 +584,14 @@ public final class CompanionActivity extends Activity {
         screen.addView(player, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         column.setVisibility(View.INVISIBLE);
         addContentView(screen, new FrameLayout.LayoutParams(-1, -1));
-        controls = new MediaController(this);
-        player.setMediaController(controls);
-        player.setOnPreparedListener(media -> {
+        player.requestFocus();
+        closePlayer = () -> stop(playback, false);
+        prepareTimeout = () -> playback.failed(player);
+        ui.postDelayed(prepareTimeout, 30000);
+        player.open(row.optString("url"), () -> {
             if (video != player) return;
             ui.removeCallbacks(prepareTimeout);
+            playback.started = 0;
             int start = CompanionPlayback.startSeconds(playback.resume,
                     playback.series.detail.optInt("intro"), player.getDuration() / 1000);
             if (start > 0) player.seekTo(start * 1000);
@@ -578,29 +608,19 @@ public final class CompanionActivity extends Activity {
                             return;
                         }
                         if (position > 0) playback.resume = position / 1000;
-                        if (++ticks % 15 == 0) progress(playback, position, player.getDuration());
+                        if (++ticks % 5 == 0) progress(playback, position, player.getDuration());
                     }
-                    ui.postDelayed(this, 2000);
+                    ui.postDelayed(this, 1000);
                 }
             };
-            ui.postDelayed(report, 2000);
-        });
-        player.setOnCompletionListener(media -> {
+            ui.postDelayed(report, 1000);
+        }, () -> {
             if (video == player) stop(playback, true);
-        });
-        player.setOnErrorListener((media, what, extra) -> {
-            playback.failed(player);
-            return true;
-        });
-        player.requestFocus();
-        closePlayer = () -> stop(playback, false);
-        prepareTimeout = () -> playback.failed(player);
-        ui.postDelayed(prepareTimeout, 30000);
-        player.setVideoURI(Uri.parse(url), Collections.singletonMap("android-allow-cross-domain-redirect", "0"));
+        }, () -> playback.failed(player));
     }
 
     private void progress(Playback playback, int position, int duration) {
-        if (position < 1000 || duration < 1000 || playback.item.optBoolean("temporary")) return;
+        if (position < 1000 || video.isLive() || playback.item.optBoolean("temporary")) return;
         JSONObject item = playback.item;
         CompanionClient server = client;
         JSONObject body = json("site", item.optString("site"), "id", item.optString("id"),
@@ -612,7 +632,7 @@ public final class CompanionActivity extends Activity {
             try {
                 detail.put("resumeID", playback.episode.optString("id")).put("position", position / 1000)
                         .put("duration", duration / 1000).put("quality", playback.quality)
-                        .put("finished", position >= duration - 1000);
+                        .put("finished", duration > 0 && position >= duration - 1000);
             } catch (org.json.JSONException ignored) { /* valid scalar values */ }
         }
         IO.execute(() -> {
@@ -626,7 +646,7 @@ public final class CompanionActivity extends Activity {
             playback.changeEpisode(1, true);
             return;
         }
-        VideoView player = video;
+        CompanionVideo player = video;
         int duration = player.getDuration();
         progress(playback, complete ? duration : player.getCurrentPosition(), duration);
         releaseVideo(player);
@@ -634,7 +654,7 @@ public final class CompanionActivity extends Activity {
                 playback.series.detail, playback.episode.optString("id")));
     }
 
-    private void releaseVideo(VideoView player) {
+    private void releaseVideo(CompanionVideo player) {
         video = null;
         playing = null;
         ui.removeCallbacks(prepareTimeout);
@@ -650,6 +670,11 @@ public final class CompanionActivity extends Activity {
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         if (video != null && playing != null) {
             int key = event.getKeyCode();
+            if (key == KeyEvent.KEYCODE_MENU) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)
+                    playing.changeLine(true);
+                return true;
+            }
             if (key == KeyEvent.KEYCODE_MEDIA_NEXT || key == KeyEvent.KEYCODE_MEDIA_PREVIOUS) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)
                     playing.changeEpisode(key == KeyEvent.KEYCODE_MEDIA_NEXT ? 1 : -1, false);

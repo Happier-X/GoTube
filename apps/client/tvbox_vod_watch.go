@@ -109,6 +109,13 @@ func vodBookmark(h tvbox.HistoryEntry) tvbox.FavoriteEntry {
 	return tvbox.FavoriteEntry{SubscriptionID: h.SubscriptionID, Depot: h.Depot, SiteKey: h.SiteKey, SiteName: h.SiteName, VodID: h.VodID, Title: h.Title}
 }
 
+// The store indexes only site and film. Check the rest of the identity before
+// applying a synced record's route, quality or playback position.
+func matchesVODHistory(ref tvbox.FavoriteEntry, h tvbox.HistoryEntry) bool {
+	return ref.VodID != "" && ref.VodID == h.VodID && ref.SiteKey == h.SiteKey &&
+		ref.SubscriptionID == h.SubscriptionID && ref.Depot == h.Depot && ref.Title == h.Title && h.EpisodeIdx >= 0
+}
+
 var errWatchSource = errors.New("原订阅、仓库或片源已变更，请重新搜索影片")
 
 func (p vodProfile) reopen(ctx context.Context, st tvbox.State, ref tvbox.FavoriteEntry) (*vodFilm, error) {
@@ -152,7 +159,11 @@ func (m *vodManager) history(ref tvbox.FavoriteEntry) (tvbox.HistoryEntry, bool)
 	if m.watch == nil || ref.VodID == "" {
 		return tvbox.HistoryEntry{}, false
 	}
-	return m.watch.LookupHistory(ref.SiteKey, ref.VodID)
+	h, ok := m.watch.LookupHistory(ref.SiteKey, ref.VodID)
+	if !ok || !matchesVODHistory(ref, h) {
+		return tvbox.HistoryEntry{}, false
+	}
+	return h, true
 }
 func (m *vodManager) refreshWatch() { m.revision.Set(m.revision.Peek() + 1) }
 func (m *vodManager) favoriteButton(ref tvbox.FavoriteEntry) {

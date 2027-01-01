@@ -14,6 +14,171 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestVODRecoveryRouteRotation(t *testing.T) {
+	d := watchFilm()
+	var routes []tvbox.PlayRoute
+	for i, flag := range []string{"首条m3u8", "夸克原画#1", "普通", "夸克智#1", "115直连", "其他转码", "115转码", "末条"} {
+		routes = append(routes, tvbox.PlayRoute{Flag: flag, Episodes: []tvbox.Episode{{Name: "EP02", URL: fmt.Sprintf("https://cdn.example/%d.mp4", i)}}})
+	}
+	// Repeated provider request and a different route resolving to an already
+	// played URL must not consume another playback attempt.
+	routes = append(routes, routes[4], tvbox.PlayRoute{Flag: "重复地址", Episodes: routes[7].Episodes})
+	d.detail.Routes = routes
+	p := testVOD(t, func(req *http.Request) string { t.Fatal(req.URL); return "" })
+	for range 2 { // explicit reselection resets all attempts
+		r := newVODRecovery(tvbox.State{}, d, routes[1].Flag, routes[1].Episodes[0], true)
+		if len(r.lines) != 8 {
+			t.Fatal(r.lines)
+		}
+		for _, i := range []int{1, 3, 4, 6, 7, 0, 2} {
+			v, err := r.next(t.Context(), p, "https://site.example")
+			if err != nil || r.current.flag != routes[i].Flag || v.media != routes[i].Episodes[0].URL {
+				t.Fatal(i, err, r.current, v)
+			}
+		}
+		if _, err := r.next(t.Context(), p, "https://site.example"); !errors.Is(err, errVODExhausted) {
+			t.Fatal(err)
+		}
+	}
+	d.detail.Routes = make([]tvbox.PlayRoute, 21)
+	for i := range d.detail.Routes {
+		d.detail.Routes[i] = tvbox.PlayRoute{Flag: fmt.Sprint(i), Episodes: routes[0].Episodes}
+	}
+	r := newVODRecovery(tvbox.State{}, d, "19", routes[0].Episodes[0], true)
+	if len(r.lines) != len(d.detail.Routes) {
+		t.Fatal(len(r.lines))
+	}
+	for i, line := range r.lines {
+		if line.flag != fmt.Sprint((19+i)%len(d.detail.Routes)) {
+			t.Fatal(i, line.flag)
+		}
+	}
+}
+
+func TestVODRecoveryRejectsAmbiguousTranscodes(t *testing.T) {
+	d := watchFilm()
+	c := vodCursor{d, 0, 1}
+	d.detail.Routes[0].Flag = "原画 / 直链#2"
+	for _, labels := range [][]string{
+		{"第2集", "第02集"}, {"EP02.mkv", "02"}, {"S01E02", "S02E02"},
+		{"第2集【预告】"}, {"第2集【上】"}, {"EP02-03.mp4"}, {"星河.S01E02.Trailer.mkv"},
+	} {
+		line := tvbox.PlayRoute{Flag: "夸克智#2"}
+		for i, name := range labels {
+			line.Episodes = append(line.Episodes, tvbox.Episode{Name: name, URL: fmt.Sprint(i)})
+		}
+		d.detail.Routes[1] = line
+		if r := newVODRecovery(tvbox.State{}, d, c.line().Flag, c.episode(), false); len(r.lines) != 1 {
+			t.Fatal("unsafe transcode", labels)
+		}
+	}
+	d.detail.Routes[1] = tvbox.PlayRoute{Flag: "夸克智#2", Episodes: []tvbox.Episode{{Name: "EP02", URL: "one"}}}
+	d.detail.Routes = append(d.detail.Routes, tvbox.PlayRoute{Flag: "UC转码#2", Episodes: []tvbox.Episode{{Name: "EP02", URL: "two"}}})
+	if r := newVODRecovery(tvbox.State{}, d, c.line().Flag, c.episode(), true); len(r.lines) != 1 {
+		t.Fatal("bare original had two possible providers", r.lines)
+	}
+	d.detail.Routes[2].Flag = "UC转码#3"
+	if r := newVODRecovery(tvbox.State{}, d, c.line().Flag, c.episode(), false); len(r.lines) != 2 || r.lines[1].ep.URL != "one" {
+		t.Fatal("unique same-group transcode missing", r.lines)
+	}
+}
+
+func TestVODRecoveryBackupRotationAndLimit(t *testing.T) {
+	d := watchFilm()
+	d.hit.item.Year = "2026"
+	d.hit.source.page.site.Changeable = 1
+	hit := func(site string) vodHit {
+		h := d.hit
+		h.source.page.site.Key, h.item.ID = site, site
+		return h
+	}
+	disabled := hit("disabled")
+	disabled.source.page.site.Changeable = 0
+	d.alternatives = []vodHit{hit("a"), hit("b"), hit("overflow"), d.hit, disabled, hit("c"), hit("c")}
+	var calls []string
+	p := testVOD(t, func(req *http.Request) string {
+		id := req.URL.Query().Get("ids")
+		calls = append(calls, id)
+		switch id {
+		case "a":
+			return "invalid"
+		case "c":
+			return `{"list":[{"vod_id":"c","vod_name":"星河","vod_year":"2026","vod_play_from":"错集","vod_play_url":"第3集$https://cdn.example/wrong.mp4"}]}`
+		case "b":
+			return `{"list":[{"vod_id":"b","vod_name":"星河","vod_year":"2026","vod_play_from":"first$$$m3u8$$$last","vod_play_url":"02$https://cdn.example/first.mp4$$$EP02$https://cdn.example/default.m3u8#EP01$https://cdn.example/wrong.mp4$$$第2集$https://cdn.example/last.mp4"}]}`
+		}
+		t.Fatal(req.URL)
+		return ""
+	})
+	c := vodCursor{d, 0, 1}
+	r := newVODRecovery(tvbox.State{}, d, c.line().Flag, c.episode(), true)
+	for _, want := range []string{c.episode().URL, "https://cdn.example/default.m3u8", "https://cdn.example/last.mp4", "https://cdn.example/first.mp4"} {
+		v, err := r.next(t.Context(), p, "https://site.example")
+		if err != nil || v.media != want || c.playing(r.current) != c {
+			t.Fatal(err, v, r.current)
+		}
+	}
+	if _, err := r.next(t.Context(), p, "https://site.example"); !errors.Is(err, errVODExhausted) || !slices.Equal(calls, []string{"c", "a", "b"}) || r.attempts != 3 {
+		t.Fatal(err, calls, r.attempts)
+	}
+}
+
+func TestVODRecoveryStageAndDisabledSwitch(t *testing.T) {
+	p := offlineFixture(t, func(req *http.Request) string { t.Fatal(req.URL); return "" })
+	d := watchFilm()
+	d.hit.item.Year = "2026"
+	d.hit.source.page.site.Changeable = 1
+	c := vodCursor{d, 0, 1}
+	d.detail.Routes[0].Flag = "夸克原画#2"
+	backup := tvbox.Episode{Name: "EP02.mkv", URL: "https://cdn.example/transcoded.mp4"}
+	d.detail.Routes = append(d.detail.Routes, tvbox.PlayRoute{Flag: "夸克智#2", Episodes: []tvbox.Episode{backup, c.line().Episodes[0]}})
+	stage := p.stageVOD(t.Context(), c, "HD")
+	if stage == nil || len(stage.session.lines) != 0 || stage.session.search {
+		t.Fatal(stage)
+	}
+	r := stage.activate(tvbox.State{}, false)
+	r.resolver.reply.urls = []string{"https://cdn.example/original-again.mp4"}
+	v, err := r.next(t.Context(), p, p.api.base)
+	if err != nil || v.media != backup.URL || r.preferred != "HD" || r.search || r.auto || len(r.seen) != 2 {
+		t.Fatal(v, err, r)
+	}
+	if _, err := r.next(t.Context(), p, p.api.base); !errors.Is(err, errVODExhausted) || newVODDriveRetry(c, 42, err) == nil {
+		t.Fatal("login retry lost", err)
+	}
+	// An unresolvable primary must not cause speculative background requests.
+	c.line().Episodes[1].URL = "invalid"
+	if p.stageVOD(t.Context(), c, "") != nil {
+		t.Fatal("staged a transcode before activation")
+	}
+	r = newVODRecovery(tvbox.State{}, d, c.line().Flag, c.episode(), false)
+	if v, err := r.next(t.Context(), p, p.api.base); err != nil || v.media != backup.URL {
+		t.Fatal("no transcode after primary parse failure", v, err)
+	}
+}
+
+func TestVODRecoveryPosition(t *testing.T) {
+	const at = 4*time.Minute + 123*time.Millisecond
+	controls := androidPlayback{quality: &episodeQuality{position: at}}
+	old := controls.vodRecoveryHooks(func(string, bool) { t.Fatal("stale callback") })
+	if to, manual := controls.initialSeek(240, 0, time.Hour); manual || to != at || controls.vodRetryPosition() != at {
+		t.Fatal(to, manual)
+	}
+	for _, target := range []time.Duration{6*time.Minute + 123*time.Millisecond, 0} {
+		old.requestManualSeek(target, time.Hour)
+		hook := controls.vodRecoveryHooks(func(string, bool) {})
+		hook.fail("", true)
+		if to, manual := controls.initialSeek(240, time.Minute, time.Hour); !manual || to != target || controls.vodRetryPosition() != target || hook == old {
+			t.Fatal(to, manual, controls.vodRetryPosition())
+		}
+		hook.pendingSeek = nil
+		controls.rememberProgress(240, videoState{Ready: true, PositionMS: target.Milliseconds()})
+		if controls.vodRetryPosition() != target {
+			t.Fatal("lost confirmed progress")
+		}
+		old = hook
+	}
+}
+
 func TestVODSearchAndSwitch(t *testing.T) {
 	const title = "星河"
 	ctx := t.Context()

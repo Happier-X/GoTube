@@ -65,7 +65,7 @@ func parseDriveShare(raw string) (driveShare, bool) {
 
 func (reply playbackReply) shareError() error {
 	for _, raw := range reply.urls {
-		clean, _ := splitInlineHeaders(raw)
+		clean, _ := playbackAddress(raw)
 		if share, ok := parseDriveShare(clean); ok {
 			return share
 		}

@@ -648,9 +648,10 @@ abstract class SpiderServiceBase extends Service {
             case "action": return spider.action(value);
             case "play":
                 String flag = args.getString("flag");
-                return MoonSpiderPlayback.resolve(args.optString("detailId"),
+                String reply = MoonSpiderPlayback.resolve(args.optString("detailId"),
                     () -> spider.playerContent(flag, value, Collections.emptyList()),
                     id -> spider.detailContent(Collections.singletonList(id)));
+                return MoonSpiderPlayback.controls(reply, spider::proxy);
             default: throw new IOException();
         }
     }

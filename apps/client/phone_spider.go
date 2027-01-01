@@ -878,13 +878,15 @@ func (v spiderPlayback) playbackHeaders() map[string]string {
 }
 
 type playbackReply struct {
-	danmaku    string
-	subs       []tvSubtitle
-	labels     map[string]string
-	urls       []string
-	playURL    string
-	headers    map[string]string
-	needsParse bool
+	danmaku             string
+	subs                []tvSubtitle
+	labels              map[string]string
+	perStream           map[string]map[string]string
+	urls                []string
+	playURL             string
+	headers             map[string]string
+	needsParse          bool
+	allowDirectFallback bool
 }
 
 func decodePlayback(data []byte) (playbackReply, bool) {
@@ -897,6 +899,7 @@ func decodePlayback(data []byte) (playbackReply, bool) {
 		return playbackReply{}, false
 	}
 	reply := playbackReply{playURL: strings.TrimSpace(root.PlayURL), headers: root.playbackHeaders(), needsParse: root.requiresParser()}
+	reply.allowDirectFallback = len(root.URL) != 0 && root.Parse == "1" && (root.Jx == "" || root.Jx == "0" || root.Jx == "false")
 	// Only the outer envelope can select a parser. An explicit URL always wins.
 	if len(root.URL) == 0 {
 		var inner spiderPlayback
@@ -919,7 +922,8 @@ func decodePlayback(data []byte) (playbackReply, bool) {
 	}
 	if len(reply.urls) == 0 {
 		reply.labels = make(map[string]string)
-		reply.urls = labeledPlaybackURLs(root.URL, reply.labels)
+		reply.perStream = make(map[string]map[string]string)
+		reply.urls = labeledPlaybackURLs(root.URL, reply.labels, reply.perStream)
 	}
 	return reply, len(reply.urls) > 0
 }
@@ -939,16 +943,24 @@ type spiderQuality struct {
 
 func (q spiderQuality) available(index int) bool { return q.index == index && len(q.choices) > 0 }
 
+func (reply playbackReply) stream(raw string, base map[string]string) (string, map[string]string) {
+	clean, inline := playbackAddress(raw)
+	h := mergeHeaderMaps(base, reply.headers)
+	if specific := reply.perStream[raw]; len(specific) > 0 {
+		h = mergeHeaderMaps(h, specific)
+	}
+	return clean, tvbox.PlaybackHeaders(clean, mergeHeaderMaps(h, inline))
+}
+
 func (reply playbackReply) directChoices(base map[string]string, parsed bool) []mediaChoice {
 	var choices []mediaChoice
-	headers := mergeHeaderMaps(base, reply.headers)
 	for _, raw := range reply.urls {
-		clean, inline := splitInlineHeaders(raw)
+		clean, headers := reply.stream(raw, base)
 		if _, share := parseDriveShare(clean); share {
 			continue
 		}
-		if cmsEpisodeLink(clean) && (parsed || directVideoLike(clean)) {
-			choices = append(choices, mediaChoice{url: clean, headers: mergeHeaderMaps(headers, inline), subs: reply.subs})
+		if cmsEpisodeLink(clean) && (parsed || directVideoLike(clean) || tvbox.IsDirectMediaURL(clean)) {
+			choices = append(choices, mediaChoice{url: clean, headers: headers, subs: reply.subs})
 		}
 	}
 	return choices
@@ -968,7 +980,7 @@ func (c *apiClient) spiderChoices(ctx context.Context, p *cmsPlan, s cmsSite, ep
 			return choices, nil
 		}
 	}
-	clean, inline := splitInlineHeaders(reply.urls[0])
+	clean, inline := playbackAddress(reply.urls[0])
 	if share, ok := parseDriveShare(clean); ok {
 		return nil, share
 	}
@@ -976,6 +988,9 @@ func (c *apiClient) spiderChoices(ctx context.Context, p *cmsPlan, s cmsSite, ep
 		return nil, spiderIssue("play")
 	}
 	choices, err := c.jsonParseEpisode(ctx, clean, ep.flag, reply.playURL, s.Parses, mergeHeaderMaps(reply.headers, inline))
+	if err == nil && len(choices) == 0 && reply.allowDirectFallback && ctx.Err() == nil {
+		choices = reply.directChoices(nil, false)
+	}
 	for i := range choices {
 		if len(choices[i].subs) == 0 {
 			choices[i].subs = reply.subs

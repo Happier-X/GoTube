@@ -80,6 +80,18 @@ func DecodeCatalog(data []byte) ([]VodDetail, int, error) {
 
 func ParseHeaders(data json.RawMessage) map[string]string { return parseHeaderValue(data) }
 
+// PlaybackAddress is the network-free part of Client.Play. The caller still
+// validates the final destination and filters headers before using either.
+func PlaybackAddress(raw string) (string, map[string]string) {
+	u, h := splitPlayStream(raw, nil)
+	return safeMediaURL(u), h
+}
+
+// Apply the CDN fix to the selected stream, never to the whole quality list.
+func PlaybackHeaders(raw string, headers map[string]string) map[string]string {
+	return ucGuestHeaders(raw, headers)
+}
+
 // NewLibraryReader uses the host application's restricted public HTTP transport.
 // It has no stored account, companion or subscription state.
 func NewLibraryReader(api *http.Client) *Client {
@@ -363,6 +375,36 @@ func NewManagedEngine(dir string) (*LocalEngine, *Client) {
 	return &LocalEngine{client: c}, c
 }
 func (l *LocalEngine) Close() error { return l.client.Close() }
+
+// ResolveControl is only used for the result of an approved local JAR.
+// Unknown ports, remote hosts and other applications never get the query.
+func (l *LocalEngine) ResolveControl(ctx context.Context, raw string) (string, map[string]string, error) {
+	control, _ := splitPlayStream(raw, nil)
+	if !isDwnzControlURL(control) {
+		return raw, nil, nil
+	}
+	u, err := url.Parse(control)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Fragment != "" || len(control) > 16384 {
+		return "", nil, errEnvelope
+	}
+	m := l.client.companion()
+	m.mu.Lock()
+	p := m.proc
+	if p == nil || p.cmd == nil || p.cmd.Process == nil || !isCompanionMediaHost(p, u.Host) {
+		m.mu.Unlock()
+		return "", nil, errEnvelope
+	}
+	p.inflight++
+	m.mu.Unlock()
+	defer m.release(p)
+	client := engineControlHTTP(p.cmd.Process.Pid)
+	if client == nil {
+		return "", nil, errEnvelope
+	}
+	u.Host = "127.0.0.1:" + u.Port()
+	return (&Client{media: client}).fetchDwnzControl(ctx, u.String(), nil)
+}
+
 func (l *LocalEngine) Invoke(ctx context.Context, site Site, op, value, flag string) (string, error) {
 	var method string
 	f := map[string]string{}

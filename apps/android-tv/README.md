@@ -8,7 +8,10 @@ Android TV 端使用 WebView 或 GeckoView 打开 GoTube Web TV 页面，也可�
 2. 在电视首页长按遥控器菜单键，或按蓝色键、键盘 F9。短按菜单键保留原有播放器操作。
 3. 输入局域网 IPv4 地址，默认端口 9979，例如 192.168.1.10:9979。逐组核对指纹，完全一致后输入配对码并确认。证书变更时需重新核对和配对。
 4. 进入伴侣会自动刷新，也可手动刷新订阅、收藏和历史。进入“可用片源”选择站点查看推荐，或输入片名搜索。打开详情可以收藏、选集和续播。没有可用站点的条目只展示信息。
-5. 播放器支持可由系统解码的公开 HTTPS 域名直链，使用默认 HTTPS 端口。播放时每 30 秒以及退出播放时向伴侣上报进度。按返回键退出播放。
+5. 播放器支持公开 HTTPS 域名直链和 HLS，使用默认 HTTPS 端口。按菜单键可切换到同一集的其他直连线路，按返回键退出播放。当前地址打不开时先重试其他画质，再在 40 秒内尝试伴侣匹配的同集线路。网盘和无法唯一匹配的分集不会自动切换。
+6. 点播时每 5 秒以及切线、退出时向伴侣保存进度。再次选中同一集或匹配的其他线路时可续播，最后 15 秒不恢复进度。已播完的分集可继续下一集。
+
+原生伴侣使用 Media3 和 OkHttp。只有经过两端校验的 `Referer` 和 `User-Agent` 可随直链传递，配对令牌和站点凭据不会用作媒体请求头。媒体、播放列表、分片和密钥请求均校验公网地址，只允许同域 HTTPS 重定向。首次构建需联网缓存依赖。
 
 Android 6 及以上使用 Android Keystore 加密保存配对凭据和上一次同步的数据。Android 5 或无法使用密钥库的设备仅在当前会话保留配对。断开连接会返回电视首页，已保存的配对可在下次进入时复用。选择“解除配对”会通知伴侣撤销授权并清除本机数据。伴侣离线时可选“仅忘记本机配对”，随后在伴侣上撤销该设备。
 
@@ -18,6 +21,11 @@ Android 6 及以上使用 Android Keystore 加密保存配对凭据和上一次�
 javac -d build/check -cp "$JSON_JAR" app/src/main/java/com/moontvplus/tv/CompanionClient.java app/src/main/java/com/moontvplus/tv/CompanionPlayback.java tests/CompanionClientTest.java
 java -cp "build/check:$JSON_JAR" com.moontvplus.tv.CompanionClientTest
 ~~~
+
+媒体请求测试使用同一套 JDK 和 org.json。将 Gradle 已缓存的 OkHttp、Okio JVM、Kotlin 标准库 JAR 路径按平台类路径分隔符拼成 `MEDIA_CP` 后运行以下命令。测试使用模拟 DNS 和响应，不连接外网。
+
+    javac -d build/check -cp "build/check:$JSON_JAR:$MEDIA_CP" app/src/main/java/com/moontvplus/tv/CompanionMedia.java tests/CompanionMediaTest.java
+    java -cp "build/check:$JSON_JAR:$MEDIA_CP" com.moontvplus.tv.CompanionMediaTest
 
 ## 构建参数
 

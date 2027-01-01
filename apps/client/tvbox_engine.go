@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -153,7 +154,68 @@ func (e *desktopEngine) invoke(ctx context.Context, p phoneSpider, op, value, fl
 		return "", errSpider
 	}
 	site := tvbox.Site{Key: p.SiteKey, Type: tvbox.SiteSpider, API: "csp_" + p.Spider, Jar: uri, Ext: p.Ext}
-	return e.rpc.Invoke(ctx, site, op, value, flag)
+	reply, err := e.rpc.Invoke(ctx, site, op, value, flag)
+	if err != nil || op != "play" || !strings.Contains(reply, "127.0.0.1") && !strings.Contains(reply, "localhost") {
+		return reply, err
+	}
+	return desktopControlReply(ctx, reply, e.rpc.ResolveControl), nil
+}
+
+// Only an approved JVM play response can request a PG control operation.
+// Keep labels and sibling qualities intact when one control fails.
+func desktopControlReply(ctx context.Context, reply string, resolve func(context.Context, string) (string, map[string]string, error)) string {
+	var root map[string]any
+	dec := json.NewDecoder(strings.NewReader(strings.TrimPrefix(reply, "\ufeff")))
+	dec.UseNumber()
+	if dec.Decode(&root) != nil {
+		return reply
+	}
+	body := root
+	if _, ok := body["url"]; !ok {
+		body, _ = root["data"].(map[string]any)
+	}
+	count := 0
+	resolveURL := func(raw string) string {
+		if count >= 8 || ctx.Err() != nil || !strings.HasPrefix(raw, "http://") {
+			return raw
+		}
+		target, headers, err := resolve(ctx, raw)
+		if err == nil && target == raw {
+			return raw
+		}
+		count++
+		if err != nil || !cmsMediaURL(target) {
+			return ""
+		}
+		if safe := mergeHeaderMaps(nil, headers); len(safe) > 0 {
+			b, _ := json.Marshal(safe)
+			target += "@Headers=" + string(b)
+		}
+		return target
+	}
+	switch urls := body["url"].(type) {
+	case string:
+		body["url"] = resolveURL(urls)
+	case []any:
+		for i, entry := range urls {
+			switch v := entry.(type) {
+			case string:
+				urls[i] = resolveURL(v)
+			case map[string]any:
+				if raw, ok := v["url"].(string); ok {
+					v["url"] = resolveURL(raw)
+				}
+			}
+		}
+	}
+	if count == 0 {
+		return reply
+	}
+	b, err := json.Marshal(root)
+	if err != nil || len(b) > 512<<10 {
+		return reply
+	}
+	return string(b)
 }
 func (e *desktopEngine) close() {
 	e.mu.Lock()

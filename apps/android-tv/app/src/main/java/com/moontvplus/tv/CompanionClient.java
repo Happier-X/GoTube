@@ -20,7 +20,10 @@ import java.security.cert.X509Certificate;
 import java.util.Locale;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
@@ -66,6 +69,7 @@ final class CompanionClient {
             String host = u.getHost();
             return value.length() <= 8192 && "https".equalsIgnoreCase(u.getScheme())
                     && u.getUserInfo() == null && u.getFragment() == null
+                    && !value.matches(".*@[a-zA-Z][a-zA-Z0-9_-]*=.*")
                     && host != null && host.matches("(?i)[a-z0-9.-]+\\.[a-z]{2,}")
                     && !host.toLowerCase(Locale.ROOT).endsWith(".local")
                     && !host.toLowerCase(Locale.ROOT).endsWith(".localhost")
@@ -77,9 +81,34 @@ final class CompanionClient {
         if (address.isLoopbackAddress() || address.isLinkLocalAddress() || address.isSiteLocalAddress()
                 || address.isAnyLocalAddress() || address.isMulticastAddress()) return false;
         byte[] bytes = address.getAddress();
-        if (bytes.length == 16) return (bytes[0] & 0xe0) == 0x20;
+        if (bytes.length == 16) return (bytes[0] & 0xe0) == 0x20
+                && !(bytes[0] == 0x20 && bytes[1] == 2) // 6to4
+                && !(bytes[0] == 0x20 && bytes[1] == 1 && bytes[2] == 0 && bytes[3] == 0); // Teredo
         int first = bytes[0] & 255, second = bytes[1] & 255;
-        return first > 0 && first < 224 && !(first == 100 && second >= 64 && second <= 127);
+        return first > 0 && first < 224 && !(first == 100 && second >= 64 && second <= 127)
+                && !(first == 198 && (second == 18 || second == 19));
+    }
+
+    static Map<String, String> mediaHeaders(JSONObject row) {
+        Map<String, String> out = new HashMap<>();
+        if (!row.has("headers")) return out;
+        JSONObject headers = row.optJSONObject("headers");
+        if (headers == null) return null;
+        for (Iterator<String> keys = headers.keys(); keys.hasNext();) {
+            String key = keys.next();
+            Object raw = headers.opt(key);
+            if (!(raw instanceof String)) return null;
+            String value = (String) raw;
+            if (value.isEmpty() || value.length() > 1024 || !value.equals(value.trim())
+                    || !value.matches("[\\x20-\\x7e]+")) return null;
+            if (key.equalsIgnoreCase("Referer")) {
+                if (!videoAddress(value) || value.contains("?") || value.contains("@")) return null;
+                key = "Referer";
+            } else if (key.equalsIgnoreCase("User-Agent")) key = "User-Agent";
+            else return null;
+            if (out.put(key, value) != null) return null;
+        }
+        return out;
     }
 
     static List<JSONObject> streams(JSONObject result, String preferred) {
@@ -89,7 +118,8 @@ final class CompanionClient {
         int preferredIndex = -1;
         for (int i = 0; i < (values == null ? 1 : values.length()) && choices.size() < 8; i++) {
             JSONObject row = values == null ? result : values.optJSONObject(i);
-            if (row == null || !videoAddress(row.optString("url")) || !seen.add(row.optString("url"))) continue;
+            if (row == null || !videoAddress(row.optString("url")) || mediaHeaders(row) == null
+                    || !seen.add(row.optString("url"))) continue;
             if (!preferred.isEmpty() && preferred.equals(row.optString("name"))) {
                 preferredIndex = preferredIndex == -1 ? choices.size() : -2;
             }
@@ -97,15 +127,6 @@ final class CompanionClient {
         }
         if (preferredIndex > 0) choices.add(0, choices.remove(preferredIndex));
         return choices;
-    }
-
-    static boolean playable(String url) {
-        if (!videoAddress(url)) return false;
-        try {
-            InetAddress[] addresses = InetAddress.getAllByName(URI.create(url).getHost());
-            for (InetAddress address : addresses) if (!publicAddress(address)) return false;
-            return addresses.length > 0;
-        } catch (IOException invalid) { return false; }
     }
 
     private static String fingerprint(X509Certificate cert) throws CertificateException {
@@ -192,6 +213,7 @@ final class CompanionClient {
             try (OutputStream out = conn.getOutputStream()) { out.write(body); }
             int status = conn.getResponseCode();
             if (status == 401 || status == 403) throw new Rejected();
+            if (status == 422 && operation.equals("play")) return new JSONObject();
             if (status < 200 || status >= 300) throw new IOException();
             try (InputStream in = conn.getInputStream()) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();

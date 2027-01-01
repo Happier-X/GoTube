@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
 	"github.com/egoist/mygo"
 )
 
@@ -91,10 +92,10 @@ func fetchJSONParse(ctx context.Context, client *http.Client, endpoint string, h
 
 // A TVBox array contains either URLs or alternating quality labels and URLs.
 func playbackURLs(raw json.RawMessage) []string {
-	return labeledPlaybackURLs(raw, nil)
+	return labeledPlaybackURLs(raw, nil, nil)
 }
 
-func labeledPlaybackURLs(raw json.RawMessage, labels map[string]string) []string {
+func labeledPlaybackURLs(raw json.RawMessage, labels map[string]string, perStream map[string]map[string]string) []string {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
 		return nil
@@ -128,18 +129,22 @@ func labeledPlaybackURLs(raw json.RawMessage, labels map[string]string) []string
 		count++
 		name := pending
 		pending = ""
+		var streamHeaders map[string]string
 		// Adapted from MyDouyin internal/tvbox/client.go parsePlayURLField
 		// (Apache-2.0, third_party/mydouyin/LICENSE). Stream mixed lists in
 		// provider order and apply the same URL checks to object entries.
 		if len(entry) > 0 && entry[0] == '{' {
 			var stream struct {
-				URL  string          `json:"url"`
-				Name json.RawMessage `json:"name"`
+				URL     string          `json:"url"`
+				Name    json.RawMessage `json:"name"`
+				Header  json.RawMessage `json:"header"`
+				Headers json.RawMessage `json:"headers"`
 			}
 			if json.Unmarshal(entry, &stream) != nil {
 				continue
 			}
 			value = stream.URL
+			streamHeaders = mergeHeaderMaps(tvbox.ParseHeaders(stream.Headers), tvbox.ParseHeaders(stream.Header))
 			name = ""
 			_ = json.Unmarshal(stream.Name, &name)
 		} else if len(entry) == 0 || entry[0] != '"' || json.Unmarshal(entry, &value) != nil {
@@ -162,7 +167,7 @@ func labeledPlaybackURLs(raw json.RawMessage, labels map[string]string) []string
 		if !strings.Contains(value, "://") {
 			continue
 		}
-		clean, _ := splitInlineHeaders(value)
+		clean, _ := playbackAddress(value)
 		if !cmsEpisodeLink(clean) {
 			continue
 		}
@@ -178,6 +183,9 @@ func labeledPlaybackURLs(raw json.RawMessage, labels map[string]string) []string
 		if key != "" && !seen[key] {
 			seen[key] = true
 			out = append(out, value)
+			if perStream != nil && len(streamHeaders) > 0 {
+				perStream[value] = streamHeaders
+			}
 			if labels != nil && name != "" && !strings.ContainsAny(name, "/:?=&@#") {
 				labels[value] = truncateRunes(normalizeSearchQuery(name), 24)
 			}
@@ -278,6 +286,16 @@ func (c *apiClient) prepareMedia(ctx context.Context, raw string, headers map[st
 	return wrapped, nil
 }
 
+// Keep opaque episode IDs intact. Only unpack URLs returned by a source,
+// never the ID sent to playerContent or the URL of a registered relay.
+func playbackAddress(raw string) (string, map[string]string) {
+	if !strings.Contains(raw, "://") {
+		return splitInlineHeaders(raw)
+	}
+	clean, headers := tvbox.PlaybackAddress(raw)
+	return clean, mergeHeaderMaps(nil, headers)
+}
+
 func splitInlineHeaders(raw string) (string, map[string]string) {
 	raw = strings.TrimSpace(raw)
 	headers := map[string]string{}
@@ -315,7 +333,7 @@ func mergeHeaderMaps(base, over map[string]string) map[string]string {
 	out := map[string]string{}
 	for _, src := range []map[string]string{base, over} {
 		for k, v := range src {
-			if h := safePlaybackHeader(k); h != "" && strings.TrimSpace(v) != "" && !strings.ContainsAny(v, "\r\n") {
+			if h := safePlaybackHeader(k); h != "" && len(v) <= 1024 && strings.TrimSpace(v) != "" && !strings.ContainsAny(v, "\r\n\x00") {
 				out[h] = strings.TrimSpace(v)
 			}
 		}
@@ -373,27 +391,29 @@ func validParseEndpoint(raw string) bool {
 
 // jsonParseEpisode resolves a parse/jx page URL through the subscription JSON parser.
 func (c *apiClient) jsonParseEpisode(ctx context.Context, rawURL, flag, playURL string, parses []boxParse, headers map[string]string) ([]mediaChoice, error) {
-	rule := pickBoxParse(parses, flag, playURL)
-	if rule == nil {
-		return nil, nil
-	}
-	endpoint := parserRequestURL(rule.URL, rawURL)
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	data, err := jsonParseGet(ctx, endpoint, mergeHeaderMaps(rule.Headers, nil))
-	if err != nil {
-		return nil, nil
-	}
-	reply, ok := decodePlayback(data)
-	if !ok {
-		return nil, nil
-	}
-	if !reply.needsParse {
+	var share error
+	for _, rule := range playbackParsers(parses, flag, playURL) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		data, err := jsonParseGet(ctx, parserRequestURL(rule.URL, rawURL), mergeHeaderMaps(rule.Headers, nil))
+		if err != nil {
+			continue
+		}
+		reply, ok := decodePlayback(data)
+		if !ok || reply.needsParse {
+			continue
+		}
 		if choices := reply.directChoices(headers, true); len(choices) > 0 {
 			return choices, nil
 		}
+		if share == nil {
+			share = reply.shareError()
+		}
 	}
-	return nil, reply.shareError()
+	return nil, share
 }
 
 // TVBox parsers may supply a complete query prefix including the

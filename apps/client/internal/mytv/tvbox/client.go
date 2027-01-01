@@ -1317,12 +1317,7 @@ func ucGuestHeaders(raw string, headers map[string]string) map[string]string {
 // real direct media URL and headers, strips TVBox inline @Header= suffixes, and
 // percent-encodes unsafe path/query bytes.
 func (c *Client) resolvePlayStreamURL(ctx context.Context, rawURL string, baseHeaders map[string]string) (string, map[string]string, error) {
-	u := unwrapLocalProxyURL(strings.TrimSpace(rawURL))
-	if link, hdrs, ok := goProxyLink(u); ok && !c.companion().runsGoProxy() {
-		return safeMediaURL(link), hdrs, nil
-	}
-	u, inline := splitTVBoxImageURL(u)
-	hdrs := inline
+	u, hdrs := splitPlayStream(rawURL, c)
 	if isDwnzControlURL(u) {
 		reqHdrs := mergeHeaders(baseHeaders, hdrs)
 		resolved, extra, err := c.fetchDwnzControl(ctx, u, reqHdrs)
@@ -1335,6 +1330,26 @@ func (c *Client) resolvePlayStreamURL(ctx context.Context, rawURL string, baseHe
 		}
 	}
 	return safeMediaURL(u), hdrs, nil
+}
+
+// Decode the wrapper without contacting its advertised port. The managed
+// player and the regular client must agree on the actual CDN and headers.
+func splitPlayStream(raw string, client *Client) (string, map[string]string) {
+	u := unwrapLocalProxyURL(strings.TrimSpace(raw))
+	var headers map[string]string
+	if link, h, ok := goProxyLink(u); ok {
+		if client != nil && client.companion().runsGoProxy() {
+			return u, nil
+		}
+		u, headers = link, h
+	}
+	if strings.Contains(u, "###TS:") && strings.Contains(u, "@Headers=") {
+		if target, extra := parseDwnzControlPayload(u); target != "" {
+			return target, mergeHeaders(headers, extra)
+		}
+	}
+	u, inline := splitTVBoxImageURL(u)
+	return u, mergeHeaders(headers, inline)
 }
 
 func isDwnzControlURL(raw string) bool {

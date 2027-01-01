@@ -1,3 +1,4 @@
+// Adapted from MyDouyin ce63a428cf4f app/tv_player.go (Apache-2.0). See internal/mytv/NOTICE.
 package main
 
 import (
@@ -56,13 +57,18 @@ func uniqueVODEpisode(route tvbox.PlayRoute, key string) (tvbox.Episode, bool) {
 	return match, match.URL != ""
 }
 
-func newVODRecovery(st tvbox.State, film *vodFilm, flag string, ep tvbox.Episode, auto bool) *vodRecovery {
+func newVODPrimary(film *vodFilm, flag string, ep tvbox.Episode) *vodRecovery {
 	primary := vodLine{film.hit.source, film.detail.Vod.ID, flag, ep}
-	r := &vodRecovery{state: st, original: film.hit, auto: auto, lines: []vodLine{primary}, seen: map[string]bool{}}
-	if !auto || ep.GeneratedName {
+	return &vodRecovery{original: film.hit, lines: []vodLine{primary}, seen: map[string]bool{}}
+}
+
+func newVODRecovery(st tvbox.State, film *vodFilm, flag string, ep tvbox.Episode, auto bool) *vodRecovery {
+	r := newVODPrimary(film, flag, ep)
+	r.state, r.auto = st, auto
+	if ep.GeneratedName || !auto && !tvOriginalQuality(flag) {
 		return r
 	}
-	for _, route := range film.detail.Routes {
+	for i, route := range film.detail.Routes {
 		if route.Flag != flag {
 			continue
 		}
@@ -70,9 +76,9 @@ func newVODRecovery(st tvbox.State, film *vodFilm, flag string, ep tvbox.Episode
 			r.requested = ep
 			_, _, _, series := film.lookupTitle()
 			r.movie = !series && len(route.Episodes) == 1
-			r.addRoutes(film, flag)
-			if identifiable(film.hit.item) && film.hit.source.page.site.Changeable != 0 {
-				r.hits = film.alternatives
+			r.addRoutes(film, i)
+			if auto && identifiable(film.hit.item) && film.hit.source.page.site.Changeable != 0 {
+				r.queueSources(film.alternatives)
 				r.search = film.alternatives == nil
 			}
 			break
@@ -81,33 +87,81 @@ func newVODRecovery(st tvbox.State, film *vodFilm, flag string, ep tvbox.Episode
 	return r
 }
 
-func (r *vodRecovery) addRoutes(film *vodFilm, skip string) {
+// A paired transcode belongs to the original-quality attempt even when
+// automatic switching is off. Continue rotation from the last attempted line.
+func (r *vodRecovery) addRoutes(film *vodFilm, current int) {
 	routes := film.detail.Routes
 	if len(routes) == 0 {
 		return
 	}
-	first := tvbox.PickDefaultRoute(routes, "")
-	transcode := preferredTranscode(routes, skip, r.requested, r.movie)
-	add := func(route tvbox.PlayRoute) {
-		if route.Flag != skip {
-			if ep, ok := matchingVODEpisode(r.requested, route, r.movie); ok {
-				r.lines = append(r.lines, vodLine{film.hit.source, film.detail.Vod.ID, route.Flag, ep})
+	// Anchor every match to the selection. An intermediate seasonless label
+	// must not allow a later jump to another season.
+	matches := make([]tvbox.Episode, len(routes))
+	seen := make(map[[2]string]bool)
+	if current >= 0 {
+		seen[[2]string{routes[current].Flag, r.requested.URL}] = true
+	}
+	for i, route := range routes {
+		if i == current || !r.auto && !tvTranscodeRoute(route.Flag) {
+			continue
+		}
+		if ep, ok := matchingVODEpisode(r.requested, route, r.movie); ok {
+			key := [2]string{route.Flag, ep.URL}
+			if !seen[key] {
+				seen[key], matches[i] = true, ep
 			}
 		}
 	}
-	if transcode >= 0 {
-		add(routes[transcode])
+	add := func(i int) {
+		r.lines = append(r.lines, vodLine{film.hit.source, film.detail.Vod.ID, routes[i].Flag, matches[i]})
+		matches[i] = tvbox.Episode{}
+		current = i
 	}
-	// A regular source may have only transcode backups. Restrict group matching
-	// to original-quality failures, where a different drive is not a counterpart.
-	original := tvOriginalRoute.MatchString(skip) && !tvTranscodeRoute(skip)
-	if !original || !tvTranscodeRoute(routes[first].Flag) {
-		add(routes[first])
-	}
-	for i, route := range routes[:min(16, len(routes))] {
-		if i != first && (!original || !tvTranscodeRoute(route.Flag)) {
-			add(route)
+	if current < 0 { // Newly opened backup site.
+		current = tvbox.PickDefaultRoute(routes, "")
+		if matches[current].URL != "" {
+			add(current)
 		}
+	}
+	for {
+		next := preferredTranscode(routes, routes[current].Flag, matches)
+		if next < 0 && r.auto {
+			for off := 1; off < len(routes); off++ {
+				i := (current + off) % len(routes)
+				if matches[i].URL != "" && !tvTranscodeRoute(routes[i].Flag) {
+					next = i
+					break
+				}
+			}
+		}
+		if next < 0 {
+			return
+		}
+		add(next)
+	}
+}
+
+const vodRecoverySiteLimit = 4 // includes the selected site
+
+func (r *vodRecovery) queueSources(hits []vodHit) {
+	key := func(h vodHit) [2]string { return [2]string{h.source.sel.sub.ID, h.source.page.site.Key} }
+	original := key(r.original)
+	start := 0
+	for i, h := range hits {
+		if key(h) == original && h.item.ID == r.original.item.ID {
+			start = i + 1
+			break
+		}
+	}
+	seen := map[[2]string]bool{original: true}
+	for off := 0; off < len(hits) && len(seen) < vodRecoverySiteLimit; off++ {
+		h := hits[(start+off)%len(hits)]
+		k := key(h)
+		if seen[k] || h.source.page.site.Changeable == 0 || !compatibleTitle(r.original.item, h.item) {
+			continue
+		}
+		seen[k] = true
+		r.hits = append(r.hits, h)
 	}
 }
 
@@ -118,18 +172,15 @@ func (r *vodRecovery) otherSource(ctx context.Context, p vodProfile) bool {
 		if err != nil {
 			return false
 		}
+		var hits []vodHit
 		for _, g := range result.groups {
-			r.hits = append(r.hits, result.hits(g)...)
+			hits = append(hits, result.hits(g)...)
 		}
+		r.queueSources(hits)
 	}
-	for len(r.hits) > 0 && ctx.Err() == nil && r.attempts < 8 {
+	for len(r.hits) > 0 && ctx.Err() == nil {
 		h := r.hits[0]
 		r.hits = r.hits[1:]
-		a, b := r.original.source, h.source
-		sameSite := a.sel.sub.ID == b.sel.sub.ID && a.page.site.Key == b.page.site.Key
-		if sameSite || b.page.site.Changeable == 0 || !compatibleTitle(r.original.item, h.item) {
-			continue
-		}
 		r.attempts++
 		request, cancel := context.WithTimeout(ctx, androidSourceTimeout)
 		film, err := p.film(request, h)
@@ -137,7 +188,7 @@ func (r *vodRecovery) otherSource(ctx context.Context, p vodProfile) bool {
 		if err != nil || !sameAndroidTitle(r.original.item, film.hit.item) {
 			continue
 		}
-		r.addRoutes(film, "")
+		r.addRoutes(film, -1)
 		if len(r.lines) > 0 {
 			return true
 		}
@@ -147,6 +198,12 @@ func (r *vodRecovery) otherSource(ctx context.Context, p vodProfile) bool {
 
 func (r *vodRecovery) next(ctx context.Context, p vodProfile, base string) (*libraryPlayback, error) {
 	var last error
+	// After a player failure prefer the matching transcode over another
+	// quality from the failed original. A resolver still exhausts its own
+	// parsers normally when no playable URL was returned in the first place.
+	if r.resolver != nil && len(r.lines) > 0 && tvTranscodeRoute(r.lines[0].flag) && tvOriginalQuality(r.current.flag) {
+		r.resolver = nil
+	}
 	for ctx.Err() == nil {
 		if r.resolver == nil {
 			if len(r.lines) == 0 && !r.otherSource(ctx, p) {

@@ -93,5 +93,10 @@ android {
 }
 
 dependencies {
+    // The companion must validate every HLS request, including keys and segments.
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     add("geckoImplementation", "org.mozilla.geckoview:geckoview:$geckoViewVersion")
 }

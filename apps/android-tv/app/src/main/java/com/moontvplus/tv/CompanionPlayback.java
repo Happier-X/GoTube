@@ -3,6 +3,9 @@ package com.moontvplus.tv;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayDeque;
+import java.util.HashSet;
+
 /** Decisions shared by the remote controls, automatic advance and resume UI. */
 final class CompanionPlayback {
     static int adjacent(JSONArray list, int index, int direction) {
@@ -32,8 +35,44 @@ final class CompanionPlayback {
         return found;
     }
 
+    // The companion matched these IDs against the full route lists. Freeze
+    // the original queue so a fallback cannot send us back to the first line.
+    static ArrayDeque<Integer> alternates(JSONArray list, int index) {
+        ArrayDeque<Integer> out = new ArrayDeque<>();
+        JSONObject from = list.optJSONObject(index);
+        if (from == null || from.optInt("route") <= 0) return out;
+        JSONArray ids = from.optJSONArray("alternates");
+        HashSet<Integer> routes = new HashSet<>();
+        routes.add(from.optInt("route"));
+        for (int i = 0; ids != null && i < Math.min(8, ids.length()); i++) {
+            String id = ids.optString(i);
+            if (id.isEmpty() || id.equals(from.optString("id"))) continue;
+            for (int j = 0; j < list.length(); j++) {
+                JSONObject row = list.optJSONObject(j);
+                if (row != null && id.equals(row.optString("id")) && row.optInt("route") > 0
+                        && routes.add(row.optInt("route"))) {
+                    out.add(j);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    static boolean finished(JSONObject progress) {
+        if (progress == null) return false;
+        int duration = progress.optInt("duration"), position = progress.optInt("position");
+        return progress.optBoolean("finished") || (duration > 0 && position > 0 && position >= duration - 1);
+    }
+
+    static int resumeSeconds(JSONObject progress) {
+        if (progress == null || finished(progress)) return 0;
+        int position = progress.optInt("position"), duration = progress.optInt("duration");
+        return position > 0 && (duration == 0 || position < duration - 15) ? position : 0;
+    }
+
     static int startSeconds(int resume, int intro, int duration) {
-        if (resume > 0) return resume < duration ? resume : 0;
+        if (resume > 0 && resume <= 604800) return duration <= 0 || resume < duration ? resume : 0;
         return intro > 0 && intro <= 600 && duration > intro + 15 ? intro : 0;
     }
 

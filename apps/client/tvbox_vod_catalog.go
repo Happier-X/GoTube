@@ -167,6 +167,25 @@ func (m *vodManager) catalog(sel *vodSelection) {
 	})
 }
 
+// Carry a manual seek (including zero) across decoder replacement. Keep it
+// out of history until the new decoder confirms it. A distinct callback per
+// player lets the caller reject delayed failures from the previous player.
+func (c *androidPlayback) vodRecoveryHooks(fail func(string, bool)) *androidRecoveryHooks {
+	h := &androidRecoveryHooks{warm: func() {}, quiet: func() {}, watch: func(time.Time) {}, fail: fail}
+	if old := c.recovery; old != nil {
+		h.pendingSeek, h.manualTarget, h.manualDuration = old.pendingSeek, old.manualTarget, old.manualDuration
+	}
+	c.recovery = h
+	return h
+}
+
+func (c androidPlayback) vodRetryPosition() time.Duration {
+	if c.recovery != nil && c.recovery.pendingSeek != nil {
+		return max(0, *c.recovery.pendingSeek)
+	}
+	return max(0, c.quality.position)
+}
+
 func (m *vodManager) filmPage(entry *vodPageEntry) {
 	t := m.task
 	detail := ui.NewSignal[*vodFilm](nil)
@@ -200,13 +219,14 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 	advance := func(start func() *vodRecovery) {
 		base := t.a.api.base
 		session := recovery
-		requested, at := cursor, resume
+		requested, at := cursor, controls.vodRetryPosition()
 		m.run(androidRecoveryLimit, func(ctx context.Context) (func(), error) {
 			if start != nil {
 				session = start()
 			}
 			v, err := session.next(ctx, m.profile, base)
-			if request := newVODDriveRetry(requested, at, err); request != nil {
+			if request := newVODDriveRetry(requested, int64(at/time.Second), err); request != nil {
+				request.at = at
 				return func() {
 					if ctx.Err() != context.Canceled && requested == cursor {
 						login.Set(request)
@@ -215,7 +235,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 				}, nil
 			}
 			return func() {
-				if ctx.Err() == nil {
+				if ctx.Err() == nil && requested == cursor {
 					recovery = session
 					t.status.Set("")
 					video.Set(v)
@@ -370,20 +390,27 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					}
 					chrome.canAdvance = func() bool { return !t.busy.Get() }
 				}
-				if recovery.auto || newVODDriveRetry(cursor, resume, errVODExhausted) != nil {
-					chrome.recovery = &androidRecoveryHooks{warm: func() {}, quiet: func() {}, watch: func(time.Time) {}, fail: func(_ string, eligible bool) {
-						if !eligible || video.Peek() != v || t.busy.Peek() || t.ctx.Err() != nil {
+				canSwitch := recovery.auto || len(recovery.lines) > 0
+				var loginErr error = errVODExhausted
+				if recovery.share.link != "" {
+					loginErr = recovery.share
+				}
+				loginRetry := newVODDriveRetry(cursor, resume, loginErr)
+				if canSwitch || loginRetry != nil || controls.recovery != nil {
+					chrome.recovery = controls.vodRecoveryHooks(func(_ string, eligible bool) {
+						if !eligible || !active() || cast.target.Peek().ControlURL != "" || !canSwitch && loginRetry == nil {
 							return
 						}
 						video.Set(nil)
-						if !recovery.auto {
-							login.Set(newVODDriveRetry(cursor, resume, errVODExhausted))
+						if !canSwitch {
+							loginRetry.at = chrome.vodRetryPosition()
+							login.Set(loginRetry)
 							t.status.Set("本集播放失败，可登录网盘后重试")
 							return
 						}
 						advance(nil)
 						t.status.Set("播放失败，正在尝试其他地址或同集片源…")
-					}}
+					})
 				}
 				ai := t.a.newVODAI(aiOptions, chrome.subtitles)
 				save := func(state videoState) {
@@ -484,8 +511,12 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 						}
 						title := strings.TrimSpace(lookup.Title + " · " + watchText(playing.episode().Name))
 						t.a.castPanel(castSource, title, cast.target, cast, chrome.quality)
-						if runtime.GOOS == "windows" && len(v.headers) == 0 {
-							t.a.externalPlayers(selected.Peek(), v.title)
+						if runtime.GOOS == "windows" {
+							if len(v.headers) == 0 {
+								t.a.externalPlayers(selected.Get(), v.title)
+							} else {
+								t.a.externalHeaderPlayers(v, prefs, chrome.quality)
+							}
 						}
 					})
 				}

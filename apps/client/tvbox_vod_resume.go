@@ -47,12 +47,12 @@ func watchFinished(h tvbox.HistoryEntry) bool {
 // An explicit episode label survives a reordered list or an expired signed URL.
 // For generated or repeated labels use the exact original item only.
 func restoreVOD(d *vodFilm, h tvbox.HistoryEntry) (vodCursor, bool) {
-	ref := d.bookmark()
-	if ref.VodID == "" || ref.VodID != h.VodID || ref.SiteKey != h.SiteKey || h.Title != ref.Title || h.EpisodeIdx < 0 {
+	if !matchesVODHistory(d.bookmark(), h) {
 		return vodCursor{}, false
 	}
 	routes := d.detail.Routes
 	preferred := tvbox.PickDefaultRoute(routes, h.RouteFlag)
+	key := vodLabel(tvbox.Episode{Name: h.EpisodeName})
 	for pass := 0; pass <= len(routes); pass++ {
 		i := pass - 1
 		if pass == 0 {
@@ -70,12 +70,16 @@ func restoreVOD(d *vodFilm, h tvbox.HistoryEntry) (vodCursor, bool) {
 				return vodCursor{d, i, h.EpisodeIdx}, true
 			}
 		}
-		if h.EpisodeName == "" {
+		if key == "" {
 			continue
 		}
-		key := vodLabel(tvbox.Episode{Name: h.EpisodeName})
 		if ep, ok := uniqueVODEpisode(r, key); ok {
 			return vodCursor{d, i, slices.Index(r.Episodes, ep)}, true
+		}
+		// An ambiguous original route cannot be disambiguated by a backup
+		// that happens to list only one of the identically named episodes.
+		if r.Flag == h.RouteFlag && slices.ContainsFunc(r.Episodes, func(ep tvbox.Episode) bool { return vodLabel(ep) == key }) {
+			return vodCursor{}, false
 		}
 	}
 	return vodCursor{}, false
@@ -93,8 +97,11 @@ func (c vodCursor) checkpoint(quality string) tvbox.HistoryEntry {
 	ref := c.film.bookmark()
 	ep := c.episode()
 	h := tvbox.HistoryEntry{SubscriptionID: ref.SubscriptionID, Depot: ref.Depot, SiteKey: ref.SiteKey, SiteName: ref.SiteName, VodID: ref.VodID, Title: ref.Title, RouteFlag: watchText(c.line().Flag), EpisodeIdx: c.index, EpisodeKey: phoneKey(ep.Name, ep.URL), Quality: watchText(quality)}
-	if !ep.GeneratedName {
-		h.EpisodeName = watchText(ep.Name)
+	if key := vodLabel(ep); key != "" {
+		name := watchText(ep.Name)
+		if _, unique := uniqueVODEpisode(c.line(), key); unique && vodLabel(tvbox.Episode{Name: name}) == key {
+			h.EpisodeName = name
+		}
 	}
 	return h
 }
@@ -119,13 +126,23 @@ func (r *vodRecorder) advance(v videoState, auto, hasNext bool) bool {
 // and player cleanup. The last cleanup event may repeat the same checkpoint.
 func (r *vodRecorder) record(v videoState, now time.Time) bool {
 	h := &r.entry
-	if r.store == nil || h.VodID == "" || !v.Ready || v.Live || v.PositionMS < 0 || v.PositionMS == 0 && !v.Ended && !v.Checkpoint {
+	if r.store == nil || h.VodID == "" || !v.Ready || v.Live || v.PositionMS < 0 {
 		return false
 	}
-	if !v.Ended && !v.Checkpoint && !h.UpdatedAt.IsZero() && now.Sub(h.UpdatedAt) < 5*time.Second {
+	// A player disposed before its first seek must not clear an existing
+	// resume point. Still honor a seek to zero after playback has started.
+	if !v.Ended && v.PositionMS == 0 && (!v.Checkpoint || h.UpdatedAt.IsZero() || h.Finished) {
+		return false
+	}
+	if !v.Ended && !h.Finished && !v.Checkpoint && !h.UpdatedAt.IsZero() && now.Sub(h.UpdatedAt) < 5*time.Second {
 		return false
 	}
 	pos, dur := time.Duration(v.PositionMS)*time.Millisecond, time.Duration(v.DurationMS)*time.Millisecond
+	if v.Ended && dur <= 0 {
+		// Some players clear both counters before publishing the end event.
+		dur = h.Duration
+		pos = max(pos, h.Position)
+	}
 	if dur > 0 && (v.Ended || pos > dur) {
 		pos = dur
 	}

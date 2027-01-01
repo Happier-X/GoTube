@@ -325,3 +325,59 @@ func TestVODWatchUI(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 }
+
+func TestVODWatchRejectsMismatchedHistory(t *testing.T) {
+	d := watchFilm()
+	c := vodCursor{d, 0, 0}
+	for _, change := range []func(*tvbox.HistoryEntry){
+		func(h *tvbox.HistoryEntry) { h.SubscriptionID = "two" },
+		func(h *tvbox.HistoryEntry) { h.Depot = "https://lists.example/other" },
+		func(h *tvbox.HistoryEntry) { h.Title = "另一部" },
+		func(h *tvbox.HistoryEntry) { h.EpisodeIdx = -1 },
+	} {
+		h := c.checkpoint("原画")
+		change(&h)
+		m := vodManager{watch: tvbox.NewStore("")}
+		if err := m.watch.SaveHistory(h); err != nil {
+			t.Fatal(err)
+		}
+		if saved, ok := m.history(d.bookmark()); ok || saved != (tvbox.HistoryEntry{}) {
+			t.Fatal("wrong route or quality", saved)
+		}
+		if _, ok := restoreVOD(d, h); ok {
+			t.Fatal("restored unrelated history", h)
+		}
+	}
+}
+
+func TestVODWatchFinishedButtons(t *testing.T) {
+	d := watchFilm()
+	for _, index := range []int{1, 2} {
+		c := vodCursor{d, 0, index}
+		h := c.checkpoint("")
+		h.Finished = true
+		m := vodManager{watch: tvbox.NewStore(""), revision: ui.NewSignal(0), task: mobileTask{busy: ui.NewSignal(false)}}
+		if err := m.watch.SaveHistory(h); err != nil {
+			t.Fatal(err)
+		}
+		var target vodCursor
+		tt := newTestUI(t, func() {
+			ui.Column().Children(func() {
+				m.resumeButtons(d, func(chosen vodCursor, at time.Duration) {
+					target = chosen
+					if at != 0 {
+						t.Error("resumed at the end")
+					}
+				})
+			})
+		}, 430, 600)
+		defer tt.Close()
+		if index == 1 {
+			if tt.Click("播放下一集 · 第3集") != nil || target.index != 2 || tt.Click("从头播放 · 第2集") != nil || target != c {
+				t.Fatal(tt.Texts())
+			}
+		} else if tt.Click("重新播放 · 第3集") != nil || target != c {
+			t.Fatal(tt.Texts())
+		}
+	}
+}
