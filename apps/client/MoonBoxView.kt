@@ -95,6 +95,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     private var output: Surface? = null
     fun setOutput(target: Surface?) {
         if (closed) return
+        // MoonRender releases its temporary direct Surface after reconnecting.
         output = target
         decoder.setVideoSurface(target)
         watchPicture()
@@ -164,7 +165,8 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         old.release()
         decoder = buildDecoder()
         decoder.addListener(this)
-        decoder.setVideoSurface(output?.takeIf { it.isValid })
+        if (output?.isValid == false) output = surface?.takeIf { it.isValid }
+        decoder.setVideoSurface(output)
         decoder.trackSelectionParameters = tracks
         decoder.playbackParameters = params
         decoder.setMediaItem(item, position)
