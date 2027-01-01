@@ -9,6 +9,45 @@ afterEach(() => {
   global.fetch = original;
 });
 const ok = (value: unknown) => ({ ok: true, json: async () => value });
+it('adds a whole configuration in one step with optional name and UA', async () => {
+  const text = '{"sites":[{"api":"https://video.example/api"}]}';
+  const call = jest
+    .fn()
+    .mockResolvedValueOnce(
+      ok({ version: 'v', rows: [{ key: 'movie' }], folders: [] })
+    )
+    .mockResolvedValueOnce(ok({}));
+  global.fetch = call;
+  render(<TVBoxPanel refresh={jest.fn()} />);
+  const input = screen.getByLabelText('TVBox 订阅地址');
+  expect(input.tagName).toBe('TEXTAREA');
+  fireEvent.change(screen.getByLabelText('订阅名称'), {
+    target: { value: ' 我的订阅 ' },
+  });
+  fireEvent.change(screen.getByLabelText('自定义 User-Agent'), {
+    target: { value: 'Box/1' },
+  });
+  fireEvent.change(input, { target: { value: text } });
+  fireEvent.click(screen.getByText('添加订阅'));
+  await screen.findByText('已添加 1 个片源');
+  expect(JSON.parse(call.mock.calls[0][1].body)).toMatchObject({
+    action: 'preview',
+    text,
+    name: '我的订阅',
+    ua: 'Box/1',
+  });
+  expect(JSON.parse(call.mock.calls[1][1].body)).toMatchObject({
+    action: 'import',
+    text,
+    keys: ['movie'],
+    auto: false,
+    ua: 'Box/1',
+    name: '我的订阅',
+  });
+  expect(input).toHaveValue('');
+  expect(screen.getByLabelText('订阅名称')).toHaveValue('');
+  expect(screen.getByLabelText('自定义 User-Agent')).toHaveValue('');
+});
 function open(call: jest.Mock) {
   global.fetch = call;
   render(<TVBoxPanel refresh={jest.fn()} />);

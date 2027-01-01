@@ -1,7 +1,7 @@
 import type { AdminConfig } from '@/lib/admin.types';
 import { getConfig, setCachedConfig } from '@/lib/config';
 import { db } from '@/lib/db';
-import { localBox } from '@/lib/tvbox';
+import { localBox, pastedBox } from '@/lib/tvbox';
 import { loadBox, mergeBox } from './box-config';
 
 export async function saveBoxConfig(cfg: AdminConfig) {
@@ -30,11 +30,15 @@ export async function saveBoxConfig(cfg: AdminConfig) {
 }
 
 export async function refreshBox(url: string, scheduled = false) {
-  if (url === localBox) return;
-  const preview = await loadBox(url).catch(() => null);
+  if (url === localBox || pastedBox(url)) return;
+  const saved = (await getConfig()).TVBoxSubscriptions?.find(
+    (s) => s.url === url
+  );
+  if (!saved || (scheduled && !saved.auto)) return;
+  const preview = await loadBox(url, saved.ua).catch(() => null);
   const cfg = await getConfig();
   const sub = cfg.TVBoxSubscriptions?.find((s) => s.url === url);
-  if (!sub || (scheduled && !sub.auto)) return;
+  if (!sub || sub.ua !== saved.ua || (scheduled && !sub.auto)) return;
   let next;
   try {
     if (!preview) throw new Error();

@@ -11,21 +11,32 @@ import {
 export async function prepareSubscription(
   address: string,
   subs: BoxSubscription[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  options: { name?: string; ua?: string } = {}
 ) {
-  const queue = [address.trim()];
+  const input = address.trim();
+  if (!input) throw new Error('请粘贴订阅链接或配置');
+  const inline = /[\r\n]/.test(input) || !/^https?:\/\//i.test(input);
+  const queue = [inline ? '' : input];
   const seen = new Set<string>();
   let problem = '没有找到可用片源，请检查订阅地址或使用手动设置。';
   // Bound traversal even when a multi-repository feed points back to itself.
   while (queue.length && seen.size < 8) {
     if (signal.aborted) throw new Error('已取消');
     const next = queue.shift();
-    if (!next) continue;
-    const target = new URL(next);
-    if (!['http:', 'https:'].includes(target.protocol))
-      throw new Error('请填写 HTTP 或 HTTPS 订阅地址');
-    target.hash = '';
-    const url = target.href;
+    if (next === undefined || (!next && seen.size > 0)) continue;
+    let url = '';
+    if (next) {
+      try {
+        const target = new URL(next);
+        if (!['http:', 'https:'].includes(target.protocol)) throw new Error();
+        target.hash = '';
+        url = target.href;
+      } catch {
+        throw new Error('请粘贴 HTTP 或 HTTPS 订阅链接，或完整的 TVBox 配置');
+      }
+    }
+    const source = { url, ...options, ...(!url && { text: input }) };
     if (seen.has(url)) continue;
     seen.add(url);
     const existing = subs.find((s) => s.url === url);
@@ -36,11 +47,11 @@ export async function prepareSubscription(
         Accept: 'application/x-ndjson',
       },
       signal,
-      body: JSON.stringify({ action: 'preview', url }),
+      body: JSON.stringify({ action: 'preview', ...source }),
     });
     if (!response.ok) {
       problem = (await response.json()).error || '无法读取订阅，请检查地址。';
-      if (response.status === 400) continue;
+      if (response.status === 400 && url) continue;
       throw new Error(problem);
     }
     const { snapshot, follow } = await readPreview(response);
@@ -81,9 +92,9 @@ export async function prepareSubscription(
       .map((row) => row.key);
     if (keys.length) {
       return {
-        url,
+        ...source,
         keys,
-        auto: existing?.auto ?? true,
+        auto: !!url && (existing?.auto ?? true),
         version: snapshot.version,
         pins: Object.fromEntries(pins),
         skipped: incompatible + candidates.length - keys.length,

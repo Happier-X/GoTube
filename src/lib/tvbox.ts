@@ -34,6 +34,8 @@ export type BoxParseRule = {
 export const phoneApi = 'https://mobile.tvbox.invalid/';
 // Internal identifier only. This subscription never makes a network request.
 export const localBox = 'local:legacy';
+export const pastedBox = (url: string) =>
+  /^local:paste:[a-f0-9]{64}$/.test(url);
 
 export type BoxRow = {
   key: string;
@@ -54,6 +56,9 @@ export type BoxPreview = {
 };
 export type BoxSubscription = {
   url: string;
+  name?: string;
+  ua?: string;
+  playlist?: string;
   keys: string[];
   auto: boolean;
   checked: string;

@@ -4,6 +4,7 @@ import type { AdminConfig } from '@/lib/admin.types';
 import { getConfig } from '@/lib/config';
 import { db } from '@/lib/db';
 import { boxResponse, publicHttp, readBox } from '@/lib/server/box-http';
+import { pastedBox } from '@/lib/tvbox';
 import { findActiveSource } from '@/lib/tvbox-policy';
 
 const defaultUA = 'AptvPlayer/1.4.10';
@@ -96,10 +97,17 @@ export async function refreshLiveChannels(
 ): Promise<number> {
   const identity = liveIdentity(liveInfo);
   const ua = liveInfo.ua || defaultUA;
-  const { text: data } = await readBox(liveInfo.url, {
-    ua,
-    limit: 5 * 1024 * 1024,
-  });
+  const data = pastedBox(liveInfo.url)
+    ? (await getConfig()).TVBoxSubscriptions?.find(
+        (sub) => sub.url === liveInfo.url && sub.keys.includes(liveInfo.key)
+      )?.playlist
+    : (
+        await readBox(liveInfo.url, {
+          ua,
+          limit: 5 * 1024 * 1024,
+        })
+      ).text;
+  if (!data) throw new Error('直播列表为空或已删除');
   const result = isM3UContent(data)
     ? parseM3U(liveInfo.key, data)
     : parseTxtLive(liveInfo.key, data);

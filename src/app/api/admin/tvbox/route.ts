@@ -11,10 +11,11 @@ import {
   mergeBox,
 } from '@/lib/server/box-config';
 import { publicHttp } from '@/lib/server/box-http';
+import { pastedSubscription } from '@/lib/server/box-paste';
 import { inspectPhonePlugins, streamBoxPreview } from '@/lib/server/box-plugin';
 import { refreshBox, saveBoxConfig } from '@/lib/server/box-subscription';
 import { checkBoxRow } from '@/lib/server/box-vod';
-import { localBox, phoneApi } from '@/lib/tvbox';
+import { localBox, pastedBox, phoneApi } from '@/lib/tvbox';
 
 export const runtime = 'nodejs';
 
@@ -32,19 +33,53 @@ export async function POST(request: NextRequest) {
     const {
       action,
       url: raw,
+      text,
+      name,
+      ua,
       auto,
       keys,
       version,
       pins,
       rowKey,
     } = await request.json();
-    const local = raw === localBox;
-    const url = local ? localBox : publicHttp(raw);
+    if (
+      name !== undefined &&
+      (typeof name !== 'string' || name.length > 120 || /[\r\n]/.test(name))
+    )
+      throw new Error('名称不能超过 120 个字符');
+    if (
+      ua !== undefined &&
+      (typeof ua !== 'string' || !/^[\x20-\x7e]{1,256}$/.test(ua))
+    )
+      throw new Error('User-Agent 仅支持最多 256 个可打印英文字符');
+    const options = {
+      ...(name?.trim() && { name: name.trim() }),
+      ...(ua?.trim() && { ua: ua.trim() }),
+    };
+    const paste =
+      text === undefined ? undefined : pastedSubscription(text, options.name);
+    if (paste && !['preview', 'import'].includes(action))
+      throw new Error('粘贴配置仅支持添加');
+    const local = !paste && raw === localBox;
+    const url =
+      paste?.url ??
+      (local
+        ? localBox
+        : action === 'remove' && typeof raw === 'string' && pastedBox(raw)
+        ? raw
+        : publicHttp(raw));
     if (!url) throw new Error('请输入有效的公网 HTTP 或 HTTPS 订阅地址');
     if (local && !['preview', 'check', 'import', 'remove'].includes(action))
       throw new Error('本地列表不支持远程更新');
     if (['preview', 'import', 'check', 'inspect'].includes(action)) {
-      const remote = local ? undefined : await loadBox(url);
+      const savedUA =
+        !local && !paste && !options.ua
+          ? (await getConfig()).TVBoxSubscriptions?.find((s) => s.url === url)
+              ?.ua
+          : undefined;
+      const remote = local
+        ? undefined
+        : paste?.preview ?? (await loadBox(url, options.ua || savedUA));
       const cfg = await getConfig();
       const preview = markDuplicates(remote ?? localPreview(cfg), cfg, url);
       const digest = createHash('sha256')
@@ -98,7 +133,13 @@ export async function POST(request: NextRequest) {
       }
       const approved = approvePhoneRows(preview, keys, pins);
       await saveBoxConfig(
-        mergeBox(cfg, url, preview, keys, auto === true, false, approved)
+        mergeBox(cfg, url, preview, keys, auto === true, false, approved, {
+          ...(paste && {
+            name: preview.rows.find((row) => keys.includes(row.key))?.name,
+          }),
+          ...options,
+          ...(paste?.playlist && { playlist: paste.playlist }),
+        })
       );
     } else {
       const cfg = await getConfig();

@@ -8,6 +8,7 @@ import {
   BoxPreview,
   BoxRow,
   localBox,
+  pastedBox,
   phoneApi,
   PhoneSpider,
 } from '@/lib/tvbox';
@@ -286,8 +287,8 @@ export function parseBox(
   return { folders, rows, ...(parses.length ? { parses } : {}) };
 }
 
-export async function loadBox(url: string) {
-  const result = await readBox(url);
+export async function loadBox(url: string, ua?: string) {
+  const result = await readBox(url, { ua });
   return parseBox(result.text, result.url, url);
 }
 
@@ -448,7 +449,8 @@ export function mergeBox(
   keys: string[],
   auto: boolean,
   refresh = false,
-  approved: Record<string, PhoneSpider> = {}
+  approved: Record<string, PhoneSpider> = {},
+  options: { name?: string; ua?: string; playlist?: string } = {}
 ) {
   const selected = new Set(keys);
   const old = cfg.TVBoxSubscriptions?.find((s) => s.url === url);
@@ -504,7 +506,11 @@ export function mergeBox(
         key,
         name,
         url: row.url,
-        ua: row.ua ?? (row.reuse ? lives[i]?.ua : undefined),
+        ua:
+          options.ua ||
+          old?.ua ||
+          row.ua ||
+          (row.reuse ? lives[i]?.ua : undefined),
         epg: row.epg ?? (row.reuse ? lives[i]?.epg : undefined),
         ...(row.reuse ? { tvboxKey: row.key } : {}),
         from: lives[i]?.from ?? ('custom' as const),
@@ -531,6 +537,9 @@ export function mergeBox(
   if (!accepted.length) throw new Error('未找到可同步的已选源，已保留原配置');
   const freshParses = cleanBoxParses(preview.parses);
   const next = {
+    ...(old?.name && { name: old.name }),
+    ...(old?.ua && { ua: old.ua }),
+    ...options,
     url,
     android: Object.keys(android).length ? android : undefined,
     ...(url !== localBox
@@ -539,7 +548,7 @@ export function mergeBox(
     keys: refresh
       ? keys
       : Array.from(new Set([...(old?.keys || []), ...accepted])),
-    auto: url !== localBox && auto,
+    auto: url !== localBox && !pastedBox(url) && auto,
     checked: new Date().toISOString(),
     problem:
       refresh && accepted.length < keys.length

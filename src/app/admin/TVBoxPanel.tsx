@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { boxNames, BoxRow, BoxSubscription, localBox } from '@/lib/tvbox';
+import {
+  boxNames,
+  BoxRow,
+  BoxSubscription,
+  localBox,
+  pastedBox,
+} from '@/lib/tvbox';
 
 import {
   groupPlugins,
@@ -29,6 +35,8 @@ export default function TVBoxPanel({
   onBusy?: (busy: boolean) => void;
 }) {
   const [url, setUrl] = useState('');
+  const [name, setName] = useState('');
+  const [ua, setUA] = useState('');
   const [manual, setManual] = useState(false);
   const [confirmation, setConfirmation] = useState<QuickSubscription>();
   const local = url === localBox;
@@ -156,7 +164,11 @@ export default function TVBoxPanel({
     setProgress('正在查找可用片源…');
     try {
       const plan =
-        confirmation ?? (await prepareSubscription(url, subs, signal));
+        confirmation ??
+        (await prepareSubscription(url, subs, signal, {
+          ...(name.trim() && { name: name.trim() }),
+          ...(ua.trim() && { ua: ua.trim() }),
+        }));
       if (!confirmation && Object.keys(plan.pins).length) {
         setConfirmation(plan);
         return;
@@ -182,6 +194,8 @@ export default function TVBoxPanel({
       );
       setConfirmation(undefined);
       setUrl('');
+      setName('');
+      setUA('');
       await refresh();
     } catch (err) {
       if (signal.aborted) return;
@@ -376,7 +390,7 @@ export default function TVBoxPanel({
   return (
     <section className='mb-5 rounded-xl border border-white/10 bg-white/[0.025] p-4 text-zinc-100'>
       <div className='flex items-center justify-between gap-2'>
-        <h3 className='font-semibold'>添加 TVBox 订阅</h3>
+        <h3 className='font-semibold'>{manual ? '手动导入' : '添加片源'}</h3>
         <button
           type='button'
           disabled={busy}
@@ -392,11 +406,11 @@ export default function TVBoxPanel({
           {manual ? '返回一键添加' : '手动设置'}
         </button>
       </div>
-      <p className='mt-2 text-sm text-zinc-400'>
-        {manual
-          ? '预览后可自选片源、仓库和更新方式。'
-          : '粘贴订阅地址即可，自动添加可用片源并开启定时更新。'}
-      </p>
+      {manual && (
+        <p className='mt-2 text-sm text-zinc-400'>
+          预览后可自选片源、仓库和更新方式。
+        </p>
+      )}
       {checking && (
         <div className='mt-3 flex items-center justify-between gap-2 text-sm'>
           <span role='status'>{message}</span>
@@ -411,63 +425,123 @@ export default function TVBoxPanel({
       )}
       <fieldset disabled={busy} className='mt-4 min-w-0 space-y-4 text-sm'>
         <form
-          className='flex flex-col gap-2 sm:flex-row'
+          className='flex flex-col gap-2'
           onSubmit={(e) => {
             e.preventDefault();
             if (manual) void request('preview');
             else void addSubscription();
           }}
         >
-          <input
-            type='url'
-            required
-            aria-label='TVBox 订阅地址'
-            placeholder='输入 TVBox 订阅地址'
-            autoComplete='off'
-            value={local ? '' : url}
-            onPaste={(event) => {
-              if (!manual) return;
-              const input = event.currentTarget;
-              if (
-                input.value &&
-                (input.selectionStart !== 0 ||
-                  input.selectionEnd !== input.value.length)
-              )
-                return;
-              const target = event.clipboardData.getData('text/plain').trim();
-              if (!/^https?:\/\/[^\s]+$/i.test(target)) return;
-              try {
-                new URL(target);
-              } catch {
-                return;
-              }
-              event.preventDefault();
-              reset();
-              setUrl(target);
-              void request('preview', target);
-            }}
-            onChange={(e) => {
-              reset();
-              setUrl(e.target.value);
-              setMessage('');
-              setError('');
-            }}
-            className='min-w-0 flex-1 rounded-lg border border-white/15 bg-black/20 px-3 py-2'
-          />
-          <button
-            type='submit'
-            className='rounded-lg bg-red-600 px-4 py-2 font-medium text-white hover:bg-red-500 disabled:opacity-40'
-          >
-            {manual ? '预览订阅' : confirmation ? '信任并添加' : '添加订阅'}
-          </button>
-          {manual && hasLegacy && (
+          {!manual && (
+            <input
+              aria-label='订阅名称'
+              placeholder='名称（可选）'
+              maxLength={120}
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value);
+                setConfirmation(undefined);
+                setError('');
+                setMessage('');
+              }}
+              className='min-w-0 rounded-lg border border-white/15 bg-black/20 px-3 py-2'
+            />
+          )}
+          <div className='flex flex-col gap-2 sm:flex-row sm:items-start'>
+            {!manual ? (
+              <textarea
+                required
+                aria-label='TVBox 订阅地址'
+                placeholder='粘贴订阅链接（http:// 或 https://），也可以粘贴整段配置'
+                autoComplete='off'
+                spellCheck={false}
+                rows={2}
+                value={url}
+                onChange={(e) => {
+                  reset();
+                  setUrl(e.target.value);
+                  setMessage('');
+                  setError('');
+                }}
+                className='min-h-[42px] min-w-0 flex-1 resize-y rounded-lg border border-white/15 bg-black/20 px-3 py-2'
+              />
+            ) : (
+              <input
+                type='url'
+                required
+                aria-label='TVBox 订阅地址'
+                placeholder='输入 TVBox 订阅地址'
+                autoComplete='off'
+                value={local ? '' : url}
+                onPaste={(event) => {
+                  if (!manual) return;
+                  const input = event.currentTarget;
+                  if (
+                    input.value &&
+                    (input.selectionStart !== 0 ||
+                      input.selectionEnd !== input.value.length)
+                  )
+                    return;
+                  const target = event.clipboardData
+                    .getData('text/plain')
+                    .trim();
+                  if (!/^https?:\/\/[^\s]+$/i.test(target)) return;
+                  try {
+                    new URL(target);
+                  } catch {
+                    return;
+                  }
+                  event.preventDefault();
+                  reset();
+                  setUrl(target);
+                  void request('preview', target);
+                }}
+                onChange={(e) => {
+                  reset();
+                  setUrl(e.target.value);
+                  setMessage('');
+                  setError('');
+                }}
+                className='min-w-0 flex-1 rounded-lg border border-white/15 bg-black/20 px-3 py-2'
+              />
+            )}
             <button
-              type='button'
-              className={button}
-              onClick={() => void request('preview', localBox, false)}
+              type='submit'
+              className='rounded-lg bg-red-600 px-4 py-2 font-medium text-white hover:bg-red-500 disabled:opacity-40'
             >
-              迁移旧源
+              {manual
+                ? '预览订阅'
+                : busy
+                ? '添加中…'
+                : confirmation
+                ? '信任并添加'
+                : '添加订阅'}
             </button>
+            {manual && hasLegacy && (
+              <button
+                type='button'
+                className={button}
+                onClick={() => void request('preview', localBox, false)}
+              >
+                迁移旧源
+              </button>
+            )}
+          </div>
+          {!manual && (
+            <input
+              aria-label='自定义 User-Agent'
+              placeholder='自定义 User-Agent（可选，直播源需要时填写）'
+              value={ua}
+              maxLength={256}
+              autoComplete='off'
+              onChange={(e) => {
+                setUA(e.target.value);
+                setConfirmation(undefined);
+                setError('');
+                setMessage('');
+              }}
+              className='min-w-0 rounded-lg border border-white/15 bg-black/20 px-3 py-2'
+            />
           )}
         </form>
         {confirmation && (
@@ -479,7 +553,8 @@ export default function TVBoxPanel({
               </p>
             )}
             <p>
-              此订阅包含手机插件。Android 手机会按需自动运行这些插件，请仅添加信任的订阅。
+              此订阅包含手机插件。Android
+              手机会按需自动运行这些插件，请仅添加信任的订阅。
             </p>
             {Object.values(confirmation.pins).some((pin) => pin.devicePin) && (
               <p className='text-amber-300'>
@@ -581,8 +656,8 @@ export default function TVBoxPanel({
             {phonePins.length > 0 && (
               <div className='space-y-1 text-xs leading-5 text-amber-300'>
                 <p>
-                  确认导入后，Android 设备会按需运行所选的{' '}
-                  {phonePins.length} 个插件。
+                  确认导入后，Android 设备会按需运行所选的 {phonePins.length}{' '}
+                  个插件。
                 </p>
                 <p className='break-all'>
                   {' '}
@@ -809,19 +884,23 @@ export default function TVBoxPanel({
             className='flex flex-wrap items-center gap-2 border-t border-white/10 pt-3'
           >
             <div className='min-w-0 flex-1 basis-48'>
-              <button
-                type='button'
-                className='break-all text-left hover:underline'
-                onClick={() => {
-                  setManual(true);
-                  setConfirmation(undefined);
-                  void request('preview', sub.url);
-                }}
-              >
-                {sub.url === localBox
-                  ? '本地 TVBox 列表'
-                  : sub.url.split('?')[0]}
-              </button>
+              {pastedBox(sub.url) ? (
+                <p className='break-all'>{sub.name || '粘贴的配置'}</p>
+              ) : (
+                <button
+                  type='button'
+                  className='break-all text-left hover:underline'
+                  onClick={() => {
+                    setManual(true);
+                    setConfirmation(undefined);
+                    void request('preview', sub.url);
+                  }}
+                >
+                  {sub.url === localBox
+                    ? '本地 TVBox 列表'
+                    : sub.name || sub.url.split('?')[0]}
+                </button>
+              )}
               <p className='text-xs text-zinc-400'>
                 {sub.keys.length} 个源 ·{' '}
                 {sub.android &&
@@ -835,7 +914,7 @@ export default function TVBoxPanel({
                 <p className='text-xs text-amber-300'>{sub.problem}</p>
               )}
             </div>
-            {sub.url !== localBox && (
+            {sub.url !== localBox && !pastedBox(sub.url) && (
               <>
                 <label>
                   <input
