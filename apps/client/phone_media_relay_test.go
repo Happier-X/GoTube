@@ -328,10 +328,10 @@ func TestPlaybackChoicesBounded(t *testing.T) {
 		t.Fatal(choices)
 	}
 	var urls []string
-	for _, v := range "abcdefghijk" {
+	for _, v := range "abcdefghijklmnopqrstuvwxyz01234567" {
 		urls = append(urls, "https://cdn.example/"+string(v)+".mp4")
 	}
-	if got := playbackURLs([]byte(`["` + strings.Join(urls, `","`) + `"]`)); len(got) != 8 || got[7] != urls[7] {
+	if got := playbackURLs([]byte(`["` + strings.Join(urls, `","`) + `"]`)); strings.Join(got, "|") != strings.Join(urls, "|") {
 		t.Fatal(got)
 	}
 }

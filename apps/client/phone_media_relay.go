@@ -114,7 +114,7 @@ func labeledPlaybackURLs(raw json.RawMessage, labels map[string]string, perStrea
 		return nil
 	}
 	// Missing labels, numeric qualities and empty entries can all shift
-	// the label/URL pairs. Only eligible URLs consume the eight slots.
+	// the label/URL pairs. Keep all unique candidates in the bounded reply.
 	var out []string
 	haveShare := false
 	seen := map[string]bool{}
@@ -188,9 +188,6 @@ func labeledPlaybackURLs(raw json.RawMessage, labels map[string]string, perStrea
 			}
 			if labels != nil && name != "" && !strings.ContainsAny(name, "/:?=&@#") {
 				labels[value] = truncateRunes(normalizeSearchQuery(name), 24)
-			}
-			if len(out) == 8 {
-				break
 			}
 		}
 	}

@@ -167,6 +167,10 @@ func (m *vodManager) commentSource() {
 	})
 }
 func (m *vodManager) commentTools(d *vodComments, q tvbox.OnlineSubQuery, feed string) {
+	m.commentToolsWithFeed(d, q, feed, nil)
+}
+
+func (m *vodManager) commentToolsWithFeed(d *vodComments, q tvbox.OnlineSubQuery, feed string, plugin func(context.Context) (commentBatch, error)) {
 	a := m.task.a
 	open := ui.NewSignal(false)
 	ui.Button(func() string {
@@ -208,6 +212,8 @@ func (m *vodManager) commentTools(d *vodComments, q tvbox.OnlineSubQuery, feed s
 				var err error
 				if slot == vodSiteComments {
 					batch, err = c.comments(ctx, vodMatchName(q))
+				} else if slot == vodFeedComments && plugin != nil {
+					batch, err = plugin(ctx)
 				} else {
 					batch, err = m.profile.loadComments(ctx, raw, id)
 				}

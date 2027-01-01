@@ -111,6 +111,10 @@ func (a *app) localFilmPage(e *vodPageEntry) {
 }
 
 func sourceTabs(selected *ui.Signal[string], options ...string) {
+	sourceTabsWithAction(selected, nil, options...)
+}
+
+func sourceTabsWithAction(selected *ui.Signal[string], extra func(), options ...string) {
 	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 		for _, option := range options {
 			ui.Button(option).Style(touchStyle, s.When(func() bool { return selected.Get() == option }, s.TextColor(s.Palette.Accent))).OnClick(func() {
@@ -118,6 +122,9 @@ func sourceTabs(selected *ui.Signal[string], options ...string) {
 					selected.Set(option)
 				}
 			})
+		}
+		if extra != nil {
+			extra()
 		}
 	})
 }
@@ -220,6 +227,7 @@ func localProgress(h tvbox.HistoryEntry) {
 }
 
 func (a *app) vodSettings() {
+	menuAction("懂片帝", func() { a.router.Push("/dongpian") })
 	menuAction("点播订阅与批量导入", func() { a.router.Push("/tvbox-browse?local=1") })
 	menuAction("网盘登录与分享播放", func() { a.router.Push("/drive-companion") })
 	menuAction("OpenList / WebDAV 媒体库", func() { a.router.Push("/tvbox-library") })
@@ -256,7 +264,9 @@ func (a *app) sourceBrowser(local bool) {
 		initial = localVOD
 	}
 	selected := ui.NewSignal(initial)
-	sourceTabs(selected, siteVOD, localVOD)
+	sourceTabsWithAction(selected, func() {
+		ui.Button("懂片帝").Style(touchStyle).OnClick(func() { a.router.Push("/dongpian") })
+	}, siteVOD, localVOD)
 	pending := a.vodNav.find(a.router.Query("pick"))
 	ui.Show(func() bool { return selected.Get() == siteVOD }, a.boxBrowse, func() {
 		m := a.newVODManager(false)

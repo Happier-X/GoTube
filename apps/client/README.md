@@ -10,6 +10,16 @@
 
 Android 播放入口使用 MyGo 官方 `github.com/egoist/mygo/plugins/videoplayer`。官方插件用 Android MediaPlayer 解码，并通过 `ui.WebView(player)` 挂载原生 TextureView。
 
+## 懂片帝
+
+Android 手机、平板和 Windows 均可从「影视片源 → 懂片帝」进入。使用已启用懂片帝的 MyDouyin Web 服务，填写受信任的公网 HTTPS 根地址，按需输入 Web 访问口令。连接成功后，本机仅记住当前账号的服务地址。断开后再次连接受保护的服务时需重新输入口令。
+
+在推荐页浏览或输入片名，选中影片后选择线路与集数。播放时打开「画质与线路」可单独选资源商或切换线路。智能优选由服务端插件执行，画质按本集返回的标识请求解析。相同分集切换时保留播放位置。需要弹幕时，在「弹幕匹配与聚合」中选择「加载片源弹幕」。
+
+Web 服务需要提供同一域名下的登录、`/api/v1/` 和 `/media/` 路径，支持媒体分片和 Range 请求。搜索、解析和媒体请求都会经过该服务。使用独立的 TVBox 订阅无需配置懂片帝。TVBox 的多地址解析保留响应内通过校验、去重后的全部候选项。
+
+协议参考 MyDouyin `b832a7eb` 的 Web 网关和懂片帝插件 0.1.8。运行 `go test . -run "TestDP|TestDongpian|TestPlaybackChoices"` 可使用本地模拟响应验证。
+
 ## 预览功能
 
 - HTTPS 与显式确认的局域网 IP 站点配置、密码登录、会话续期和退出。Android 包名为 `com.moontvplus.mygo.preview`，可与正式版并装。
