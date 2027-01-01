@@ -16,6 +16,8 @@ type phonePip struct {
 	previousFull, stopped    bool
 	key                      int
 	ctx                      context.Context
+	playback, decoder        uint64
+	shape                    int
 }
 
 var pipSequence int
@@ -24,6 +26,11 @@ func (a *app) bindPhonePip() {
 	ctx, stop := context.WithCancel(context.Background())
 	p := &phonePip{available: ui.NewSignal(false), shown: ui.NewSignal(false), failed: ui.NewSignal(false), ctx: ctx}
 	a.pip = p
+	offActive := mygo.App.OnDidBecomeActive(func() {
+		if a.pip == p && !a.inPip() && a.fullscreen.Peek() {
+			a.syncPhoneFullscreen(true)
+		}
+	})
 	plugin := mygo.Native(moonAndroidPlugin)
 	off := plugin.On("pipExit", func(raw []byte) {
 		var ev struct {
@@ -35,9 +42,12 @@ func (a *app) bindPhonePip() {
 		}
 	})
 	ui.OnCleanup(func() {
+		offActive()
 		stop()
 		off()
 		if a.pip == p {
+			p.previousFull = false
+			a.setVideoFullscreen(false)
 			a.leavePip(p.key, true)
 			a.pip = nil
 		}
@@ -74,6 +84,14 @@ func (a *app) beginPip() int {
 	p.stopped = false
 	p.failed.Set(false)
 	p.shown.Set(true)
+	if !p.previousFull {
+		key := p.key
+		a.exitFullscreen = func() {
+			if a.pip == p && p.key == key && p.shown.Peek() {
+				a.setVideoFullscreen(false)
+			}
+		}
+	}
 	// Layout only. Do not force landscape or restart the official player.
 	a.fullscreen.Set(true)
 	return p.key
@@ -85,7 +103,13 @@ func (a *app) leavePip(key int, stopped bool) {
 	}
 	p.stopped = stopped
 	p.shown.Set(false)
+	if !p.previousFull {
+		a.exitFullscreen = nil
+	}
 	a.fullscreen.Set(p.previousFull)
+	if p.previousFull && !stopped {
+		a.syncPhoneFullscreen(true)
+	}
 }
 func (a *app) enterPip() {
 	key := a.beginPip()
@@ -99,7 +123,7 @@ func (a *app) enterPip() {
 		var ok bool
 		if mygo.Native(moonAndroidPlugin).Call(req, "enterPip", map[string]int{"key": key}, &ok) != nil || !ok {
 			a.win.Update(func() {
-				if a.pip == p && p.key == key {
+				if a.pip == p && p.key == key && p.shown.Peek() {
 					a.leavePip(key, false)
 					p.failed.Set(true)
 				}

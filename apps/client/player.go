@@ -122,8 +122,17 @@ func (a *app) playResolvedMedia(episode string, position int64, prefs settings, 
 	}
 
 	resume := max(0, position)
+	owner := a.pip
+	var playback uint64
+	if owner != nil {
+		owner.playback++
+		playback = owner.playback
+	}
 	if runtime.GOOS != "android" || chrome.picking == nil {
 		ui.OnCleanup(func() {
+			if owner != nil && (a.pip != owner || owner.playback != playback) {
+				return
+			}
 			if a.exitFullscreen != nil {
 				a.exitFullscreen()
 			}
@@ -200,6 +209,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		chrome.buffered, attachBuffer = watchVideoBuffer(chrome.render, live)
 	}
 	state := ui.NewSignal(platformVideoState{})
+	updateShape := a.trackFullscreenVideo()
 	problem := ui.NewSignal("")
 	progress := ui.NewSignal(0.0)
 	wantPlay := chrome.playIntent()
@@ -256,8 +266,29 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		last.Checkpoint = true
 		save(last)
 	}
+	var focusHeldBack, managesFocus bool
+	if audio, ok := any(player).(interface {
+		watchAudioFocus(func(heldBack, stopped bool)) bool
+	}); ok {
+		managesFocus = audio.watchAudioFocus(func(heldBack, stopped bool) {
+			if closed {
+				return
+			}
+			focusHeldBack = heldBack
+			if stopped {
+				wantPlay.Set(false)
+				checkpoint()
+			}
+			interrupt()
+		})
+	}
 	applyPlay := func() {
 		current := state.Peek()
+		// Media3 can still be waiting for focus while silent or rebuilding.
+		if managesFocus && (!skipReady || !active || !wantPlay.Peek() || problem.Peek() != "") {
+			player.Pause()
+			return
+		}
 		if current.Ready && problem.Peek() == "" {
 			if skipReady && active && wantPlay.Peek() {
 				if guardOfflineTail {
@@ -377,7 +408,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		issueSeek(to, state.Peek().Duration)
 	}
 	eligible := func() bool {
-		return active && a.playbackActive() && wantPlay.Peek() && !state.Peek().Ended &&
+		return !focusHeldBack && active && a.playbackActive() && wantPlay.Peek() && !state.Peek().Ended &&
 			!scrubbing.Peek() && (chrome.picking == nil || !chrome.picking.Peek())
 	}
 	fail := func(reason string) {
@@ -508,6 +539,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			}
 		})
 	}
+	restoreAudio := player.audioRestore(chrome.recorder)
 	receive := func(current platformVideoState) {
 		if closed || problem.Peek() != "" {
 			return
@@ -550,6 +582,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			}
 		}
 		previous := state.Peek()
+		updateShape(current)
 		state.Set(current)
 		if watchLive && active && wantPlay.Peek() {
 			if current.Error != "" || current.Ended {
@@ -596,6 +629,10 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			return
 		}
 		if !previous.Ready {
+			if restoreAudio != nil {
+				restoreAudio()
+				restoreAudio = nil
+			}
 			if attachBuffer != nil {
 				attachBuffer()
 				attachBuffer = nil
@@ -778,6 +815,9 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	})
 
 	if runtime.GOOS == "android" {
+		if !live && !chrome.short && !chrome.readOnly && chrome.follow == nil {
+			chrome.seekFrame = phoneSeekReader(episode, prefs.VODProxy)
+		}
 		a.androidVideoControls(player.view(), chrome, live, state, problem, progress, wantPlay, scrubbing, rate, openPicker, retry,
 			toggle,
 			func(index int) {
@@ -835,7 +875,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		ui.WebView(player.view()).Style(frame)
 	}
 	if chrome.vodSkip != nil {
-		player.audioTools()
+		player.audioTools(chrome.recorder)
 	}
 	desktopSeek := seek
 	if vod {
@@ -942,6 +982,10 @@ func clampVideoPosition(position, duration time.Duration) time.Duration {
 }
 
 func (a *app) setVideoFullscreen(enabled bool) {
+	if a.inPip() {
+		// Back or route cleanup supersedes the layout saved on PiP entry.
+		a.pip.previousFull = enabled
+	}
 	if a.fullscreen.Peek() == enabled {
 		return
 	}
@@ -950,16 +994,10 @@ func (a *app) setVideoFullscreen(enabled bool) {
 		a.exitFullscreen = func() { a.setVideoFullscreen(false) }
 	}
 	a.fullscreen.Set(enabled)
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" && a.win != nil {
 		a.win.SetFullScreen(enabled)
 	} else if runtime.GOOS == "android" {
-		// MyGo reapplies both settings together when the Activity changes.
-		orientation := mygo.OrientationAny
-		if enabled {
-			orientation = mygo.OrientationLandscape
-		}
-		mygo.SetOrientations(orientation)
-		mygo.SystemBars.SetHidden(enabled)
+		a.syncPhoneFullscreen(enabled)
 	}
 }
 

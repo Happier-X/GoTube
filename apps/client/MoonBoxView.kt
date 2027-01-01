@@ -8,6 +8,9 @@ import android.media.MediaCodecList
 import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import androidx.media3.common.*
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.*
@@ -168,6 +171,10 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
             })
         }
         return ExoPlayer.Builder(context, renderers)
+            // Prepared views stay paused. Media3 requests focus only for playback.
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+            .setHandleAudioBecomingNoisy(true)
             .setMediaSourceFactory(factory)
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000,30000,1000,2000).build())
             .build().also { player ->
@@ -197,6 +204,16 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     }
     private var prepared = false
     private var closed = false
+    private val lifecycle = (PluginHost.activity as? LifecycleOwner)?.lifecycle
+    private val audioLifecycle = object : DefaultLifecycleObserver {
+        override fun onStop(owner: LifecycleOwner) {
+            if (!closed) decoder.pause()
+        }
+    }
+    private var audioEpoch = 0L
+    private val focusHeldBack get() = decoder.playWhenReady &&
+        decoder.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+    private fun canPlay() = lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true
     private var error = ""
     private var triedHls = false
     private var firstFrame = false
@@ -218,6 +235,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
 
     init {
         surfaceTextureListener = this
+        lifecycle?.addObserver(audioLifecycle)
         decoder.addListener(this)
         addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ -> fit() }
     }
@@ -245,6 +263,17 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         send()
     }
 
+    override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) = send()
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
+                reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)) {
+            // Invalidate play commands already queued by Go before this interruption.
+            audioEpoch++
+        }
+        send()
+    }
+
     override fun onTracksChanged(tracks: Tracks) {
         if (closed || error.isNotEmpty() || !tracks.containsType(C.TRACK_TYPE_VIDEO) ||
             tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true)) return
@@ -261,7 +290,9 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         val item = old.currentMediaItem ?: return fail(reason)
         val position = old.currentPosition.coerceAtLeast(0)
         val params = old.playbackParameters
-        val play = old.playWhenReady
+        // A replacement decoder cannot inherit a pending focus grant.
+        if (focusHeldBack) audioEpoch++
+        val play = old.playWhenReady && !focusHeldBack && canPlay()
         val tracks = old.trackSelectionParameters
         removeCallbacks(pictureTimeout)
         firstFrame = false
@@ -346,6 +377,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     fun send() {
         if (closed) return
         PluginHost.emit("moonandroid","boxState", JSONObject().put("id",id).put("ready",ready)
+            .put("audioEpoch",audioEpoch).put("focusHeldBack",focusHeldBack)
             .put("playing",decoder.isPlaying).put("ended",decoder.playbackState == Player.STATE_ENDED)
             .put("position",decoder.currentPosition.coerceAtLeast(0)).put("duration",decoder.duration.coerceAtLeast(0))
             .put("bufferedPosition",decoder.bufferedPosition.coerceAtLeast(0))
@@ -355,11 +387,20 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     fun command(op: String, args: JSONObject) {
         if (closed) return
         when (op) {
-            "play" -> decoder.playWhenReady = args.getBoolean("value")
+            "play" -> {
+                if (!args.getBoolean("value")) decoder.pause()
+                else if (canPlay() && !decoder.playWhenReady && args.optLong("audioEpoch") == audioEpoch) {
+                    val epoch = audioEpoch
+                    decoder.play()
+                    // A denied initial request may leave playWhenReady unchanged.
+                    if (!decoder.playWhenReady && epoch == audioEpoch) audioEpoch++
+                }
+            }
             "seek" -> decoder.seekTo(args.getLong("value").coerceAtLeast(0))
             "rate" -> decoder.setPlaybackSpeed(args.getDouble("value").toFloat().coerceIn(0.25f,4f))
             "dispose" -> {
                 closed = true
+                lifecycle?.removeObserver(audioLifecycle)
                 removeCallbacks(ticker)
                 removeCallbacks(pictureTimeout)
                 decoder.removeListener(this)
@@ -373,6 +414,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         send()
     }
 
+    private var audioChosen = false
     fun audioTracks(selection: JSONObject): JSONObject {
         val token = System.identityHashCode(decoder)
         val wanted = selection.optInt("index",-1)
@@ -390,8 +432,11 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
             }
         }
         if (selection.has("index")) {
+            val restoring = selection.optString("op") == "restoreAudio"
+            if (restoring && audioChosen) return JSONObject()
             require(selection.getInt("generation") == token && selected != null)
             decoder.trackSelectionParameters = decoder.trackSelectionParameters.buildUpon().setOverrideForType(selected).build()
+            if (!restoring) audioChosen = true
         }
         return JSONObject().put("generation",token).put("tracks",list)
     }

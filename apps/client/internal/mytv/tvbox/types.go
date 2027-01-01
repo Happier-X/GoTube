@@ -547,6 +547,8 @@ type HistoryEntry struct {
 	SubscriptionID string        `json:"subscriptionId,omitempty"`
 	Depot          string        `json:"depot,omitempty"`
 	Quality        string        `json:"quality,omitempty"`
+	AudioChoice    string        `json:"audioChoice,omitempty"`
+	SubtitleChoice string        `json:"subtitleChoice,omitempty"`
 	EpisodeKey     string        `json:"episodeKey,omitempty"`
 	Finished       bool          `json:"finished,omitempty"`
 	SiteKey        string        `json:"siteKey"`

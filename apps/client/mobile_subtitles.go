@@ -138,7 +138,11 @@ func subtitleTracks(tracks []tvbox.SubtitleTrack) []tvSubtitle {
 	return out
 }
 
-func autoVODSubtitles(c androidPlayback, tracks []tvSubtitle) {
+func autoVODSubtitles(c androidPlayback, tracks []tvSubtitle, mkv bool) {
+	key := c.recorder.subtitleChoice()
+	if key == "off" || (mkv && strings.HasPrefix(key, "embed:")) {
+		return
+	}
 	if len(tracks) == 0 || c.subtitles == nil || c.subtitles.Peek() != nil {
 		return
 	}
@@ -153,7 +157,7 @@ func autoVODSubtitles(c androidPlayback, tracks []tvSubtitle) {
 			defer cancel()
 			applyAutoSubtitle(ctx, c, rows)
 		})
-	}(tracks[0])
+	}(tracks[max(0, preferredTrack(strings.TrimPrefix(key, "source:"), tracks, func(t tvSubtitle) string { return t.label }))])
 }
 
 func applyAutoSubtitle(ctx context.Context, c androidPlayback, rows []subtitleCue) {
@@ -349,14 +353,14 @@ func (a *app) projectionTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[i
 	if allow && detail.Title != "" && a.api.inPlaybackScope(detail.Source, false) {
 		query = playbackSubtitleQuery(detail, index)
 	}
-	a.subtitlePanel(cues, delay, render, detail.tvSubtitles, query, allow)
+	a.subtitlePanel(cues, delay, render, detail.tvSubtitles, query, allow, nil)
 }
 
 func (a *app) subtitleTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int64], render *phoneRender, tracks []tvSubtitle, lookup tvbox.OnlineSubQuery) {
-	a.subtitlePanel(cues, delay, render, tracks, lookup, true)
+	a.subtitlePanel(cues, delay, render, tracks, lookup, true, nil)
 }
 
-func (a *app) subtitlePanel(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int64], render *phoneRender, tracks []tvSubtitle, lookup tvbox.OnlineSubQuery, allowSearch bool) {
+func (a *app) subtitlePanel(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int64], render *phoneRender, tracks []tvSubtitle, lookup tvbox.OnlineSubQuery, allowSearch bool, rec *vodRecorder) {
 	t := a.task()
 	run := func(method string) {
 		t.busy.Set(true)
@@ -391,6 +395,7 @@ func (a *app) subtitlePanel(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int
 				delay.Set(0)
 				render.setSubtitle(script)
 				cues.Set(append([]subtitleCue{}, parsed...))
+				rec.rememberSubtitle("")
 			}
 		})
 	}
@@ -420,6 +425,11 @@ func (a *app) subtitlePanel(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int
 					delay.Set(0)
 					render.setSubtitle("")
 					cues.Set(parsed)
+					if online {
+						rec.rememberSubtitle("")
+					} else {
+						rec.rememberSubtitle("source:" + trackKey(track.label))
+					}
 					t.status.Set("已加载" + prefix + track.label)
 				}
 			})
@@ -510,7 +520,13 @@ func (a *app) subtitlePanel(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int
 		}
 		subtitleTiming(delay)
 		ui.Show(func() bool { return len(cues.Get()) > 0 }, func() { t.subtitleCopyTools(cues, delay) })
-		ui.Button("关闭字幕").Style(touchStyle).Disabled(t.busy).OnClick(func() { render.setSubtitle(""); cues.Set([]subtitleCue{}); delay.Set(0); t.status.Set("") })
+		ui.Button("关闭字幕").Style(touchStyle).Disabled(t.busy).OnClick(func() {
+			rec.rememberSubtitle("off")
+			render.setSubtitle("")
+			cues.Set([]subtitleCue{})
+			delay.Set(0)
+			t.status.Set("")
+		})
 	})
 	if runtime.GOOS == "android" {
 		ui.Button("系统投屏").Style(touchStyle).Disabled(t.busy).OnClick(func() { run("castSettings") })

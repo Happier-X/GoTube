@@ -390,7 +390,6 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 			tryExternal = false
 			t.a.defaultPlayer(launchPrefs, v, func() { video.Set(nil) }, func() {
 				chrome := controls
-				autoVODSubtitles(chrome, v.tracks)
 				chrome.title = v.title
 				line := recovery.current
 				playing := cursor.playing(line)
@@ -401,6 +400,11 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 				next, hasNext := playing.step(1)
 				chrome.vodSkip = &vodPlaybackSkip{hasNext: hasNext, seconds: prefs.OutroSeconds}
 				recorder := vodRecorder{store: m.watch, entry: playing.checkpoint(recovery.resolver.qualityLabel())}
+				if h, ok := m.history(ref); ok {
+					recorder.entry.AudioChoice, recorder.entry.SubtitleChoice = h.AudioChoice, h.SubtitleChoice
+				}
+				chrome.recorder = &recorder
+				autoVODSubtitles(chrome, v.tracks, mkvCandidate(v.media))
 				active := func() bool { return video.Peek() == v && t.ctx.Err() == nil && !t.busy.Peek() }
 				if hasNext {
 					if runtime.GOOS == "android" && prefs.NextEpisodePreCache && prefs.VODProxy == "" {
@@ -541,7 +545,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					lookup := playing.lookup()
 					m.commentTools(comments, lookup, v.danmaku)
 					if runtime.GOOS == "android" {
-						t.a.audioButton()
+						t.a.vodAudioButton(&recorder)
 					}
 					ai.tools(func() (*libraryPlayback, string) {
 						if alt := overseas.active.Peek(); alt != nil {
@@ -554,7 +558,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 						if current == nil {
 							current = v
 						}
-						t.a.subtitleTools(chrome.subtitles, chrome.subtitleDelay, nil, current.tracks, lookup)
+						t.a.subtitlePanel(chrome.subtitles, chrome.subtitleDelay, nil, current.tracks, lookup, true, &recorder)
 						if current != v {
 							return
 						}

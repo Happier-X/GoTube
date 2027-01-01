@@ -94,6 +94,13 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 					direct.Set(true)
 					return
 				}
+				if number == 0 {
+					i := preferredTrack(chrome.recorder.audioChoice(), route.Audio, func(t media.AudioTrack) string { return t.Label })
+					if i >= 0 && route.Audio[i].TrackNum != route.Active {
+						audio.Set(route.Audio[i].TrackNum)
+						return
+					}
+				}
 				stream.Set(route)
 			})
 		}()
@@ -109,6 +116,14 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 				current.subtitles = ui.NewSignalFunc([]subtitleCue(nil), nil)
 			}
 			auto := pickMKVSubtitle(route.Subtitles)
+			key := current.recorder.subtitleChoice()
+			if key == "off" {
+				auto = 0
+			} else if sub, ok := strings.CutPrefix(key, "embed:"); ok {
+				if i := preferredTrack(sub, route.Subtitles, func(t media.SubtitleTrack) string { return t.Label }); i >= 0 {
+					auto = route.Subtitles[i].TrackNum
+				}
+			}
 			ui.Watch(func() bool { return len(current.subtitles.Get()) > 0 }, func(active, _ bool) {
 				if active {
 					manual.Set(0)
@@ -162,7 +177,7 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 			ui.Show(func() bool { return !a.fullscreen.Get() }, func() {
 				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 					for _, track := range route.Audio {
-						ui.Button("音轨 · " + track.Label).Style(touchStyle).Disabled(func() bool { return track.TrackNum == route.Active }).OnClick(func() { audio.Set(track.TrackNum) })
+						ui.Button("音轨 · " + track.Label).Style(touchStyle).Disabled(func() bool { return track.TrackNum == route.Active }).OnClick(func() { chrome.recorder.rememberAudio(track.Label); audio.Set(track.TrackNum) })
 					}
 					for _, track := range route.Subtitles {
 						ui.Button("字幕 · " + track.Label).Style(touchStyle).Disabled(func() bool { return track.TrackNum == selected() }).OnClick(func() {
@@ -172,6 +187,7 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 								current.subtitleDelay.Set(0)
 							}
 							manual.Set(track.TrackNum)
+							current.recorder.rememberSubtitle("embed:" + trackKey(track.Label))
 						})
 					}
 					ui.Show(func() bool { return selected() != 0 }, func() {
@@ -179,6 +195,7 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 							subtitleTiming(current.subtitleDelay)
 						}
 						ui.Button("关闭内嵌字幕").Style(touchStyle).OnClick(func() {
+							current.recorder.rememberSubtitle("off")
 							manual.Set(0)
 							current.subtitles.Set([]subtitleCue{})
 							if current.subtitleDelay != nil {

@@ -37,6 +37,8 @@ func (chrome androidPlayback) playIntent() *ui.Signal[bool] {
 }
 
 type androidPlayback struct {
+	seekPreview        *ui.Signal[float64]
+	seekFrame          seekFrameReader
 	boxProgress        func()
 	liveFailed         func()
 	liveReconnect      func()
@@ -50,6 +52,7 @@ type androidPlayback struct {
 	buffer             *episodeBuffer
 	prepared           *preparedEpisode
 	vodSkip            *vodPlaybackSkip
+	recorder           *vodRecorder
 	buffered           *ui.Signal[int]
 	boost              func(bool)
 	level              func(string, float64)
@@ -263,6 +266,17 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 			}
 			return "显示播放控件"
 		})
+		if chrome.seekFrame != nil {
+			if chrome.seekPreview == nil {
+				chrome.seekPreview = ui.NewSignal(-1.0)
+			}
+			phoneSeekFrames(chrome.seekFrame, frame, func() time.Duration {
+				if !scrubbing.Get() || !seekable.Get() || locked.Get() || a.pipVisible() || !viewContext.WindowActive().Get() {
+					return -1
+				}
+				return seekFrameTime(state.Get().Duration, progress.Get(), chrome.seekPreview.Get())
+			})
+		}
 		a.pictureGestures(frame, surface, chrome, live, state, problem, progress, scrubbing, playing.Get, func() bool {
 			return a.pipVisible() || locked.Get() || rateOpen.Get() || (chrome.cinema != nil && chrome.cinema.more.Get())
 		}, func() {

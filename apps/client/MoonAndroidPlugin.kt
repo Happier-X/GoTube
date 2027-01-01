@@ -32,6 +32,7 @@ class MoonAndroidPlugin : MyGoPlugin {
         }
     }
     private val rooms = MoonRoomHost()
+    private val fullscreen = MoonFullscreen()
 
     // A single default-network observer per Activity, also across sign-ins.
     // Never send network identifiers, addresses or Wi-Fi names to the client.
@@ -390,6 +391,11 @@ class MoonAndroidPlugin : MyGoPlugin {
             val view = videos[id] ?: return reply.failure(PluginFailure("NoView"))
             val op = args.getString("op")
             if (op == "dispose") videos.remove(id)
+            if (op == "restoreAudio") {
+                val tracks = runCatching { view.audioTracks(args) }
+                    .getOrElse { return reply.failure(PluginFailure("TrackUnavailable")) }
+                return reply.success(tracks)
+            }
             view.command(op, args)
             return reply.success(null)
         }
@@ -403,6 +409,7 @@ class MoonAndroidPlugin : MyGoPlugin {
             return
         }
         when (method) {
+            "seekFrame" -> return MoonSeekFrame.read(args, reply)
             "subtitleAudio" -> return MoonSubtitleAudio.read(args, reply)
             "cancelSubtitleAudio" -> {
                 MoonSubtitleAudio.cancel(args.optString("key"))
@@ -501,6 +508,11 @@ class MoonAndroidPlugin : MyGoPlugin {
                     }.getOrDefault(-1)
                 reply.success(level)
                 return
+            }
+            "videoFullscreen" -> {
+                fullscreen.update(PluginHost.activity as? ComponentActivity, args.getLong("revision"),
+                    args.getBoolean("enabled"), args.getInt("shape"))
+                return reply.success(true)
             }
             "pipAvailable" -> {
                 reply.success(runCatching { pipAvailable(PluginHost.activity as ComponentActivity) }.getOrDefault(false))

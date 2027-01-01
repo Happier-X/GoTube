@@ -4,8 +4,10 @@
     "android": {
       "sources": [
         "MoonAndroidPlugin.kt",
+        "MoonFullscreen.kt",
         "MoonBoxView.kt",
         "MoonSubtitleAudio.java",
+        "MoonSeekFrame.java",
         "MoonDriveCompanion.kt",
         "MoonDriveFolders.kt",
         "MoonDriveTarget.java",

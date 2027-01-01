@@ -8,15 +8,40 @@ import (
 
 func TestWindowsVODAudioSelection(t *testing.T) {
 	p := &platformPlayer{audio: ui.NewSignalFunc([]webAudioTrack{{"汉语", true}, {"英语", false}}, nil)}
-	tt := newTestUI(t, func() { ui.Column().Children(p.audioTools) }, 470, 540)
+	rec := new(vodRecorder)
+	tt := newTestUI(t, func() { ui.Column().Children(func() { p.audioTools(rec) }) }, 470, 540)
 	defer tt.Close()
 	if tt.Click("音轨 2 · 英语") != nil || len(p.pending) != 1 || p.pending[0].Name != "audio" || p.pending[0].Value != 1 {
 		t.Fatal(tt.Texts(), p.pending)
+	}
+	if rec.audioChoice() != trackKey("英语") {
+		t.Fatal("manual selection not saved")
 	}
 	p.audio.Set(nil)
 	tt.Advance(time.Second)
 	if tt.HasText("音轨 2 · 英语") {
 		t.Fatal(tt.Texts())
+	}
+}
+
+func TestWindowsRestoreAudioOnce(t *testing.T) {
+	rec := new(vodRecorder)
+	rec.rememberAudio("英语")
+	p := &platformPlayer{audio: ui.NewSignalFunc([]webAudioTrack(nil), nil)}
+	tt := newTestUI(t, func() { ui.Column().Children(func() { p.audioTools(rec) }) }, 470, 540)
+	defer tt.Close()
+	p.audio.Set([]webAudioTrack{{"eng", false}, {"国语", true}})
+	tt.Advance(time.Second)
+	if len(p.pending) != 1 || p.pending[0].Name != "audio" || p.pending[0].Value != 0 {
+		t.Fatal(p.pending)
+	}
+	p.pending = nil
+	p.audio.Set([]webAudioTrack{{"eng", true}, {"国语", false}})
+	tt.Advance(time.Second)
+	p.audio.Set([]webAudioTrack{{"eng", false}, {"国语", true}})
+	tt.Advance(time.Second)
+	if len(p.pending) != 0 {
+		t.Fatal("reapplied selection")
 	}
 }
 

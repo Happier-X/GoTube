@@ -6,6 +6,17 @@ import (
 	"time"
 )
 
+func TestVerticalPictureMotion(t *testing.T) {
+	for _, w := range []float32{390, 844, 1280} {
+		if verticalPictureMotion(w*.39, w, false) != motionLight || verticalPictureMotion(w*.61, w, false) != motionVolume || verticalPictureMotion(w*.5, w, false) != motionFullscreen || verticalPictureMotion(w*.5, w, true) == motionFullscreen {
+			t.Fatal(w)
+		}
+	}
+	if swipeFullscreen(false, -52) || !swipeFullscreen(false, -53) || swipeFullscreen(false, 100) || !swipeFullscreen(true, 60) || swipeFullscreen(true, 61) || !swipeFullscreen(true, -100) {
+		t.Fatal("fullscreen swipe thresholds")
+	}
+}
+
 func TestPictureGestures(t *testing.T) {
 	for _, scenario := range []string{"portrait", "fullscreen", "live", "member", "roomLive", "short"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -26,6 +37,7 @@ func TestPictureGestures(t *testing.T) {
 			if scenario == "roomLive" {
 				c.readOnly = true
 			}
+			c.seekPreview = ui.NewSignal(-1.0)
 			if scenario == "member" {
 				c.follow = ui.NewSignal(roomVideo{})
 			}
@@ -53,21 +65,21 @@ func TestPictureGestures(t *testing.T) {
 			if scrubbing.Peek() != allowed {
 				t.Fatal("horizontal preview did not protect playback", scrubbing.Peek())
 			}
-			if seeks != 0 || progress.Peek() != .4 {
+			if seeks != 0 || progress.Peek() != .4 || (c.seekPreview.Peek() > .4) != allowed {
 				t.Fatal("premature seek")
 			}
 			if allowed && !full && !tt.HasText("02:10  (+50 秒)") {
 				t.Fatal(tt.Texts())
 			}
 			touch(up, 295, 91)
-			if scrubbing.Peek() || allowed && seeks != 1 || !allowed && seeks != 0 {
+			if scrubbing.Peek() || c.seekPreview.Peek() != -1 || allowed && seeks != 1 || !allowed && seeks != 0 {
 				t.Fatalf("seeks %d", seeks)
 			}
 			base := progress.Peek()
 			touch(down, 100, 90)
 			touch(move, 250, 90)
 			touch(ui.TouchCanceled, 250, 90)
-			if scrubbing.Peek() {
+			if scrubbing.Peek() || c.seekPreview.Peek() != -1 {
 				t.Fatal("cancelled gesture still blocking playback")
 			}
 			if allowed {
@@ -131,6 +143,29 @@ func TestPictureGestures(t *testing.T) {
 			}
 			if ((scenario == "member" || c.readOnly) && taps != 0) || (scenario != "member" && !c.readOnly && taps != 1) {
 				t.Fatalf("toggle %d", taps)
+			}
+			if scenario == "portrait" || full {
+				tt.Advance(5 * time.Second)
+				x := float32(w) / 2
+				from, to := float32(90), float32(25)
+				if full {
+					to = 165
+				}
+				touch(down, x, from)
+				touch(move, x, to)
+				touch(ui.TouchCanceled, x, to)
+				if a.fullscreen.Peek() != full {
+					t.Fatal("cancelled fullscreen gesture committed")
+				}
+				touch(down, x, from)
+				touch(move, x, to)
+				if a.fullscreen.Peek() != full {
+					t.Fatal("fullscreen changed before release")
+				}
+				touch(up, x, to)
+				if a.fullscreen.Peek() == full {
+					t.Fatal("fullscreen gesture ignored")
+				}
 			}
 		})
 	}

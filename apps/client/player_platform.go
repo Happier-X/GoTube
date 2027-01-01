@@ -30,7 +30,34 @@ type platformPlayer struct{ nativePlayback }
 func (p *platformPlayer) setCaption(string) {}
 
 // Android uses the MediaPlayer track picker in mobile_audio.go.
-func (p *platformPlayer) audioTools() {}
+func (p *platformPlayer) audioTools(*vodRecorder) {}
+
+func (p *platformPlayer) audioRestore(rec *vodRecorder) func() {
+	box, ok := p.nativePlayback.(*boxPlayer)
+	key := rec.audioChoice()
+	if !ok || key == "" {
+		return nil
+	}
+	life, stop := context.WithCancel(context.Background())
+	ui.OnCleanup(stop)
+	return func() {
+		go func() {
+			ctx, cancel := context.WithTimeout(life, 5*time.Second)
+			defer cancel()
+			var out audioTrackList
+			args := map[string]any{"id": box.ID, "op": "restoreAudio"}
+			plugin := mygo.Native(moonAndroidPlugin)
+			if plugin.Call(ctx, "boxCommand", args, &out) != nil {
+				return
+			}
+			i := preferredTrack(key, out.Tracks, func(t nativeAudioTrack) string { return t.Language })
+			if i >= 0 && !out.Tracks[i].Selected {
+				args["generation"], args["index"] = out.Generation, out.Tracks[i].Index
+				_ = plugin.Call(ctx, "boxCommand", args, nil)
+			}
+		}()
+	}
+}
 
 func configurePlatform() {}
 
@@ -62,12 +89,27 @@ type boxPlayer struct {
 	mu          sync.Mutex
 	last        chan struct{}
 	bufferState mediaBuffer
+	audioEpoch  int64
+	heldBack    bool
+	audioChange func(heldBack, stopped bool)
 	listeners   []func(platformVideoState)
 	off         func()
 }
 
+func (p *platformPlayer) watchAudioFocus(fn func(heldBack, stopped bool)) bool {
+	box, ok := p.nativePlayback.(*boxPlayer)
+	if ok {
+		box.mu.Lock()
+		box.audioChange = fn
+		box.mu.Unlock()
+	}
+	return ok
+}
+
 func (p *boxPlayer) receive(b []byte) {
 	var s struct {
+		AudioEpoch            int64
+		FocusHeldBack         bool
 		Buffering             bool
 		BufferedPosition      int64
 		ID, Width, Height     int
@@ -80,9 +122,20 @@ func (p *boxPlayer) receive(b []byte) {
 	}
 	st := platformVideoState{Ready: s.Ready, Playing: s.Playing, Ended: s.Ended, Width: s.Width, Height: s.Height, Position: time.Duration(s.Position) * time.Millisecond, Duration: time.Duration(s.Duration) * time.Millisecond, Error: s.Error}
 	p.mu.Lock()
+	if s.AudioEpoch < p.audioEpoch {
+		p.mu.Unlock()
+		return
+	}
+	stopped := s.AudioEpoch > p.audioEpoch
+	changed := stopped || p.heldBack != s.FocusHeldBack
+	p.audioEpoch, p.heldBack = s.AudioEpoch, s.FocusHeldBack
+	audioChange := p.audioChange
 	p.bufferState = mediaBuffer{s.Buffering, time.Duration(s.BufferedPosition) * time.Millisecond}
 	list := append([]func(platformVideoState){}, p.listeners...)
 	p.mu.Unlock()
+	if changed && audioChange != nil {
+		audioChange(s.FocusHeldBack, stopped)
+	}
 	for _, fn := range list {
 		fn(st)
 	}
@@ -105,6 +158,7 @@ func (p *boxPlayer) OnState(fn func(platformVideoState)) {
 func (p *boxPlayer) command(op string, value any) {
 	p.mu.Lock()
 	before, done := p.last, make(chan struct{})
+	epoch := p.audioEpoch
 	p.last = done
 	p.mu.Unlock()
 	go func() {
@@ -112,7 +166,7 @@ func (p *boxPlayer) command(op string, value any) {
 		if before != nil {
 			<-before
 		}
-		mygo.Native(moonAndroidPlugin).Call(context.Background(), "boxCommand", map[string]any{"id": p.ID, "op": op, "value": value}, nil)
+		mygo.Native(moonAndroidPlugin).Call(context.Background(), "boxCommand", map[string]any{"id": p.ID, "op": op, "value": value, "audioEpoch": epoch}, nil)
 	}()
 }
 func (p *boxPlayer) Play()                { p.command("play", true) }

@@ -13,14 +13,19 @@ import (
 
 type audioTrackList struct {
 	Generation int
-	Tracks     []struct {
-		Index    int
-		Language string
-		Selected bool
-	}
+	Tracks     []nativeAudioTrack
+}
+type nativeAudioTrack struct {
+	Index    int
+	Language string
+	Selected bool
 }
 
 func (a *app) audioButton() {
+	a.vodAudioButton(nil)
+}
+
+func (a *app) vodAudioButton(rec *vodRecorder) {
 	open := ui.NewSignal(false)
 	ui.Button("音轨").Style(touchStyle).OnClick(func() { open.Set(true) })
 	mobile.Sheet(open, mobile.SheetOptions{Label: "音轨", Detents: []float32{.5, .85}}, func() {
@@ -44,6 +49,14 @@ func (a *app) audioButton() {
 						return
 					}
 					list.Set(&out)
+					if args != nil {
+						for _, track := range out.Tracks {
+							if track.Selected {
+								rec.rememberAudio(track.Language)
+								break
+							}
+						}
+					}
 				}
 			})
 		}

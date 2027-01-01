@@ -74,11 +74,19 @@ type webAudioTrack struct {
 	Selected bool
 }
 
-func (p *platformPlayer) audioTools() {
+func (p *platformPlayer) audioRestore(*vodRecorder) func() { return nil }
+func (p *platformPlayer) audioTools(rec *vodRecorder) {
+	restored := false
 	ui.Dynamic(func() {
 		tracks := p.audio.Get()
 		if len(tracks) < 2 {
 			return
+		}
+		if !restored {
+			restored = true
+			if i := preferredTrack(rec.audioChoice(), tracks, func(t webAudioTrack) string { return t.Label }); i >= 0 && !tracks[i].Selected {
+				p.command("audio", float64(i))
+			}
 		}
 		ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 			for i, t := range tracks {
@@ -88,6 +96,7 @@ func (p *platformPlayer) audioTools() {
 				}
 				ui.Button(label).Style(touchStyle).Disabled(t.Selected).OnClick(func() {
 					if slices.Equal(tracks, p.audio.Peek()) {
+						rec.rememberAudio(t.Label)
 						p.command("audio", float64(i))
 					}
 				})
