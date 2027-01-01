@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; media-src https: blob: http://127.0.0.1:*/gotube-live/; connect-src https: http://127.0.0.1:*; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; media-src https: blob: http://127.0.0.1:*/gotube-live/; connect-src https: http://127.0.0.1:*; base-uri 'none'; form-action 'none'">
   <title>GoTube 播放器</title>
   <link rel="stylesheet" href="player.css">
   <script defer src="hls.light.min.js"></script>
@@ -13,6 +13,7 @@
 </head>
 <body>
   <div id="caption" dir="auto"></div>
+  <div id="picture" aria-hidden="true"></div>
   <video playsinline crossorigin="anonymous" preload="metadata" aria-label="影片画面"></video>
   <button type="button" hidden>点击播放</button>
 </body>

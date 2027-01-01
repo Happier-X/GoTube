@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,11 +72,36 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 			if current.subtitles == nil {
 				current.subtitles = ui.NewSignalFunc([]subtitleCue(nil), nil)
 			}
+			var frame subtitleFrame
+			refresh := ui.NewSignal(0)
+			var pending *time.Timer
+			ui.OnCleanup(func() {
+				frame.show(nil)
+				if pending != nil {
+					pending.Stop()
+				}
+			})
 			current.embeddedCaption = func(ms int64) string {
 				track := sub.Get()
 				if track == 0 || len(current.subtitles.Get()) != 0 {
-					return ""
+					return frame.show(nil)
 				}
+				if slices.ContainsFunc(route.Subtitles, func(t media.SubtitleTrack) bool { return t.TrackNum == track && t.Picture() }) {
+					refresh.Get()
+					pic, next, reading := route.SubtitlePicture(track, time.Duration(ms)*time.Millisecond)
+					if reading && pending == nil {
+						pending = time.AfterFunc(next, func() {
+							a.win.Update(func() {
+								if life.Err() == nil {
+									pending = nil
+									refresh.Set(refresh.Peek() + 1)
+								}
+							})
+						})
+					}
+					return frame.show(pic)
+				}
+				frame.show(nil)
 				return truncateRunes(route.Caption(track, time.Duration(ms)*time.Millisecond), 500)
 			}
 			a.playResolvedMedia(route.URL, resume, prefs, false, picker, current, capture)
@@ -85,11 +111,9 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 						ui.Button("音轨 · " + track.Label).Style(touchStyle).Disabled(func() bool { return track.TrackNum == route.Active }).OnClick(func() { audio.Set(track.TrackNum) })
 					}
 					for _, track := range route.Subtitles {
-						if strings.Contains(track.Codec, "PGS") {
-							continue
-						}
 						ui.Button("字幕 · " + track.Label).Style(touchStyle).Disabled(func() bool { return track.TrackNum == sub.Get() && len(current.subtitles.Get()) == 0 }).OnClick(func() {
-							current.subtitles.Set(nil)
+							current.render.setSubtitle("")
+							current.subtitles.Set([]subtitleCue{})
 							if current.subtitleDelay != nil {
 								current.subtitleDelay.Set(0)
 							}

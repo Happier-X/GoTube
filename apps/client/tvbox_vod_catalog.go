@@ -123,7 +123,7 @@ func (api *apiClient) vodEpisode(ctx context.Context, site tvbox.Site, ep tvbox.
 	if err != nil {
 		return nil, err
 	}
-	if runtime.GOOS == "android" && (len(video.headers) > 0 || isPlaylist(video.media)) {
+	if runtime.GOOS == "android" && !dashManifest(video.media) && (len(video.headers) > 0 || isPlaylist(video.media)) {
 		if api == nil {
 			api = &apiClient{}
 		}

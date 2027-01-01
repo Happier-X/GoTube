@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
+	"image/png"
 	"io/fs"
 	"net/url"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/media"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -98,14 +101,53 @@ type platformPlayer struct {
 	source string
 	cancel context.CancelFunc
 
-	mu      sync.Mutex
-	nextID  uint64
-	pending []playerCommand
-	caption string
+	mu             sync.Mutex
+	nextID         uint64
+	pending        []playerCommand
+	caption        string
+	pictureChanged chan struct{}
+	shown          *media.SubtitlePicture // owned by the polling goroutine
+}
+
+type webSubtitlePart struct {
+	X, Y, W, H int
+	PNG        []byte
+}
+
+type webSubtitlePicture struct {
+	W, H  int
+	Parts []webSubtitlePart
+}
+
+// An omitted update keeps the previous picture. An empty update clears it.
+func pictureUpdate(pic, shown *media.SubtitlePicture) *webSubtitlePicture {
+	if pic == shown {
+		return nil
+	}
+	if pic == nil {
+		return &webSubtitlePicture{}
+	}
+	out := &webSubtitlePicture{W: pic.W, H: pic.H}
+	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+	for _, part := range pic.Parts {
+		var buf bytes.Buffer
+		if encoder.Encode(&buf, part.Image) != nil {
+			return &webSubtitlePicture{}
+		}
+		out.Parts = append(out.Parts, webSubtitlePart{part.X, part.Y, part.Image.Rect.Dx(), part.Image.Rect.Dy(), buf.Bytes()})
+	}
+	return out
 }
 
 func (p *platformPlayer) setCaption(text string) {
 	p.mu.Lock()
+	if text != p.caption && (strings.HasPrefix(text, picturePrefix) || strings.HasPrefix(p.caption, picturePrefix)) {
+		// Deliver a newly decoded frame without waiting another polling interval.
+		select {
+		case p.pictureChanged <- struct{}{}:
+		default:
+		}
+	}
 	p.caption = text
 	p.mu.Unlock()
 }
@@ -128,7 +170,7 @@ func newPlatformPlayer(win *mygo.Window, source string, _ bool) (*platformPlayer
 		web.Destroy()
 		return nil, err
 	}
-	return &platformPlayer{win: win, web: web, source: source, audio: ui.NewSignalFunc([]webAudioTrack(nil), slices.Equal[[]webAudioTrack])}, nil
+	return &platformPlayer{win: win, web: web, source: source, pictureChanged: make(chan struct{}, 1), audio: ui.NewSignalFunc([]webAudioTrack(nil), slices.Equal[[]webAudioTrack])}, nil
 }
 
 func (p *platformPlayer) view() ui.NativeWebView { return p.web }
@@ -163,15 +205,16 @@ func (p *platformPlayer) OnState(receive func(platformVideoState)) {
 			case <-ctx.Done():
 				return
 			case <-ticks.C:
-				state, tracks, ok := p.poll(ctx)
-				if ok {
-					p.win.Update(func() {
-						if ctx.Err() == nil {
-							p.audio.Set(tracks)
-							receive(state)
-						}
-					})
-				}
+			case <-p.pictureChanged:
+			}
+			state, tracks, ok := p.poll(ctx)
+			if ok {
+				p.win.Update(func() {
+					if ctx.Err() == nil {
+						p.audio.Set(tracks)
+						receive(state)
+					}
+				})
 			}
 		}
 	}()
@@ -182,11 +225,16 @@ func (p *platformPlayer) poll(ctx context.Context) (platformVideoState, []webAud
 	commands := append([]playerCommand{}, p.pending...)
 	caption := p.caption
 	p.mu.Unlock()
+	pic, picture := captionPicture(caption)
+	if picture {
+		caption = ""
+	}
 	payload, err := json.Marshal(struct {
-		Source   string          `json:"source"`
-		Commands []playerCommand `json:"commands"`
-		Caption  string          `json:"caption"`
-	}{p.source, commands, caption})
+		Source   string              `json:"source"`
+		Commands []playerCommand     `json:"commands"`
+		Caption  string              `json:"caption"`
+		Picture  *webSubtitlePicture `json:"picture,omitempty"`
+	}{p.source, commands, caption, pictureUpdate(pic, p.shown)})
 	if err != nil {
 		return platformVideoState{}, nil, false
 	}
@@ -207,6 +255,7 @@ func (p *platformPlayer) poll(ctx context.Context) (platformVideoState, []webAud
 	if json.Unmarshal([]byte(result), &report) != nil {
 		return platformVideoState{}, nil, false
 	}
+	p.shown = pic
 	if len(commands) > 0 {
 		ack := commands[len(commands)-1].ID
 		p.mu.Lock()

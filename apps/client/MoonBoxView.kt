@@ -9,6 +9,7 @@ import android.view.TextureView
 import androidx.media3.common.*
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.*
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import okhttp3.*
 import org.json.JSONArray
@@ -24,7 +25,7 @@ class MoonDecoder(private val stock: MediaPlayer?, private val box: MoonBoxView?
     val currentPosition get() = stock?.currentPosition?.toLong() ?: box!!.decoder.currentPosition
     val isPlaying get() = stock?.isPlaying ?: box!!.decoder.isPlaying
     fun setSurface(s: Surface?) {
-        if (stock != null) stock.setSurface(s) else box!!.decoder.setVideoSurface(s)
+        if (stock != null) stock.setSurface(s) else box!!.setOutput(s)
     }
 }
 
@@ -70,22 +71,43 @@ private fun transport(source: String): Call.Factory {
 class MoonBoxView(context: Context, private val id: Long, private val source: String) :
     TextureView(context), TextureView.SurfaceTextureListener, Player.Listener {
     private val factory = DefaultMediaSourceFactory(OkHttpDataSource.Factory(transport(source)))
-    val decoder = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
-        .setMediaSourceFactory(factory)
-        .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000,30000,1000,2000).build())
-        .build()
+    // One source per view. Neither READY nor a rendered frame replenishes retries.
+    private var recoveries = 0
+    private fun buildDecoder(): ExoPlayer {
+        val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+        if (recoveries == 2) {
+            renderers.setMediaCodecSelector(MediaCodecSelector { mime, secure, tunneling ->
+                val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+                if (secure || !MimeTypes.isVideo(mime)) codecs else codecs.sortedBy { !it.softwareOnly }
+            })
+        }
+        return ExoPlayer.Builder(context, renderers)
+            .setMediaSourceFactory(factory)
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000,30000,1000,2000).build())
+            .build()
+    }
+    var decoder = buildDecoder()
+        private set
     var ready = false
         private set
     var buffer: java.util.function.IntConsumer? = null
     private var surface: Surface? = null
+    private var output: Surface? = null
+    fun setOutput(target: Surface?) {
+        if (closed) return
+        output = target
+        decoder.setVideoSurface(target)
+        watchPicture()
+    }
     private var prepared = false
     private var closed = false
     private var error = ""
     private var triedHls = false
     private var firstFrame = false
     private val pictureTimeout = Runnable {
-        if (!closed && !firstFrame && decoder.isPlaying && decoder.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO))
-            fail("Media3 first frame timeout")
+        if (!closed && error.isEmpty() && output?.isValid == true && !firstFrame &&
+            decoder.isPlaying && decoder.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO))
+            recover("Media3 ERROR_CODE_DECODING_FAILED first frame timeout")
     }
     private val ticker = object : Runnable {
         override fun run() {
@@ -116,20 +138,56 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         firstFrame = true
         removeCallbacks(pictureTimeout)
     }
-    override fun onIsPlayingChanged(isPlaying: Boolean) {
+    private fun watchPicture() {
         removeCallbacks(pictureTimeout)
-        if (isPlaying && !firstFrame) postDelayed(pictureTimeout,5000)
+        if (!closed && error.isEmpty() && output != null && decoder.isPlaying && !firstFrame)
+            postDelayed(pictureTimeout,5000)
+    }
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        watchPicture()
+        send()
+    }
+
+    private fun recover(reason: String) {
+        if (recoveries >= 2) return fail(reason)
+        val old = decoder
+        val item = old.currentMediaItem ?: return fail(reason)
+        val position = old.currentPosition.coerceAtLeast(0)
+        val params = old.playbackParameters
+        val play = old.playWhenReady
+        val tracks = old.trackSelectionParameters
+        recoveries++
+        removeCallbacks(pictureTimeout)
+        firstFrame = false
+        ready = false
+        old.removeListener(this)
+        old.release()
+        decoder = buildDecoder()
+        decoder.addListener(this)
+        decoder.setVideoSurface(output?.takeIf { it.isValid })
+        decoder.trackSelectionParameters = tracks
+        decoder.playbackParameters = params
+        decoder.setMediaItem(item, position)
+        decoder.playWhenReady = play
+        decoder.prepare()
         send()
     }
 
     private fun fail(reason: String) {
+        removeCallbacks(pictureTimeout)
         error = reason
         ready = false
         decoder.pause()
         send()
     }
     override fun onPlayerError(e: PlaybackException) {
-        if (closed) return
+        if (closed || error.isNotEmpty()) return
+        when (e.errorCode) {
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED ->
+                return recover("Media3 " + e.errorCodeName)
+        }
         if (!ready && !triedHls && e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) {
             triedHls = true
             decoder.setMediaItem(MediaItem.Builder().setUri(source).setMimeType(MimeTypes.APPLICATION_M3U8).build(), false)
@@ -161,6 +219,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
                 removeCallbacks(pictureTimeout)
                 decoder.removeListener(this)
                 decoder.release()
+                output = null
                 surface?.release()
                 surface = null
                 return
@@ -195,7 +254,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) {
         if (closed) return
         surface = Surface(t)
-        decoder.setVideoSurface(surface)
+        setOutput(surface)
         if (!prepared) {
             prepared = true
             decoder.setMediaItem(MediaItem.fromUri(source))
@@ -206,7 +265,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     override fun onSurfaceTextureSizeChanged(t: SurfaceTexture,w: Int,h: Int) {}
     override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
     override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean {
-        if (!closed) decoder.clearVideoSurface(surface)
+        setOutput(null)
         surface?.release()
         surface = null
         return true

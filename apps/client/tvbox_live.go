@@ -235,7 +235,7 @@ func (line liveLine) open(ctx context.Context) (*libraryPlayback, error) {
 		return nil, errCMS
 	}
 	media := line.raw
-	if runtime.GOOS == "android" && len(line.headers) > 0 {
+	if runtime.GOOS == "android" && len(line.headers) > 0 && !dashManifest(media) {
 		// Keep VOD ad filtering and account state out of the live relay.
 		var err error
 		media, err = (&apiClient{}).preparePlayableMedia(ctx, media, line.headers)

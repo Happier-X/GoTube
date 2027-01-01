@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Happier-X/MoonTVPlus/apps/client/internal/testmedia"
 )
 
 func TestMKVStream(t *testing.T) {
@@ -27,7 +29,7 @@ func TestMKVStream(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "track.srt"), []byte("1\n00:00:00,200 --> 00:00:01,900\nGoTube test\n\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-i", "track.srt", "-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "2:s", "-t", "20", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "aac", "-c:s", "srt", "-metadata:s:a:0", "language=chi", "-metadata:s:a:1", "language=eng", "movie.mkv")
+	cmd := testmedia.MKV(t.Context(), ffmpeg, "track.srt", "20", "movie.mkv")
 	cmd.Dir = dir
 	if output, e := cmd.CombinedOutput(); e != nil {
 		t.Fatalf("%v %s", e, output)

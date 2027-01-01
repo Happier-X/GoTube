@@ -512,7 +512,10 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 				checkpoint()
 			}
 			if runtime.GOOS == "windows" {
-				const reason = "媒体加载或解码失败，请重试，或换用允许跨域访问的 HTTPS 片源。"
+				reason := "媒体加载或解码失败，请重试，或换用允许跨域访问的 HTTPS 片源。"
+				if current.Error == "decode-error" {
+					reason = "解码器未能输出画面，请切换画质或线路。"
+				}
 				if chrome.recovery != nil {
 					fail(reason)
 				} else {

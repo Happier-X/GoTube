@@ -24,6 +24,15 @@ type Stream struct {
 
 func (s *Stream) Caption(track uint64, at time.Duration) string { return s.plan.subtitleAt(track, at) }
 
+// SubtitlePicture returns the current immutable PGS frame, time to the next
+// change and whether to poll again even when playback is paused.
+func (s *Stream) SubtitlePicture(track uint64, at time.Duration) (*SubtitlePicture, time.Duration, bool) {
+	if s.plan == nil || s.plan.pgs == nil || at < 0 {
+		return nil, 0, false
+	}
+	return s.plan.pgs.at(track, at)
+}
+
 func Open(ctx context.Context, client *http.Client, source string, audio uint64) (*Stream, error) {
 	probe, cancel := context.WithTimeout(ctx, 9*time.Second)
 	defer cancel()

@@ -257,6 +257,9 @@ func phoneSubtitles(chrome androidPlayback, state *ui.Signal[platformVideoState]
 		cues := currentCues(chrome.subtitles.Get(), pos)
 		if chrome.embeddedCaption != nil {
 			if line := chrome.embeddedCaption(pos); line != "" {
+				if _, picture := captionPicture(line); picture {
+					return [8]subtitleCue{{text: line}}
+				}
 				cues[0] = subtitleCue{start: pos, end: pos + 500, text: line}
 			}
 		}
@@ -264,6 +267,10 @@ func phoneSubtitles(chrome androidPlayback, state *ui.Signal[platformVideoState]
 	})
 	ui.Dynamic(func() {
 		active := showing.Get()
+		if pic, picture := captionPicture(active[0].text); picture {
+			phonePicture(pic)
+			return
+		}
 		if active[0].text == "" {
 			return
 		}

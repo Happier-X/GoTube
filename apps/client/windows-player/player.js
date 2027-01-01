@@ -21,11 +21,11 @@ function play() {
   });
 }
 
-startButton.addEventListener("click", play);
+startButton.addEventListener("click", () => { wantsPlayback = true; play(); });
 
 function localMediaRoot(url) {
   return url.protocol === "http:" && url.hostname === "127.0.0.1" && url.port &&
-    /^\/gotube-(?:mkv\/[A-Z2-7]{26,}\/stream\.m3u8|live\/[A-Z2-7]{26,}\/stream(?:\.m3u8)?)$/.test(url.pathname) &&
+    /^\/gotube-(?:mkv\/[A-Z2-7]{26,}\/stream\.m3u8|live\/[A-Z2-7]{26,}\/stream(?:\.m3u8|\.mpd)?)$/.test(url.pathname) &&
     !url.search && !url.hash && !url.username && !url.password;
 }
 
@@ -45,7 +45,9 @@ function startDASH() {
   }});
   dash.addRequestInterceptor(async request => {
     const url = new URL(request.url, source);
-    if (url.protocol !== "https:" || url.username || url.password)
+    const relay = localMediaRoot(source) && url.origin === source.origin &&
+      url.pathname.startsWith(new URL(".", source).pathname) && !url.search && !url.hash;
+    if ((localMediaRoot(source) ? !relay : url.protocol !== "https:") || url.username || url.password)
       throw new Error("Invalid DASH resource");
     request.credentials = "omit";
     return request;
@@ -58,6 +60,39 @@ window.addEventListener("pagehide", () => {
   dash?.reset();
   hls?.destroy();
 }, { once: true });
+
+let recoveredHLS = false;
+let recoveringHLS = false;
+let wantsPlayback = false;
+
+function recoverHLS() {
+  if (recoveringHLS) return true;
+  if (!hls || recoveredHLS || error || !hls.recoverMediaError) return false;
+  recoveredHLS = recoveringHLS = true;
+  video.defaultPlaybackRate = video.playbackRate;
+  const restored = () => {
+    recoveringHLS = false;
+    video.playbackRate = video.defaultPlaybackRate;
+    if (wantsPlayback) play();
+  };
+  video.addEventListener("loadedmetadata", restored, { once: true });
+  try {
+    // hls.js reattaches the media element at its saved currentTime.
+    hls.recoverMediaError();
+    setTimeout(() => {
+      if (recoveringHLS) {
+        video.removeEventListener("loadedmetadata", restored);
+        recoveringHLS = false;
+        error = "decode-error";
+      }
+    }, 8000);
+    return true;
+  } catch {
+    video.removeEventListener("loadedmetadata", restored);
+    recoveringHLS = false;
+    return false;
+  }
+}
 
 function startHLS() {
   if (!window.Hls?.isSupported()) {
@@ -80,13 +115,20 @@ function startHLS() {
     },
   });
   hls.on(Hls.Events.ERROR, (_, data) => {
-    if (data.fatal) error = "hls-error";
+    if (!data.fatal) return;
+    if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+      if (!recoverHLS()) error = "decode-error";
+    } else error = "hls-error";
   });
   hls.loadSource(source.href);
   hls.attachMedia(video);
 }
 
 video.addEventListener("error", () => {
+  if (video.error?.code === MediaError.MEDIA_ERR_DECODE) {
+    if (!recoverHLS()) error = "decode-error";
+    return;
+  }
   if (!dash && !hls && source && !error && video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
       !/\.mp4$/i.test(source.pathname)) {
     startHLS(); // Some endpoints serve an HLS manifest without a file extension.
@@ -121,7 +163,46 @@ function audioChoices(select) {
   }
 }
 
-window.moonPlayer = ({ source: address, commands, caption }) => {
+const pictureLayer = document.getElementById("picture");
+let pictureFrame;
+function layoutPicture() {
+  if (!pictureFrame) return;
+  const { W, H, Parts } = pictureFrame;
+  const w = video.clientWidth, h = video.clientHeight;
+  const vw = video.videoWidth || W, vh = video.videoHeight || H;
+  // Center the disc frame over the contained video, including cropped bars.
+  const scale = Math.min(w / vw, h / vh) * Math.max(vw / W, vh / H);
+  const left = (w - W * scale) / 2, top = (h - H * scale) / 2;
+  let up = 0, down = 0;
+  for (const p of Parts) {
+    if (p.Y + p.H / 2 > H / 2) up = Math.max(up, top + (p.Y + p.H) * scale - h);
+    else down = Math.max(down, -top - p.Y * scale);
+  }
+  Parts.forEach((p, i) => {
+    const style = pictureLayer.children[i].style;
+    style.width = p.W * scale + "px";
+    style.height = p.H * scale + "px";
+    style.left = Math.max(0, Math.min(left + p.X * scale, w - p.W * scale)) + "px";
+    style.top = top + p.Y * scale + (p.Y + p.H / 2 > H / 2 ? -up : down) + "px";
+  });
+}
+window.addEventListener("resize", layoutPicture);
+video.addEventListener("resize", layoutPicture);
+
+function updatePicture(picture) {
+  pictureFrame = picture?.Parts?.length ? picture : null;
+  pictureLayer.replaceChildren();
+  if (!pictureFrame) return;
+  for (const p of pictureFrame.Parts) {
+    const img = new Image();
+    img.src = "data:image/png;base64," + p.PNG;
+    pictureLayer.append(img);
+  }
+  layoutPicture();
+}
+
+window.moonPlayer = ({ source: address, commands, caption, picture }) => {
+  if (picture !== undefined) updatePicture(picture);
   const label = document.getElementById("caption");
   if (label.textContent !== caption) label.textContent = caption || "";
   if (!source && !error) {
@@ -144,8 +225,9 @@ window.moonPlayer = ({ source: address, commands, caption }) => {
     if (id <= lastCommand) continue;
     lastCommand = id;
     switch (name) {
-      case "play": play(); break;
+      case "play": wantsPlayback = true; play(); break;
       case "pause":
+        wantsPlayback = false;
         ++playRequest;
         startButton.hidden = true;
         video.pause();
@@ -153,12 +235,12 @@ window.moonPlayer = ({ source: address, commands, caption }) => {
       case "seek":
         if (Number.isFinite(video.duration)) video.currentTime = value;
         break;
-      case "rate": video.playbackRate = value; break;
+      case "rate": video.defaultPlaybackRate = video.playbackRate = value; break;
       case "audio": audioChoices(value); break;
     }
   }
 
-  if (!video.seeking) position = video.currentTime;
+  if (!video.seeking && !recoveringHLS) position = video.currentTime;
   return JSON.stringify({
     audio: audioChoices(),
     ready: video.readyState >= HTMLMediaElement.HAVE_METADATA,

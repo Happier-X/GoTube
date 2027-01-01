@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mediarelay"
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/media"
@@ -43,14 +45,34 @@ func (a *app) playHeaderMediaAt(video *libraryPlayback, prefs settings, chrome a
 	a.playResolvedMedia(source, position, prefs, video.live, pick, chrome, save)
 }
 
+func dashManifest(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if strings.HasSuffix(strings.ToLower(u.Path), ".mpd") {
+		return true
+	}
+	for _, field := range strings.Split(u.RawQuery, "&") {
+		if strings.HasSuffix(strings.ToLower(field), ".mpd") {
+			return true
+		}
+	}
+	return false
+}
+
 func openLiveRelay(ctx context.Context, client *http.Client, source string, headers map[string]string) (string, error) {
 	if !cmsMediaURL(source) {
 		return "", errCMS
 	}
 	route := mediarelay.New(client, source, mergeHeaderMaps(nil, headers), cmsMediaURL)
-	base, err := media.ServeLocal(ctx, client, "live", route.Serve)
+	serve, root := route.Serve, route.Root()
+	if dashManifest(source) {
+		serve, root = route.ServeDASH, "stream.mpd"
+	}
+	base, err := media.ServeLocal(ctx, client, "live", serve)
 	if err != nil {
 		return "", err
 	}
-	return base + route.Root(), nil
+	return base + root, nil
 }

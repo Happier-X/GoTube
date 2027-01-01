@@ -14,6 +14,7 @@ import (
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/media"
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
+	"github.com/Happier-X/MoonTVPlus/apps/client/internal/testmedia"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -150,7 +151,7 @@ func TestDriveFolderMKVPlayback(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(root, "text.srt"), []byte("1\n00:00:00,000 --> 00:00:01,000\nTest\n\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-i", "text.srt", "-map", "0:v", "-map", "1:a", "-map", "1:a", "-map", "2:s", "-t", "10", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-c:a", "aac", "-c:s", "srt", "sample.mkv")
+	cmd := testmedia.MKV(t.Context(), ffmpeg, "text.srt", "10", "sample.mkv")
 	cmd.Dir = root
 	if data, err := cmd.CombinedOutput(); err != nil {
 		t.Fatal(err, string(data))
