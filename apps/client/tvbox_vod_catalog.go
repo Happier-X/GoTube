@@ -255,9 +255,8 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 			}, err
 		})
 	}
-	var handoff *preparedEpisode
-	ui.OnCleanup(func() { handoff.release(); controls.prepared.release() })
-	startEpisode := func(c vodCursor, at time.Duration, sameEpisode bool) {
+	ui.OnCleanup(func() { controls.prepared.release() })
+	startEpisode := func(c vodCursor, at time.Duration, sameEpisode bool, resolved *resolvedEpisodeSwitch) {
 		lastCodec.Set("")
 		if t.busy.Peek() {
 			return
@@ -276,6 +275,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 		ep, flag := c.episode(), c.line().Flag
 		resume = int64(at / time.Second)
 		controls = libraryChrome(ep.Name)
+		controls.transition = &episodeFrame{}
 		comments = newVODComments(&controls, prefs)
 		controls.quality = &episodeQuality{play: ui.NewSignal(true), position: at}
 		if sameEpisode {
@@ -286,17 +286,14 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 		}
 		login.Set(nil)
 		st, auto := *m.state.Peek(), !prefs.DisableAutoSource
-		if p := handoff; p != nil {
-			handoff = nil
-			if p.vod.cursor == c && at == 0 {
-				controls.prepared = p
-				recovery = p.vod.activate(st, auto)
-				retryAvailable.Set(false)
-				t.status.Set("")
-				video.Set(p.vod.video)
-				return
-			}
-			p.release()
+		if resolved != nil {
+			controls.prepared = resolved.prepared
+			controls.transition.jpeg = resolved.frame
+			recovery = resolved.session
+			retryAvailable.Set(false)
+			t.status.Set("")
+			video.Set(resolved.video)
+			return
 		}
 		h, _ := m.history(c.film.bookmark())
 		advance(func() *vodRecovery {
@@ -307,8 +304,8 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 			return session
 		})
 	}
-	play := func(c vodCursor, at time.Duration) { startEpisode(c, at, false) }
-	retry := func() { startEpisode(cursor, 0, true) }
+	play := func(c vodCursor, at time.Duration) { startEpisode(c, at, false, nil) }
+	retry := func() { startEpisode(cursor, 0, true, nil) }
 	openFilm := func(fetch func(context.Context) (*vodFilm, error), continueNow bool) {
 		m.run(25*time.Second, func(ctx context.Context) (func(), error) {
 			d, err := fetch(ctx)
@@ -416,16 +413,91 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 				}
 				autoVODSubtitles(chrome, v.tracks, mkvCandidate(v.media))
 				active := func() bool { return video.Peek() == v && t.ctx.Err() == nil && !t.busy.Peek() }
+				var pending *preparedEpisode
+				ui.OnCleanup(func() { pending.release() })
+				switchTo := func(target vodCursor, at time.Duration) {
+					if !active() {
+						return
+					}
+					slot := chrome.transition
+					if slot == nil || slot.player == nil || target.film != playing.film || target.route != playing.route ||
+						target.index == playing.index || cast.target.Peek().ControlURL != "" || prefs.VODExternal != "" {
+						play(target, at)
+						return
+					}
+					st, auto := *m.state.Peek(), !prefs.DisableAutoSource
+					if at == 0 {
+						pending = chrome.buffer.takeVOD(t.a, target)
+					}
+					// Claim the prepared player before pausing drops background work.
+					old := slot.player
+					slot.pause()
+					usePrepared := func(frame []byte) {
+						p := pending
+						pending = nil
+						startEpisode(target, at, false, &resolvedEpisodeSwitch{session: p.vod.activate(st, auto), video: p.vod.video, prepared: p, frame: frame})
+					}
+					if pending != nil && pending.state.Ready {
+						usePrepared(nil)
+						return
+					}
+					warming := pending != nil
+					base := t.a.api.base
+					h, _ := m.history(target.film.bookmark())
+					m.run(androidRecoveryLimit, func(ctx context.Context) (func(), error) {
+						capture := beginEpisodeCapture(ctx, old.captureEpisodeFrame)
+						var result resolvedEpisodeSwitch
+						var err error
+						if !warming {
+							flag := target.line().Flag
+							result.session = newVODRecovery(st, target.film, flag, target.episode(), auto)
+							if h.RouteFlag == flag {
+								result.session.preferred = h.Quality
+							}
+							result.video, err = result.session.next(ctx, m.profile, base)
+						}
+						result.frame = capture()
+						return func() {
+							if !active() || slot.player != old || ctx.Err() != nil || cast.target.Peek().ControlURL != "" {
+								pending.release()
+								pending = nil
+								if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+									t.status.Set("切集超时，请重试")
+								} else {
+									t.status.Set("")
+								}
+								return
+							}
+							if warming {
+								if pending.canContinueVOD(time.Now()) {
+									usePrepared(result.frame)
+									return
+								}
+								pending.release()
+								pending = nil
+								play(target, at)
+								return
+							}
+							if err != nil {
+								if request := newVODDriveRetry(target, int64(at/time.Second), err); request != nil {
+									video.Set(nil)
+									cursor = target
+									request.at = at
+									login.Set(request)
+								}
+								t.status.Set("切集失败：" + err.Error())
+								return
+							}
+							startEpisode(target, at, false, &result)
+						}, nil
+					})
+					t.status.Set("正在切换到 " + target.episode().Name)
+				}
 				if hasNext {
 					if (runtime.GOOS == "android" || runtime.GOOS == "windows" && prefs.VODExternal == "") && prefs.NextEpisodePreCache && prefs.VODProxy == "" {
 						chrome.buffer = m.nextBuffer(next, recorder.entry.Quality, prefs)
 					}
-					chrome.nextEpisode = func() {
-						if active() {
-							handoff = chrome.buffer.takeVOD(t.a, next)
-							play(next, 0)
-						}
-					}
+					chrome.nextEpisode = func() { switchTo(next, 0) }
 					chrome.canAdvance = func() bool { return !t.busy.Get() }
 				}
 				canSwitch := recovery.auto || len(recovery.lines) > 0
@@ -515,7 +587,11 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 				picker := m.playerPicker(playing, line, &chrome, func(target vodCursor, at time.Duration) {
 					// Only the picker's verified same-episode choices change routes.
 					if active() {
-						startEpisode(target, at, target.film != playing.film || target.route != playing.route)
+						if target.film != playing.film || target.route != playing.route {
+							startEpisode(target, at, true, nil)
+						} else {
+							switchTo(target, at)
+						}
 					}
 				})
 				selected := ui.NewSignal(v.media)
@@ -599,7 +675,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 								if hasPrev {
 									ui.Button("上一集").Style(touchStyle).Disabled(t.busy).OnClick(func() {
 										if active() {
-											play(prev, 0)
+											switchTo(prev, 0)
 										}
 									})
 								}

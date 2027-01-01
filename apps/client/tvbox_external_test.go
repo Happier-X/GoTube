@@ -144,8 +144,9 @@ func TestExternalVODHandoff(t *testing.T) {
 			}, 480, 480)
 			defer tt.Close()
 			if mode == "failure" {
-				waitDiscovery(t, tt, "内置播放")
-				if !tt.HasText("外部播放器启动失败，已切回内置播放器") || mounts != 1 {
+				// The pending dialog also contains “改用内置播放器”.
+				waitDiscovery(t, tt, "外部播放器启动失败，已切回内置播放器")
+				if !tt.HasText("内置播放") || mounts != 1 {
 					t.Fatal(tt.Texts())
 				}
 			} else {

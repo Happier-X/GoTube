@@ -37,6 +37,8 @@ func (chrome androidPlayback) playIntent() *ui.Signal[bool] {
 }
 
 type androidPlayback struct {
+	transition *episodeFrame
+
 	pictureTools                bool
 	gestures                    pictureOptions
 	seekPreview                 *ui.Signal[float64]

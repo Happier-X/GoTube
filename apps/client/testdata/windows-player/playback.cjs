@@ -7,6 +7,7 @@ const script = readFileSync("windows-player/player.js", "utf8");
 function player(source, engine) {
   const events = {};
   const video = {
+    after(image) { events.overlay = image; },
     paused: true, readyState: 1, currentTime: 42, duration: 120, playbackRate: 1,
     addEventListener(name, fn) { events[name] = fn; },
     removeEventListener(name) { delete events[name]; },
@@ -47,9 +48,17 @@ function player(source, engine) {
     dashjs: { MediaPlayer: Object.assign(() => ({ create: () => dash }), { events: { ERROR: "dashError", MANIFEST_LOADED: "dashManifest" } }) },
   };
   runInNewContext(script, {
-    window, URL, Hls: window.Hls, HTMLMediaElement: { HAVE_METADATA: 1, HAVE_FUTURE_DATA: 3 }, MediaError: { MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 },
-    document: { querySelector: () => video, getElementById: () => ({}) },
-    setTimeout(fn) { events.timeout = fn; },
+    window, URL, Hls: window.Hls, HTMLMediaElement: { HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3 }, MediaError: { MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 },
+    document: {
+      querySelector: () => video, getElementById: () => ({}),
+      createElement(tag) {
+        if (tag === "canvas") return events.canvas;
+        assert.equal(tag, "img");
+        return { remove() { delete events.overlay; } };
+      },
+    },
+    setTimeout(fn, ms) { events.timeout = fn; events.delay = ms; return fn; },
+    clearTimeout(fn) { if (events.timeout === fn) delete events.timeout; },
   });
   let id = 0;
   const poll = (staging, ...ops) => JSON.parse(window.moonPlayer({
@@ -57,6 +66,58 @@ function player(source, engine) {
   }));
   return { window, send: poll.bind(null, false), stage: poll.bind(null, true), video, events, dash, retries: () => retries };
 }
+
+function frameChecks() {
+  const source = "https://example.org/next.mp4";
+  const frame = "/9j/2Q==";
+  const p = player(source);
+  const capture = p.window.moonPlayer.captureFrame;
+  let data = frame;
+  p.events.canvas = {
+    getContext() { return { drawImage(...args) { p.events.draw = args; } }; },
+    toDataURL(type) { return "data:" + type + ";base64," + data; },
+  };
+  assert.equal(capture(), null);
+  for (const [w, h, width, height] of [[1920, 1080, 960, 540], [1080, 1920, 540, 960], [320, 180, 320, 180]]) {
+    Object.assign(p.video, { videoWidth: w, videoHeight: h, readyState: 2 });
+    assert.equal(capture(), frame);
+    assert.deepEqual(p.events.draw, [p.video, 0, 0, width, height]);
+  }
+  data = Buffer.alloc(512 * 1024).toString("base64");
+  assert.equal(capture(), data);
+  data = Buffer.alloc(512 * 1024 + 1).toString("base64");
+  assert.equal(capture(), null);
+  p.events.canvas.toDataURL = () => { throw new Error("SecurityError"); };
+  assert.equal(capture(), null);
+  assert.equal(p.send().error, "");
+
+  const staged = player(source);
+  staged.stage();
+  Object.assign(staged.video, { readyState: 2, videoWidth: 1280, videoHeight: 720 });
+  staged.window.moonPlayer({ source, frame });
+  assert.equal(staged.events.overlay, undefined);
+
+  for (const event of ["firstFrame", "loadeddata", "error", "timeout", "pagehide", "dashError"]) {
+    const { window, video, events } = player(source);
+    if (event === "firstFrame") {
+      video.requestVideoFrameCallback = fn => { events.firstFrame = fn; return 1; };
+      video.cancelVideoFrameCallback = id => { assert.equal(id, 1); delete events.firstFrame; };
+    }
+    const show = () => window.moonPlayer({ source: event === "dashError" ? source + ".mpd" : source, frame });
+    show();
+    assert.equal(events.overlay.src, "data:image/jpeg;base64," + frame);
+    assert.equal(events.delay, 8000);
+    if (event === "error") video.error = { code: 2 };
+    events[event]({});
+    assert.equal(events.overlay, undefined);
+    assert.equal(events.firstFrame, undefined);
+    assert.equal(events.timeout, undefined);
+    show();
+    assert.equal(events.overlay, undefined);
+  }
+}
+
+frameChecks();
 
 function stageChecks() {
   for (const ext of ["mp4", "m3u8", "mpd"]) {

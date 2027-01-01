@@ -38,6 +38,35 @@ let pendingSeek;
 let nativeHLS = false;
 let disposed = false;
 
+const maxFrameBytes = 512 * 1024;
+let frameHandled = false;
+let overlay, frameTimer, frameCallback;
+
+function clearFrame() {
+  if (!overlay) return;
+  overlay.remove();
+  overlay = undefined;
+  clearTimeout(frameTimer);
+  if (frameCallback !== undefined) video.cancelVideoFrameCallback(frameCallback);
+}
+
+function presentFrame(frame) {
+  // A poll may be retried after the page already handled it.
+  if (frameHandled || disposed || error || video.error) return;
+  frameHandled = true;
+  if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth && video.videoHeight) return;
+  overlay = document.createElement("img");
+  overlay.id = "episode-frame";
+  overlay.alt = "";
+  overlay.onerror = clearFrame;
+  overlay.src = "data:image/jpeg;base64," + frame;
+  video.after(overlay);
+  frameTimer = setTimeout(clearFrame, 8000);
+  frameCallback = video.requestVideoFrameCallback?.(clearFrame);
+}
+
+if (!video.requestVideoFrameCallback) video.addEventListener("loadeddata", clearFrame);
+
 function play() {
   if (staging || disposed || recoveringHLS || error) return;
   const request = ++playRequest;
@@ -146,6 +175,7 @@ function startDASH() {
 
 function release() {
   if (disposed) return;
+  clearFrame();
   disposed = true;
   wantsPlayback = false;
   ++playRequest;
@@ -159,6 +189,7 @@ function release() {
 window.addEventListener("pagehide", release, { once: true });
 
 function fail(reason) {
+  clearFrame();
   error ||= reason;
   if (staging) release();
 }
@@ -311,6 +342,7 @@ function startHLS() {
 }
 
 video.addEventListener("error", () => {
+  clearFrame();
   if (disposed || error) return;
   if (video.error?.code === MediaError.MEDIA_ERR_DECODE) {
     if (staging || !recoverHLS()) fail(rejectedCodec || "decode-error");
@@ -421,8 +453,9 @@ function bufferedPosition() {
   return Math.round(t * 1000);
 }
 
-window.moonPlayer = ({ source: address, commands = [], caption, picture, staging: staged = false }) => {
+window.moonPlayer = ({ source: address, commands = [], caption, picture, frame, staging: staged = false }) => {
   // A WebView owns one source. Promotion reuses its engine and command IDs.
+  if (frame && !staged) presentFrame(frame);
   if (!source && !disposed && staged) {
     staging = true;
     video.autoplay = false;
@@ -509,4 +542,25 @@ window.moonPlayer = ({ source: address, commands = [], caption, picture, staging
     duration: Number.isFinite(video.duration) ? video.duration : 0,
     error,
   });
+};
+
+window.moonPlayer.captureFrame = () => {
+  const { videoWidth: w, videoHeight: h } = video;
+  if (disposed || !w || !h || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return null;
+  try {
+    const scale = Math.min(1, 960 / Math.max(w, h));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+    const prefix = "data:image/jpeg;base64,";
+    const url = canvas.toDataURL("image/jpeg", 0.8);
+    if (!url.startsWith(prefix)) return null;
+    const data = url.slice(prefix.length);
+    const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+    return data && data.length / 4 * 3 - padding <= maxFrameBytes ? data : null;
+  } catch {
+    // Cross-origin media can play even when canvas readback is forbidden.
+    return null;
+  }
 };

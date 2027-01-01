@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,6 +35,41 @@ type nativePlayback interface {
 }
 
 type platformPlayer struct{ nativePlayback }
+
+const maxEpisodeJPEG = 512 << 10
+
+func (p *platformPlayer) episodeBox() *boxPlayer {
+	if runtime.GOOS != "android" || p == nil {
+		return nil
+	}
+	box, _ := p.nativePlayback.(*boxPlayer)
+	if box == nil || box.PluginView == nil || box.disposed.Load() {
+		return nil
+	}
+	return box
+}
+
+func (p *platformPlayer) captureEpisodeFrame(ctx context.Context) []byte {
+	box := p.episodeBox()
+	if box == nil || ctx.Err() != nil {
+		return nil
+	}
+	var jpeg []byte // encoding/json decodes the Android Base64 string.
+	args := map[string]any{"id": box.ID, "op": "captureEpisodeFrame"}
+	if mygo.Native(moonAndroidPlugin).Call(ctx, "boxCommand", args, &jpeg) != nil ||
+		ctx.Err() != nil || box.disposed.Load() || len(jpeg) == 0 || len(jpeg) > maxEpisodeJPEG {
+		return nil
+	}
+	return jpeg
+}
+
+func (p *platformPlayer) presentEpisodeFrame(jpeg []byte) {
+	box := p.episodeBox()
+	if box == nil || len(jpeg) == 0 || len(jpeg) > maxEpisodeJPEG {
+		return
+	}
+	box.command("presentEpisodeFrame", append([]byte(nil), jpeg...))
+}
 
 func (p *platformPlayer) setCaption(string) {}
 
@@ -103,6 +139,7 @@ func (p *platformPlayer) textTarget() (int, func(string, any)) {
 // in order, especially a resume seek followed by play or release.
 type boxPlayer struct {
 	*mygo.PluginView
+	disposed    atomic.Bool
 	mu          sync.Mutex
 	last        chan struct{}
 	bufferState mediaBuffer
@@ -183,6 +220,9 @@ func (p *boxPlayer) command(op string, value any) {
 		if before != nil {
 			<-before
 		}
+		if op == "presentEpisodeFrame" && p.disposed.Load() {
+			return
+		}
 		mygo.Native(moonAndroidPlugin).Call(context.Background(), "boxCommand", map[string]any{"id": p.ID, "op": op, "value": value, "audioEpoch": epoch}, nil)
 	}()
 }
@@ -190,4 +230,11 @@ func (p *boxPlayer) Play()                { p.command("play", true) }
 func (p *boxPlayer) Pause()               { p.command("play", false) }
 func (p *boxPlayer) Seek(d time.Duration) { p.command("seek", d.Milliseconds()) }
 func (p *boxPlayer) SetRate(n float64)    { p.command("rate", n) }
-func (p *boxPlayer) Destroy()             { p.off(); p.command("dispose", nil); p.PluginView.Destroy() }
+func (p *boxPlayer) Destroy() {
+	if p.disposed.Swap(true) {
+		return
+	}
+	p.off()
+	p.command("dispose", nil)
+	p.PluginView.Destroy()
+}

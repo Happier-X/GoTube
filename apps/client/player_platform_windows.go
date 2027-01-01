@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"image/png"
 	"io/fs"
@@ -26,6 +27,17 @@ var windowsPlayerFiles embed.FS
 
 // The embedded file server redirects /index.html to the root document.
 const playerDocument = "mygo://localhost/"
+
+// WebView2 maps the embedded MyGo scheme to http://mygo.localhost.
+const playerGuard = `location.origin === "http://mygo.localhost" &&
+	location.pathname === "/" && window.moonPlayer`
+
+const maxEpisodeJPEG = 512 << 10
+
+type episodeCapture struct {
+	ctx    context.Context
+	result chan []byte
+}
 
 func configurePlatform() {
 	assets, err := fs.Sub(windowsPlayerFiles, "windows-player")
@@ -119,6 +131,8 @@ type platformPlayer struct {
 	pending        []playerCommand
 	caption        string
 	pictureChanged chan struct{}
+	captures       chan episodeCapture
+	episodeFrame   []byte
 	shown          *media.SubtitlePicture // owned by the polling goroutine
 	bufferState    mediaBuffer
 }
@@ -184,7 +198,59 @@ func newPlatformPlayer(win *mygo.Window, source string, _, _ bool) (*platformPla
 		web.Destroy()
 		return nil, err
 	}
-	return &platformPlayer{win: win, web: web, source: source, pictureChanged: make(chan struct{}, 1), audio: ui.NewSignalFunc([]webAudioTrack(nil), slices.Equal[[]webAudioTrack])}, nil
+	return &platformPlayer{
+		win: win, web: web, source: source,
+		pictureChanged: make(chan struct{}, 1), captures: make(chan episodeCapture),
+		audio: ui.NewSignalFunc([]webAudioTrack(nil), slices.Equal[[]webAudioTrack]),
+	}, nil
+}
+
+// EvalContext can still wait for main-thread dispatch. Keep that work on
+// the existing polling goroutine and bound both waits, even during Destroy.
+func (p *platformPlayer) captureEpisodeFrame(ctx context.Context) []byte {
+	ctx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	req := episodeCapture{ctx, make(chan []byte, 1)}
+	select {
+	case p.captures <- req:
+	case <-ctx.Done():
+		return nil
+	}
+	select {
+	case frame := <-req.result:
+		return frame
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+func (p *platformPlayer) readEpisodeFrame(ctx context.Context) []byte {
+	if ctx.Err() != nil {
+		return nil
+	}
+	value, err := p.web.Page().EvalContext(ctx, playerGuard+` ? window.moonPlayer.captureFrame() : null`)
+	data, ok := value.(string)
+	if err != nil || !ok || len(data) > base64.StdEncoding.EncodedLen(maxEpisodeJPEG) {
+		return nil
+	}
+	frame, err := base64.StdEncoding.DecodeString(data)
+	if err != nil || len(frame) > maxEpisodeJPEG || !bytes.HasPrefix(frame, []byte{0xff, 0xd8, 0xff}) {
+		return nil
+	}
+	return frame
+}
+
+func (p *platformPlayer) presentEpisodeFrame(jpeg []byte) {
+	if len(jpeg) == 0 || len(jpeg) > maxEpisodeJPEG {
+		return
+	}
+	p.mu.Lock()
+	p.episodeFrame = bytes.Clone(jpeg)
+	p.mu.Unlock()
+	select {
+	case p.pictureChanged <- struct{}{}:
+	default:
+	}
 }
 
 func (p *platformPlayer) view() ui.NativeWebView { return p.web }
@@ -228,6 +294,9 @@ func (p *platformPlayer) OnState(receive func(platformVideoState)) {
 			select {
 			case <-ctx.Done():
 				return
+			case req := <-p.captures:
+				req.result <- p.readEpisodeFrame(req.ctx)
+				continue
 			case <-ticks.C:
 			case <-p.pictureChanged:
 			}
@@ -259,6 +328,10 @@ func (p *platformPlayer) poll(ctx context.Context, staging bool) (platformVideoS
 		commands = commands[:0]
 	}
 	caption := p.caption
+	frame := p.episodeFrame
+	if staging {
+		frame = nil
+	}
 	p.mu.Unlock()
 	pic, picture := captionPicture(caption)
 	if picture {
@@ -270,16 +343,15 @@ func (p *platformPlayer) poll(ctx context.Context, staging bool) (platformVideoS
 		Commands []playerCommand     `json:"commands"`
 		Caption  string              `json:"caption"`
 		Picture  *webSubtitlePicture `json:"picture,omitempty"`
-	}{p.source, staging, commands, caption, pictureUpdate(pic, p.shown)})
+		Frame    []byte              `json:"frame,omitempty"`
+	}{p.source, staging, commands, caption, pictureUpdate(pic, p.shown), frame})
 	if err != nil {
 		return platformVideoState{}, nil, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	// WebView2 maps the embedded MyGo scheme to http://mygo.localhost.
 	// Do not deliver the media URL or commands to any other document.
-	value, err := p.web.Page().EvalContext(ctx, `location.origin === "http://mygo.localhost" &&
-		location.pathname === "/" && window.moonPlayer ? window.moonPlayer(`+string(payload)+`) : null`)
+	value, err := p.web.Page().EvalContext(ctx, playerGuard+` ? window.moonPlayer(`+string(payload)+`) : null`)
 	if err != nil || value == nil {
 		return platformVideoState{}, nil, false
 	}
@@ -293,6 +365,9 @@ func (p *platformPlayer) poll(ctx context.Context, staging bool) (platformVideoS
 	}
 	p.shown = pic
 	p.mu.Lock()
+	if frame != nil {
+		p.episodeFrame = nil
+	}
 	p.bufferState = mediaBuffer{report.Buffering, time.Duration(report.BufferedPosition) * time.Millisecond}
 	if len(commands) > 0 {
 		ack := commands[len(commands)-1].ID

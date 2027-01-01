@@ -48,7 +48,7 @@ func (b *episodeBuffer) takeVOD(a *app, c vodCursor) *preparedEpisode {
 		return nil
 	}
 	p := b.staged.Peek()
-	if p == nil || p.client != a.api || p.vod == nil || p.vod.cursor != c || p.media != p.vod.video.media || p.player == nil || !p.state.Ready || p.state.Playing || p.state.Ended || p.state.Error != "" || p.state.Duration <= 0 || !time.Now().Before(p.expires) {
+	if p == nil || p.client != a.api || p.vod == nil || p.vod.cursor != c || p.media != p.vod.video.media || !p.canContinueVOD(time.Now()) {
 		return nil
 	}
 	b.staged.Set(nil)
@@ -58,6 +58,18 @@ func (b *episodeBuffer) takeVOD(a *app, c vodCursor) *preparedEpisode {
 		p.stop = nil
 	}
 	return p
+}
+
+// Once the user selects the episode, the foreground player can finish
+// loading the same document instead of opening a second stream.
+func (p *preparedEpisode) canContinueVOD(now time.Time) bool {
+	if p.player == nil || p.state.Playing || p.state.Ended || p.state.Error != "" || !now.Before(p.expires) {
+		return false
+	}
+	if p.state.Ready {
+		return p.state.Duration > 0
+	}
+	return now.Before(p.readyBy)
 }
 func (s *vodStage) activate(st tvbox.State, auto bool) *vodRecovery {
 	r := s.session

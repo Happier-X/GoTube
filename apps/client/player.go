@@ -819,6 +819,11 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		}
 	}
 	volumeControls := player.bindVolume(a.store)
+	chrome.transition.bind(player, func() {
+		wantPlay.Set(false)
+		player.Pause()
+		checkpoint()
+	})
 	player.OnState(receive)
 	if prepared.Ready {
 		receive(prepared)

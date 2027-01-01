@@ -65,10 +65,16 @@ func (m *vodManager) downloadButtons(d *vodFilm, route *ui.Signal[int], show fun
 func (m *vodManager) downloads() {
 	q, t := m.queue, m.task
 	selected := ui.NewSignal[*phoneMovie](nil)
+	var incoming []byte
 	var files map[string]phoneMovie
 	view := ui.Current()
 	ui.Dynamic(func() {
 		if movie := selected.Get(); movie != nil {
+			slot := &episodeFrame{jpeg: incoming}
+			incoming = nil
+			life, stop := context.WithCancel(t.ctx)
+			ui.OnCleanup(stop)
+			switching := false
 			ui.Show(func() bool { return !t.a.fullscreen.Get() }, func() {
 				ui.Button("返回下载任务").Style(touchStyle).OnClick(func() { selected.Set(nil) })
 				ui.Text(movie.offlineTitle()).Style(titleStyle)
@@ -77,13 +83,31 @@ func (m *vodManager) downloads() {
 			if target, ok := files[movie.VOD.Next]; ok && target.VOD != nil && target.Source == movie.Source && target.VOD.VodID == movie.VOD.VodID && target.Episode == movie.Episode+1 {
 				next = func() {
 					view.Post(func() {
-						if selected.Peek() == movie && t.ctx.Err() == nil {
-							selected.Set(&target)
+						if selected.Peek() != movie || life.Err() != nil || switching {
+							return
 						}
+						if slot.player == nil {
+							selected.Set(&target)
+							return
+						}
+						switching = true
+						old := slot.player
+						slot.pause()
+						capture := beginEpisodeCapture(life, old.captureEpisodeFrame)
+						go func() {
+							frame := capture()
+							view.Post(func() {
+								switching = false
+								if life.Err() == nil && selected.Peek() == movie && slot.player == old {
+									incoming = frame
+									selected.Set(&target)
+								}
+							})
+						}()
 					})
 				}
 			}
-			m.playOffline(*movie, next)
+			m.playOffline(*movie, next, slot)
 			return
 		}
 		vodScroll(func() {
@@ -177,11 +201,12 @@ func (m phoneMovie) localPlaylist() (string, error) {
 func localVideoClient() *http.Client {
 	return &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
-func (m *vodManager) playOffline(movie phoneMovie, next func()) {
+func (m *vodManager) playOffline(movie phoneMovie, next func(), slot *episodeFrame) {
 	a, dir := m.task.a, m.queue.dir
 	prefs := m.skipSettings(a.store.loadSettings(), movie.VOD.SiteKey, movie.VOD.VodID)
 	file := movie.key() + ".media"
 	chrome, checkpoint := movie.playback(), movie.checkpoint(dir)
+	chrome.transition = slot
 	chrome.nextEpisode = next
 	if next != nil {
 		chrome.canAdvance = func() bool { return true }

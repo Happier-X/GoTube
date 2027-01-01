@@ -2,11 +2,17 @@ package dev.mygo
 
 import android.app.ActivityManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.graphics.drawable.BitmapDrawable
 import android.media.MediaPlayer
 import android.media.MediaCodecList
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.util.Base64
 import android.view.Surface
 import android.view.TextureView
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -21,9 +27,12 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import okhttp3.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.Proxy
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 /** The ASS and GPU renderers work against the active decoder, including the
  * original MediaPlayer still used for non-TVBox views. */
@@ -201,6 +210,104 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     private var error = ""
     private var triedHls = false
     private var firstFrame = false
+    private var textureUpdated = false
+    private var detached = false
+    private var episodeFrame: BitmapDrawable? = null
+    private var episodeTimeout: Runnable? = null
+
+    private companion object {
+        const val MAX_EDGE = 960
+        const val MAX_JPEG = 512 * 1024
+        val frameWorker = Executors.newSingleThreadExecutor()
+        // View.post can wait forever after the Go view has been unbound.
+        val frameMain = Handler(Looper.getMainLooper())
+    }
+
+    fun captureEpisodeFrame(reply: PluginReply) {
+        val target = surface
+        if (closed || error.isNotEmpty() || !firstFrame || !textureUpdated || !isAttachedToWindow ||
+            !isAvailable || target?.isValid != true || width <= 0 || height <= 0) return reply.success(null)
+        val scale = MAX_EDGE.toDouble() / maxOf(width, height, MAX_EDGE)
+        val bitmap = runCatching {
+            getBitmap((width * scale).roundToInt().coerceAtLeast(1),
+                (height * scale).roundToInt().coerceAtLeast(1))
+        }.getOrNull() ?: return reply.success(null)
+        frameWorker.execute {
+            val encoded = runCatching {
+                val bytes = ByteArrayOutputStream()
+                if (bitmap.compress(Bitmap.CompressFormat.JPEG, 80, bytes) && bytes.size() in 1..MAX_JPEG)
+                    Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
+                else null
+            }.getOrNull()
+            bitmap.recycle()
+            frameMain.post {
+                reply.success(if (closed || detached || surface !== target || error.isNotEmpty()) null else encoded)
+            }
+        }
+    }
+
+    fun presentEpisodeFrame(encoded: String) {
+        // A new view may still be waiting for its first layout.
+        if (closed || detached || firstFrame || error.isNotEmpty() ||
+            encoded.length !in 1..((MAX_JPEG + 2) / 3 * 4)) return
+        clearEpisodeFrame()
+        val timeout = Runnable { clearEpisodeFrame() }
+        episodeTimeout = timeout
+        frameMain.postDelayed(timeout, 5000)
+        frameWorker.execute {
+            val bitmap = runCatching {
+                val bytes = Base64.decode(encoded, Base64.NO_WRAP)
+                if (bytes.size !in 1..MAX_JPEG) return@runCatching null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outMimeType != "image/jpeg" || bounds.outWidth !in 1..MAX_EDGE ||
+                    bounds.outHeight !in 1..MAX_EDGE) return@runCatching null
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.getOrNull()
+            frameMain.post {
+                // The timeout also identifies this request across asynchronous detach/rebind.
+                if (episodeTimeout !== timeout) {
+                    bitmap?.recycle()
+                } else if (bitmap == null || closed || detached || firstFrame || error.isNotEmpty()) {
+                    bitmap?.recycle()
+                    clearEpisodeFrame()
+                } else {
+                    val drawable = BitmapDrawable(resources, bitmap)
+                    episodeFrame = drawable
+                    layoutEpisodeFrame()
+                    overlay.add(drawable)
+                }
+            }
+        }
+    }
+
+    private fun layoutEpisodeFrame() {
+        val frame = episodeFrame ?: return
+        val w = frame.bitmap.width
+        val h = frame.bitmap.height
+        val scale = minOf(width.toFloat() / w, height.toFloat() / h)
+        val dx = (width - (w * scale).roundToInt()) / 2
+        val dy = (height - (h * scale).roundToInt()) / 2
+        frame.setBounds(dx, dy, width - dx, height - dy)
+    }
+
+    private fun clearEpisodeFrame() {
+        episodeTimeout?.let { frameMain.removeCallbacks(it) }
+        episodeTimeout = null
+        episodeFrame?.let { overlay.remove(it) }
+        episodeFrame = null
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        detached = false
+    }
+
+    override fun onDetachedFromWindow() {
+        detached = true
+        clearEpisodeFrame()
+        super.onDetachedFromWindow()
+    }
     private val pictureTimeout = Runnable {
         if (!closed && error.isEmpty() && output?.isValid == true && !firstFrame &&
             decoder.isPlaying && decoder.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO))
@@ -222,7 +329,10 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         surfaceTextureListener = this
         lifecycle?.addObserver(audioLifecycle)
         decoder.addListener(this)
-        addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ -> fit() }
+        addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ ->
+            layoutEpisodeFrame()
+            if (!closed) fit()
+        }
     }
 
     private val picturePrefs = context.getSharedPreferences("player_video_orientation", Context.MODE_PRIVATE)
@@ -258,6 +368,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
 
     override fun onVideoSizeChanged(videoSize: VideoSize) { fit() }
     override fun onRenderedFirstFrame() {
+        clearEpisodeFrame()
         frameWatch.reset()
         firstFrame = true
         decoder.videoFormat?.let { playedFormats.add(it.decodeKey) }
@@ -376,6 +487,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     }
 
     private fun fail(reason: String) {
+        clearEpisodeFrame()
         removeCallbacks(pictureTimeout)
         error = reason
         ready = false
@@ -383,6 +495,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         send()
     }
     override fun onPlayerError(e: PlaybackException) {
+        clearEpisodeFrame()
         if (closed || error.isNotEmpty()) return
         val reason = "Media3 " + e.errorCodeName
         when (e.errorCode) {
@@ -465,6 +578,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
             "seek" -> decoder.seekTo(args.getLong("value").coerceAtLeast(0))
             "rate" -> decoder.setPlaybackSpeed(args.getDouble("value").toFloat().coerceIn(0.25f,4f))
             "dispose" -> {
+                clearEpisodeFrame()
                 captions.detach()
                 closed = true
                 lifecycle?.removeObserver(audioLifecycle)
@@ -523,8 +637,10 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         }
     }
     override fun onSurfaceTextureSizeChanged(t: SurfaceTexture,w: Int,h: Int) {}
-    override fun onSurfaceTextureUpdated(t: SurfaceTexture) {}
+    override fun onSurfaceTextureUpdated(t: SurfaceTexture) { textureUpdated = true }
     override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean {
+        textureUpdated = false
+        clearEpisodeFrame()
         setOutput(null)
         surface?.release()
         surface = null

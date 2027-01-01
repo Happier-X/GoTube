@@ -2,6 +2,15 @@
 #picture img { position: absolute; }
 html, body { width: 100%; height: 100%; margin: 0; background: #000; }
 video { display: block; width: 100%; height: 100%; object-fit: contain; }
+#episode-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+  pointer-events: none;
+}
 #caption {
   position: absolute;
   z-index: 1;
