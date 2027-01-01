@@ -17,6 +17,70 @@ func (a *app) playHeaderMedia(video *libraryPlayback, prefs settings, chrome and
 	a.playHeaderMediaAt(video, prefs, chrome, 0, nil, func(videoState) {})
 }
 
+// Ordinary manifests and seekable files keep their existing player. IPTV
+// endpoints without an extension must be classified by their first bytes.
+func probeBroadcast(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && !isPlaylist(raw) && !dashManifest(raw) && !isDirectVideoFile(u.Path)
+}
+
+func openBroadcast(ctx context.Context, client *http.Client, video *libraryPlayback) (string, error) {
+	if !video.live || !cmsMediaURL(video.media) {
+		return "", errCMS
+	}
+	route := mediarelay.New(client, video.media, mergeHeaderMaps(nil, video.headers), cmsMediaURL)
+	root, serve, err := route.OpenBroadcast(ctx)
+	if err != nil {
+		return "", err
+	}
+	base, err := media.ServeLocal(ctx, client, "live", serve)
+	if err != nil {
+		return "", err
+	}
+	return base + root, nil
+}
+
+func (a *app) playBroadcast(video *libraryPlayback, prefs settings, chrome androidPlayback) {
+	attempt := ui.NewSignal(0)
+	chrome.liveRetry = func() { attempt.Set(attempt.Peek() + 1) }
+	ui.Dynamic(func() {
+		attempt.Get()
+		life, stop := context.WithCancel(context.Background())
+		client := playbackHTTP(prefs.liveProxy(), true, true)
+		ui.OnCleanup(func() { stop(); client.CloseIdleConnections() })
+		source := ui.NewSignal("")
+		failed := ui.NewSignal(false)
+		view := ui.Current()
+		go func() {
+			raw, err := openBroadcast(life, client, video)
+			view.Post(func() {
+				if life.Err() != nil {
+					return
+				}
+				if err != nil {
+					stop()
+					failed.Set(true)
+					if chrome.liveFailed != nil {
+						chrome.liveFailed()
+					}
+					return
+				}
+				source.Set(raw)
+			})
+		}()
+		ui.Dynamic(func() {
+			if raw := source.Get(); raw != "" {
+				a.playResolvedMedia(raw, 0, prefs, true, nil, chrome, func(videoState) {})
+			} else if failed.Get() {
+				ui.Text("直播连接失败，请重试或换线。").Style(dangerStyle)
+				ui.Button("重试播放").Style(touchStyle).OnClick(chrome.liveRetry)
+			} else {
+				ui.Text("正在连接直播源…").Style(mutedStyle)
+			}
+		})
+	})
+}
+
 func (a *app) playHeaderMediaAt(video *libraryPlayback, prefs settings, chrome androidPlayback, position int64, pick func(), save func(videoState)) {
 	life, stop := context.WithCancel(context.Background())
 	ui.OnCleanup(stop)

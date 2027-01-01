@@ -46,6 +46,7 @@ type androidPlayback struct {
 	boxProgress                 func()
 	liveFailed                  func()
 	liveReconnect               func()
+	liveRetry                   func()
 	boxMedia                    bool
 	hevcVideo, dolbyUnavailable bool
 	tryOtherAudio               func(string) bool

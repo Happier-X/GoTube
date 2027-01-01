@@ -147,6 +147,10 @@ func (a *app) playResolvedMedia(episode string, position int64, prefs settings, 
 	ui.Dynamic(func() {
 		attempt.Get()
 		a.mountVideo(episode, resume, prefs, live, rate, openPicker, chrome, func() {
+			if live && chrome.liveRetry != nil {
+				chrome.liveRetry()
+				return
+			}
 			if chrome.vodSkip != nil && chrome.vodSkip.retry != nil {
 				chrome.vodSkip.retry()
 				return
@@ -601,6 +605,12 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 				}
 				if recoverLive(reason) {
 					startup.Stop()
+					return
+				}
+				if current.Ended && current.Error == "" && chrome.liveRetry != nil {
+					startup.Stop()
+					wantPlay.Set(false)
+					problem.Set("直播已断开，请重试或换线。")
 					return
 				}
 			} else if current.Playing && current.Position > 0 {

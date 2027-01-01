@@ -286,6 +286,8 @@ func (a *app) libraryBrowserFor(liveOnly bool, hit *vodFileHit) {
 					selected := ui.NewSignal(video.media)
 					if video.private != nil {
 						a.playPrivateLibrary(video, prefs, chrome)
+					} else if runtime.GOOS == "windows" && video.live && probeBroadcast(video.media) {
+						a.playBroadcast(video, prefs, chrome)
 					} else if video.live && (prefs.liveProxy() != "" || len(video.headers) > 0 && (runtime.GOOS == "windows" || dashManifest(video.media))) {
 						a.playHeaderMedia(video, prefs, chrome)
 					} else if !video.live {
