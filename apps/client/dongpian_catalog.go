@@ -44,6 +44,7 @@ func (m *vodManager) dpCatalog(back func()) {
 	page := ui.NewSignal[*dpBrowsePage](nil)
 	detail := ui.NewSignal[*tvbox.VodDetail](nil)
 	query := ui.NewSignal("")
+	saved := ui.NewSignal(false)
 	load := func(p dpBrowsePage) {
 		if len(p.cursors) == 0 {
 			p.cursors = []string{""}
@@ -63,9 +64,53 @@ func (m *vodManager) dpCatalog(back func()) {
 			}, nil
 		})
 	}
+	connect := func(key string, remember bool) {
+		m.run(30*time.Second, func(ctx context.Context) (func(), error) {
+			stored := key == ""
+			if stored {
+				var err error
+				key, err = m.profile.dpKey(ctx)
+				if err != nil || key == "" {
+					return func() {
+						saved.Set(err != nil)
+						if err != nil {
+							t.status.Set(err.Error())
+						}
+					}, nil
+				}
+			}
+			client := newDPClient(key)
+			items, next, err := client.browse(ctx, "", "home", "")
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			var saveErr error
+			if err == nil && remember && !stored {
+				saveErr = m.profile.saveDPKey(ctx, key)
+			}
+			return func() {
+				if ctx.Err() != nil {
+					return
+				}
+				if stored {
+					saved.Set(true)
+				}
+				if err != nil {
+					t.status.Set(err.Error())
+					return
+				}
+				if saveErr != nil {
+					t.status.Set("授权成功，但未能安全保存新密钥。本次可用。")
+				} else if remember {
+					saved.Set(true)
+				}
+				page.Set(&dpBrowsePage{client: client, channel: "home", cursors: []string{""}, items: items, next: next})
+			}, nil
+		})
+	}
 	ui.Current().Post(func() {
 		if t.ctx.Err() == nil && page.Peek() == nil && !t.busy.Peek() {
-			load(dpBrowsePage{client: newDPClient(""), channel: "home"})
+			connect("", false)
 		}
 	})
 	ui.Show(func() bool { return detail.Get() != nil }, func() {
@@ -90,7 +135,7 @@ func (m *vodManager) dpCatalog(back func()) {
 			ui.Dynamic(func() {
 				p := page.Get()
 				if p == nil {
-					vodScroll(func() { m.dpConnect(load) })
+					vodScroll(func() { m.dpConnect(saved, connect) })
 					return
 				}
 				vodScroll(func() {
@@ -110,17 +155,41 @@ func (m *vodManager) dpCatalog(back func()) {
 	})
 }
 
-func (m *vodManager) dpConnect(load func(dpBrowsePage)) {
+func (m *vodManager) dpConnect(saved *ui.Signal[bool], load func(string, bool)) {
 	t := m.task
 	key := ui.NewSignal("")
+	remember := ui.NewSignal(true)
 	connect := func() {
-		if !t.busy.Peek() {
-			load(dpBrowsePage{client: newDPClient(key.Peek()), channel: "home"})
+		if t.busy.Peek() {
+			return
 		}
+		value := strings.TrimSpace(key.Peek())
+		if value == "" || len(value) > 4096 {
+			t.status.Set("请填写有效的懂片帝 API 密钥")
+			return
+		}
+		key.Set("")
+		load(value, remember.Peek())
 	}
-	ui.Text("内置懂片帝直接访问 www.dongpian.ai。如需授权，请使用服务方提供的 API 签名密钥，仅本次使用。").Style(mutedStyle)
-	ui.TextInput(key).Password(true).Autocorrect(false).ReadOnly(t.busy).OnSubmit(connect).Label("API 密钥（选填）").Style(s.Width(s.Fill), s.MinHeight(46))
-	ui.Button("加载推荐").Style(primaryStyle).Disabled(t.busy).OnClick(connect)
+	ui.Text("请使用服务方授权的懂片帝 API 密钥。仅向 www.dongpian.ai 发送请求签名。").Style(mutedStyle)
+	ui.Show(saved, func() {
+		ui.Text("本机已有授权记录。仅本次使用新密钥时，原记录不变。").Style(mutedStyle)
+		ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
+			ui.Button("用已保存的密钥重试").Style(touchStyle).Disabled(t.busy).OnClick(func() { load("", false) })
+			ui.Button("清除本机密钥").Style(touchStyle).Disabled(t.busy).OnClick(func() {
+				m.run(5*time.Second, func(context.Context) (func(), error) {
+					return func() {
+						saved.Set(false)
+						key.Set("")
+						t.status.Set("已清除本机密钥")
+					}, m.profile.forgetDPKey()
+				})
+			})
+		})
+	})
+	ui.TextInput(key).Password(true).Autocorrect(false).ReadOnly(t.busy).OnSubmit(connect).Label("API 密钥").Style(s.Width(s.Fill), s.MinHeight(46))
+	ui.Checkbox(remember, "验证成功后在本机加密保存").Disabled(t.busy)
+	ui.Button("验证并加载推荐").Style(primaryStyle).Disabled(t.busy).OnClick(connect)
 }
 
 func (m *vodManager) dpResults(p dpBrowsePage, query *ui.Signal[string], load func(dpBrowsePage), open func(tvbox.Vod)) {

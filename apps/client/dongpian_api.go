@@ -27,6 +27,9 @@ const dpOrigin = "https://www.dongpian.ai"
 
 var errDPResponse = errors.New("懂片帝返回的数据不可用")
 var errDPAuth = errors.New("懂片帝拒绝访问，请检查 API 授权或当前线路权限")
+var errDPSignature = errors.New("懂片帝签名未通过，请检查系统时间，或在授权设置中更新 API 密钥")
+var errDPTemporary = errors.New("懂片帝暂时不可用，请稍后重试")
+var errDPNetwork = errors.New("无法连接懂片帝，请检查网络")
 
 type dpClient struct {
 	api, assets *http.Client
@@ -42,6 +45,20 @@ func newDPClient(key string) *dpClient {
 
 // API and CDN requests never share a cookie jar or signing headers.
 func (c *dpClient) read(ctx context.Context, raw string, body any, asset bool, limit int64) ([]byte, error) {
+	data, err := c.readOnce(ctx, raw, body, asset, limit)
+	// Only replay an idempotent API read. Rebuild the signature and nonce.
+	if !asset && body == nil && (err == errDPTemporary || err == errDPNetwork) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(350 * time.Millisecond):
+			return c.readOnce(ctx, raw, nil, false, limit)
+		}
+	}
+	return data, err
+}
+
+func (c *dpClient) readOnce(ctx context.Context, raw string, body any, asset bool, limit int64) ([]byte, error) {
 	if !cmsMediaURL(raw) {
 		return nil, errDPResponse
 	}
@@ -90,11 +107,19 @@ func (c *dpClient) read(ctx context.Context, raw string, body any, asset bool, l
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("无法连接懂片帝，请检查网络")
+		return nil, errDPNetwork
 	}
 	defer res.Body.Close()
 	if res.StatusCode == 401 || res.StatusCode == 403 {
+		var failure struct{ Error struct{ Code string } }
+		if !asset && json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&failure) == nil &&
+			failure.Error.Code == "invalid_request_signature" {
+			return nil, errDPSignature
+		}
 		return nil, errDPAuth
+	}
+	if res.StatusCode == 502 || res.StatusCode == 503 || res.StatusCode == 504 {
+		return nil, errDPTemporary
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, fmt.Errorf("懂片帝请求失败（HTTP %d）", res.StatusCode)
@@ -196,6 +221,11 @@ func (c *dpClient) browse(ctx context.Context, keyword, channel, cursor string) 
 	}
 	if err := c.call(ctx, path, nil, &res); err != nil {
 		return nil, "", err
+	}
+	// An empty object or an error envelope with HTTP 200 must not
+	// validate a replacement key. An explicitly empty feed is valid.
+	if channel == "home" && res.Sections == nil && res.Cards == nil && res.Items == nil {
+		return nil, "", errDPResponse
 	}
 	var items []tvbox.Vod
 	seen := map[string]bool{}

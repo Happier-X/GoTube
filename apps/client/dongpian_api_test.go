@@ -10,6 +10,57 @@ import (
 	"testing"
 )
 
+func TestDPRejectInvalidHomeResponse(t *testing.T) {
+	c := newDPClient("fixture")
+	c.api.Transport = updateRoundTrip(func(*http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		io.WriteString(w, `{"error":{"code":"invalid_request_signature"}}`)
+		return w.Result(), nil
+	})
+	if _, _, err := c.browse(t.Context(), "", "home", ""); !errors.Is(err, errDPResponse) {
+		t.Fatal("an error response must not validate a replacement key")
+	}
+}
+
+func TestDPRetryPolicy(t *testing.T) {
+	for _, test := range []struct {
+		code  int
+		post  bool
+		want  error
+		count int
+	}{
+		{503, false, nil, 2}, {502, true, errDPTemporary, 1}, {401, false, errDPSignature, 1}, {403, false, errDPAuth, 1},
+	} {
+		c := newDPClient("fixture")
+		var nonce, signature string
+		attempts := 0
+		c.api.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+			attempts++
+			n, s := r.Header.Get("X-AI-Movie-Nonce"), r.Header.Get("X-AI-Movie-Signature")
+			if n == nonce || s == signature {
+				t.Fatal("missing or reused signature")
+			}
+			nonce, signature = n, s
+			w := httptest.NewRecorder()
+			if attempts == 1 {
+				w.WriteHeader(test.code)
+			}
+			if test.code == 401 {
+				io.WriteString(w, `{"error":{"code":"invalid_request_signature"}}`)
+			}
+			return w.Result(), nil
+		})
+		var body any
+		if test.post {
+			body = map[string]string{"ticket": "test"}
+		}
+		_, err := c.read(t.Context(), dpOrigin+"/v1/test", body, false, 1024)
+		if !errors.Is(err, test.want) || attempts != test.count {
+			t.Fatalf("status %d: %v after %d", test.code, err, attempts)
+		}
+	}
+}
+
 func TestDPDirectCatalog(t *testing.T) {
 	c := newDPClient("fixture")
 	c.api.Transport = updateRoundTrip(func(r *http.Request) (*http.Response, error) {

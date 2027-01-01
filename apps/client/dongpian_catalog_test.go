@@ -9,12 +9,28 @@ import (
 )
 
 func TestDPBuiltinEntry(t *testing.T) {
-	m := vodManager{task: mobileTask{busy: ui.NewSignal(false)}}
-	var p dpBrowsePage
-	tt := newTestUI(t, func() { ui.Column().Style(pageStyle).Children(func() { m.dpConnect(func(q dpBrowsePage) { p = q }) }) }, 360, 740)
+	m := vodManager{task: mobileTask{busy: ui.NewSignal(false), status: ui.NewSignal("")}}
+	var key string
+	var remember bool
+	saved := ui.NewSignal(false)
+	tt := newTestUI(t, func() {
+		ui.Column().Style(pageStyle).Children(func() { m.dpConnect(saved, func(k string, r bool) { key, remember = k, r }) })
+	}, 360, 740)
 	defer tt.Close()
-	if err := tt.Click("加载推荐"); err != nil || p.client == nil || p.channel != "home" || p.client.key != "" {
+	if err := tt.Click("验证并加载推荐"); err != nil || m.task.status.Peek() == "" {
+		t.Fatal(err)
+	}
+	if err := tt.Click("API 密钥"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("fixture")
+	if err := tt.Click("验证并加载推荐"); err != nil || key != "fixture" || !remember {
 		t.Fatal(err, tt.Texts())
+	}
+	saved.Set(true)
+	tt.Frame()
+	if err := tt.Click("用已保存的密钥重试"); err != nil || key != "" || remember {
+		t.Fatal(err)
 	}
 }
 

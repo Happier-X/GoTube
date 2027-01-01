@@ -130,6 +130,9 @@ func (c *dpClient) video(ctx context.Context, d *tvbox.VodDetail, route, index i
 			attempts++
 		}
 		raw, err := c.resolve(ctx, lines[i])
+		if errors.Is(err, errDPSignature) {
+			return nil, nil, err
+		}
 		if err != nil {
 			last = err
 			continue

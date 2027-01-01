@@ -97,7 +97,7 @@ func (m *vodManager) dpPlayer(c *dpClient, d *tvbox.VodDetail, back func()) {
 			unlink := context.AfterFunc(life, cancel)
 			defer unlink()
 			v, stream, err := c.video(req, d, q.route, q.index, q.quality, base)
-			if err != nil && automatic && req.Err() == nil {
+			if err != nil && err != errDPSignature && err != errDPAuth && automatic && req.Err() == nil {
 				if anyLine, valid := q.onRoute(d, 0); valid && anyLine != q {
 					q = anyLine
 					v, stream, err = c.video(req, d, q.route, q.index, q.quality, base)
