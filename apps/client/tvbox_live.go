@@ -15,9 +15,10 @@ import (
 const livePlaylist tvbox.RemoteKind = "live-playlist"
 
 type liveLine struct {
-	title, raw string
-	headers    map[string]string
-	remaining  []liveLine
+	title, raw     string
+	headers        map[string]string
+	remaining      []liveLine
+	proxy, retried bool
 }
 
 // Rotate only within the selected channel. Never retry aliases of the same URL.
@@ -51,6 +52,7 @@ func (line liveLine) next() *liveLine {
 	}
 	next := line.remaining[0]
 	next.remaining = line.remaining[1:]
+	next.proxy = line.proxy
 	return &next
 }
 
@@ -224,6 +226,11 @@ func (line liveLine) play(ctx context.Context) (*libraryPlayback, error) {
 		}
 		if video, err := current.open(ctx); err == nil {
 			video.nextLine = current.next()
+			if !current.retried {
+				retry := *current
+				retry.retried = true
+				video.retryLine = &retry
+			}
 			return video, nil
 		}
 	}
@@ -235,7 +242,7 @@ func (line liveLine) open(ctx context.Context) (*libraryPlayback, error) {
 		return nil, errCMS
 	}
 	media := line.raw
-	if runtime.GOOS == "android" && len(line.headers) > 0 && !dashManifest(media) {
+	if runtime.GOOS == "android" && !line.proxy && len(line.headers) > 0 && !dashManifest(media) {
 		// Keep VOD ad filtering and account state out of the live relay.
 		var err error
 		media, err = (&apiClient{}).preparePlayableMedia(ctx, media, line.headers)

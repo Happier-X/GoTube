@@ -57,6 +57,7 @@ type libraryPage struct {
 
 type libraryPlayback struct {
 	nextLine             *liveLine
+	retryLine            *liveLine
 	private              *libraryAccess
 	danmaku              string
 	title, media, remote string
@@ -165,9 +166,13 @@ func (a *app) libraryBrowserFor(liveOnly bool, hit *vodFileHit) {
 		if t.busy.Peek() {
 			return
 		}
-		if next.line != nil && a.store.loadSettings().DisableAutoSource {
+		if next.line != nil {
+			prefs := a.store.loadSettings()
 			line := *next.line
-			line.remaining = nil
+			line.proxy = prefs.liveProxy() != ""
+			if prefs.DisableAutoSource {
+				line.remaining = nil
+			}
 			next.line = &line
 		}
 		t.status.Set("")
@@ -257,22 +262,28 @@ func (a *app) libraryBrowserFor(liveOnly bool, hit *vodFileHit) {
 				a.defaultPlayer(prefs, video, func() { play.Set(nil) }, func() {
 					chrome := libraryChrome(video.title)
 					chrome.boxMedia = video.live
-					if video.live && video.nextLine != nil && !prefs.DisableAutoSource {
-						chrome.liveFailed = func() {
+					if video.live {
+						reload := func(line *liveLine, message string) {
 							if play.Peek() != video || t.busy.Peek() || t.ctx.Err() != nil || !a.playbackActive() {
 								return
 							}
 							next := *page.Peek()
-							next.line = video.nextLine
+							next.line = line
 							play.Set(nil)
 							load(next, "")
-							t.status.Set("正在切换到 " + next.line.title)
+							t.status.Set(message + next.line.title)
+						}
+						if video.nextLine != nil && !prefs.DisableAutoSource {
+							chrome.liveFailed = func() { reload(video.nextLine, "正在切换到 ") }
+						}
+						if video.retryLine != nil {
+							chrome.liveReconnect = func() { reload(video.retryLine, "正在重新连接 ") }
 						}
 					}
 					selected := ui.NewSignal(video.media)
 					if video.private != nil {
 						a.playPrivateLibrary(video, prefs, chrome)
-					} else if video.live && len(video.headers) > 0 && (runtime.GOOS == "windows" || dashManifest(video.media)) {
+					} else if video.live && (prefs.liveProxy() != "" || len(video.headers) > 0 && (runtime.GOOS == "windows" || dashManifest(video.media))) {
 						a.playHeaderMedia(video, prefs, chrome)
 					} else if !video.live {
 						chrome.quality = &episodeQuality{play: ui.NewSignal(true)}

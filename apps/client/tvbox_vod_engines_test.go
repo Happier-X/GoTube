@@ -231,6 +231,36 @@ func TestVODPluginAuthorization(t *testing.T) {
 	if err := play(); err != nil || calls != 5 {
 		t.Fatal(err, calls)
 	}
+	t.Run("native stream belongs to this authorized play request", func(t *testing.T) {
+		const local = "http://127.0.0.1:41234/c7699172-0ee5-4e09-a57f-c25f3ecaffa4/media.mp4"
+		original := c.direct.runSpider
+		defer func() {
+			c.direct.runSpider = original
+			relayRoots.Lock()
+			defer relayRoots.Unlock()
+			for i, raw := range relayRoots.urls {
+				if raw == local {
+					relayRoots.urls[i] = ""
+				}
+			}
+		}()
+		native := true
+		c.direct.runSpider = func(ctx context.Context, _ phoneSpider, op, value, flag string) (string, error) {
+			if native {
+				*ctx.Value(spiderMediaKey{}).(*string) = local
+				return `{"url":"proxy://do=video","parse":1}`, nil
+			}
+			return `{"url":"` + local + `"}`, nil
+		}
+		v, err := p.resolveEpisode(ctx, sel.cfg, *home, d.Vod.ID, r.Flag, r.Episodes[0], c.base)
+		if err != nil || v.media != local || len(v.headers) != 0 || externalVODAllowed(v, c.base) || platformMediaURLProblem(v.media, c.base) != "" {
+			t.Fatal(v, err)
+		}
+		native = false
+		if err := play(); err == nil {
+			t.Fatal("plugin JSON reused an unrelated registered local stream")
+		}
+	})
 	changed := *source.Plugin
 	changed.SHA256 = strings.Repeat("b", 64)
 	source.Plugin = &changed

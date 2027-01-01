@@ -408,6 +408,9 @@ class MoonAndroidPlugin : MyGoPlugin {
                 MoonSubtitleAudio.cancel(args.optString("key"))
                 return reply.success(true)
             }
+            "tvBoxSpiderMedia" -> {
+                return reply.success(MoonSpiderStream.active(args.getString("url"), args.optBoolean("revoke")))
+            }
             "tvBoxSpider" -> {
                 val app = PluginHost.activity?.applicationContext
                     ?: return reply.failure(PluginFailure("NoActivity", "No activity"))
@@ -418,6 +421,7 @@ class MoonAndroidPlugin : MyGoPlugin {
                 }
                 SpiderServiceBase.run(app, args) { result, issue ->
                     reply.success(JSONObject().put("data", result ?: "").put("issue", issue)
+                        .put("mediaRelay", args.optString("mediaRelay"))
                         .put("workers", SpiderServiceBase.workerLimit()))
                 }
                 return

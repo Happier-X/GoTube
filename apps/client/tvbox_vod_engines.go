@@ -134,6 +134,11 @@ func (p vodProfile) reader(ctx context.Context, q *vodPage) (*tvbox.Client, erro
 		if !current || !c.spiderEnabled() {
 			return "", errVODChanged
 		}
+		if dst, ok := ctx.Value(spiderMediaKey{}).(*string); ok && *dst != "" {
+			if err != nil || ctx.Err() != nil || op != "play" || !c.bindSpiderMedia(plan, *dst) {
+				*dst = ""
+			}
+		}
 		return result, err
 	}), nil
 }
@@ -154,6 +159,7 @@ func (p vodProfile) resolveEpisode(ctx context.Context, cfg *tvbox.LoadedConfig,
 // Keep the untried qualities and parsers for this episode only. A player
 // failure can then advance without calling playerContent a second time.
 type vodResolver struct {
+	spiderStream   string // issued by the native host for this resolution only
 	danmaku        string
 	download       bool
 	preferred      string
@@ -174,6 +180,7 @@ func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig
 	site := q.site
 	headers := site.Headers
 	reply := playbackReply{urls: []string{ep.URL}, playURL: site.PlayURL}
+	var stream string
 	var rules []boxParse
 	if site.Type == tvbox.SiteSpider || site.Type == tvbox.SiteT4 {
 		_, inline := splitInlineHeaders(ep.URL)
@@ -183,14 +190,27 @@ func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig
 			return nil, err
 		}
 		ctx = context.WithValue(ctx, spiderDetailIDKey{}, detailID)
+		if q.grant != nil && q.grant.Plugin != nil && q.grant.Plugin.Engine == "" {
+			ctx = context.WithValue(ctx, spiderMediaKey{}, &stream)
+		}
 		data, err := reader.PlayerResponse(ctx, site, flag, ep.URL)
 		if err != nil {
 			return nil, vodRequestError(err, errVODParse)
 		}
 		var ok bool
 		reply, ok = decodePlayback(data)
-		if !ok {
+		if stream != "" && registeredRelay(stream) {
+			// Keep usable direct qualities ahead of the plugin's stream. A
+			// loopback route must never be passed to external JSON parsers.
+			if !ok || reply.needsParse {
+				reply.urls = nil
+			}
+			reply.urls = append(reply.urls, stream)
+			reply.needsParse = false
+		} else if !ok {
 			return nil, errVODParse
+		} else {
+			stream = ""
 		}
 		if reply.playURL == "" {
 			reply.playURL = site.PlayURL
@@ -204,7 +224,7 @@ func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig
 			rules = append(rules, boxParse(r))
 		}
 	}
-	r := &vodResolver{page: q, ep: ep, headers: headers, reply: reply, subs: reply.subs, danmaku: reply.danmaku}
+	r := &vodResolver{page: q, ep: ep, headers: headers, reply: reply, subs: reply.subs, danmaku: reply.danmaku, spiderStream: stream}
 	r.rememberShare(reply)
 	clean, extra := playbackAddress(reply.urls[0])
 	// T4 and playerContent explicitly indicate when the returned URL needs
@@ -279,6 +299,9 @@ func (r *vodResolver) checkGrant(ctx context.Context, p vodProfile) error {
 }
 
 func (r *vodResolver) candidate(ctx context.Context, api *apiClient, raw, base string) (*libraryPlayback, error) {
+	if raw != "" && raw == r.spiderStream && !r.download && r.page.grant != nil && registeredRelay(raw) {
+		return &libraryPlayback{media: raw, title: r.ep.Name, tracks: r.subs, danmaku: r.danmaku}, nil
+	}
 	ep, site := r.ep, r.page.site
 	ep.URL, site.Headers = r.reply.stream(raw, r.headers)
 	if r.download {
@@ -344,7 +367,7 @@ func (r *vodResolver) next(ctx context.Context, p vodProfile, base string, seen 
 		if r.choices == nil {
 			for _, raw := range r.reply.urls {
 				clean, _ := playbackAddress(raw)
-				if _, share := parseDriveShare(clean); !share && cmsMediaURL(clean) && platformMediaURLProblem(clean, base) == "" {
+				if _, share := parseDriveShare(clean); !share && (cmsMediaURL(clean) || !r.download && raw != "" && raw == r.spiderStream) && platformMediaURLProblem(clean, base) == "" {
 					r.choices = append(r.choices, streamQuality{Name: r.reply.labels[raw], URL: raw})
 				}
 			}

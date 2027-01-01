@@ -201,6 +201,18 @@ function updatePicture(picture) {
   layoutPicture();
 }
 
+// Only the contiguous range at the playback head counts. A prefetched
+// fragment beyond a gap must not keep a stalled stream alive indefinitely.
+function bufferedPosition() {
+  const t = video.currentTime;
+  const ranges = video.buffered;
+  for (let i = 0; i < (ranges?.length || 0); i++) {
+    if (ranges.start(i) <= t + 0.05 && t <= ranges.end(i))
+      return Math.round(ranges.end(i) * 1000);
+  }
+  return Math.round(t * 1000);
+}
+
 window.moonPlayer = ({ source: address, commands, caption, picture }) => {
   if (picture !== undefined) updatePicture(picture);
   const label = document.getElementById("caption");
@@ -243,6 +255,9 @@ window.moonPlayer = ({ source: address, commands, caption, picture }) => {
   if (!video.seeking && !recoveringHLS) position = video.currentTime;
   return JSON.stringify({
     audio: audioChoices(),
+    buffering: wantsPlayback && !recoveringHLS && !video.paused && !video.ended &&
+      !video.seeking && video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA,
+    bufferedPosition: bufferedPosition(),
     ready: video.readyState >= HTMLMediaElement.HAVE_METADATA,
     playing: !video.paused && !video.ended,
     ended: video.ended,

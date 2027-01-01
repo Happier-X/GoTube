@@ -427,7 +427,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					if !eligible || !active() || cast.target.Peek().ControlURL != "" {
 						return
 					}
-					if progressed && !strings.Contains(reason, "解码器") && recovery.refreshAfterDrop(time.Now()) {
+					if progressed && recovery.retryInterruption(reason, time.Now()) {
 						video.Set(nil)
 						retryAvailable.Set(true)
 						advance(nil)

@@ -22,11 +22,11 @@ func (a *app) playHeaderMediaAt(video *libraryPlayback, prefs settings, chrome a
 	ui.OnCleanup(stop)
 	proxy := prefs.VODProxy
 	if video.live {
-		proxy = ""
+		proxy = prefs.liveProxy()
 	}
-	client := vodHTTP(proxy, true)
+	client := playbackHTTP(proxy, true, video.live)
 	ui.OnCleanup(client.CloseIdleConnections)
-	source, err := openLiveRelay(life, client, video.media, video.headers)
+	source, err := openPlaybackRelay(life, client, video.media, video.headers, filterVODAds(video, prefs))
 	if err != nil {
 		ui.Text("无法启动本机播放中继，请返回目录重试").Style(dangerStyle)
 		if chrome.liveFailed != nil {
@@ -62,6 +62,10 @@ func dashManifest(raw string) bool {
 }
 
 func openLiveRelay(ctx context.Context, client *http.Client, source string, headers map[string]string) (string, error) {
+	return openPlaybackRelay(ctx, client, source, headers, false)
+}
+
+func openPlaybackRelay(ctx context.Context, client *http.Client, source string, headers map[string]string, filterAds bool) (string, error) {
 	if !cmsMediaURL(source) {
 		return "", errCMS
 	}
@@ -69,6 +73,8 @@ func openLiveRelay(ctx context.Context, client *http.Client, source string, head
 	serve, root := route.Serve, route.Root()
 	if dashManifest(source) {
 		serve, root = route.ServeDASH, "stream.mpd"
+	} else if filterAds {
+		route.FilterVODAds = true
 	}
 	base, err := media.ServeLocal(ctx, client, "live", serve)
 	if err != nil {

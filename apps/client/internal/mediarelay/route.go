@@ -19,6 +19,8 @@ import (
 )
 
 type Route struct {
+	// FilterVODAds is set before serving a Windows VOD playback only.
+	FilterVODAds bool
 	client       *http.Client
 	source, root string
 	headers      map[string]string
@@ -67,6 +69,13 @@ func (l *Route) target(leaf string) string {
 
 func (l *Route) Serve(w http.ResponseWriter, r *http.Request, leaf string) {
 	raw := l.target(leaf)
+	// Carry timeline protection inside the signed child, scoped to this request.
+	if target, synced := strings.CutPrefix(raw, "\x00"); synced {
+		raw = target
+		local := *l
+		local.FilterVODAds = false
+		l = &local
+	}
 	if !l.allowed(raw) {
 		http.NotFound(w, r)
 		return
@@ -203,12 +212,19 @@ func (l *Route) Serve(w http.ResponseWriter, r *http.Request, leaf string) {
 var liveURIAttr = regexp.MustCompile(`URI="([^"]+)"`)
 
 func (l *Route) rewrite(body string, base *url.URL) string {
+	synced := l.FilterVODAds && externalRendition.MatchString(body)
+	if l.FilterVODAds && !synced {
+		body = filterVODPlaylist(body)
+	}
 	child := func(raw string) string {
 		target, err := base.Parse(strings.TrimSpace(raw))
 		if err != nil || !l.allowed(target.String()) || len(target.String()) > 8192 {
 			return "blocked"
 		}
 		raw = target.String()
+		if synced {
+			raw = "\x00" + raw
+		}
 		return l.signature(raw) + "." + base64.RawURLEncoding.EncodeToString([]byte(raw))
 	}
 	minVersion := 0

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"runtime"
 	"strings"
 	"time"
 
@@ -31,13 +32,26 @@ func vodRelaySource(v *libraryPlayback, raw string, proxy bool) string {
 	return ""
 }
 
+func filterVODAds(v *libraryPlayback, p settings) bool {
+	return runtime.GOOS == "windows" && !v.live && !p.DisablePlaybackAdBlock
+}
+
+func needsVODHLSRelay(v *libraryPlayback, raw string, p settings) bool {
+	return filterVODAds(v, p) && !dashManifest(raw) && (isPlaylist(raw) || strings.Contains(strings.ToLower(raw), ".m3u8"))
+}
+
 func (a *app) playVODMedia(v *libraryPlayback, raw string, at int64, p settings, pick func(), chrome androidPlayback, save func(videoState)) {
+	filterHLS := needsVODHLSRelay(v, raw, p)
 	// Keep the preloaded decoder when the URL and its transport still match.
-	if prepared := chrome.prepared; prepared != nil && prepared.media == raw && prepared.player != nil && vodProxyURL(p.VODProxy) == nil && len(v.headers) == 0 {
+	if prepared := chrome.prepared; !filterHLS && prepared != nil && prepared.media == raw && prepared.player != nil && vodProxyURL(p.VODProxy) == nil && len(v.headers) == 0 {
 		a.playVideoWithSettings(raw, at, p, false, pick, chrome, save)
 		return
 	}
-	if source := vodRelaySource(v, raw, vodProxyURL(p.VODProxy) != nil); source != "" && platformMediaURLProblem(source, a.api.base) == "" {
+	source := vodRelaySource(v, raw, vodProxyURL(p.VODProxy) != nil)
+	if source == "" && filterHLS && cmsMediaURL(raw) {
+		source = raw
+	}
+	if source != "" && platformMediaURLProblem(source, a.api.base) == "" {
 		current := *v
 		current.media = source
 		a.playHeaderMediaAt(&current, p, chrome, at, pick, save)

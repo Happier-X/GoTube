@@ -70,7 +70,7 @@ func TestVODProxyRoutes(t *testing.T) {
 			return &http.Response{StatusCode: *code, Body: io.NopCloser(strings.NewReader("media"))}, nil
 		}
 	}
-	tr := vodMediaTransport{rt("D", &direct), rt("P", &via), "one", memo}
+	tr := vodMediaTransport{direct: rt("D", &direct), via: rt("P", &via), proxy: "one", memo: memo}
 	req, _ := http.NewRequest("GET", "https://cdn.example/video", nil)
 	req.Header.Set("Range", "bytes=4-")
 	check := func(expected string) {
@@ -89,6 +89,13 @@ func TestVODProxyRoutes(t *testing.T) {
 	via = 502
 	direct = 200
 	check("PD")
+	check("D")
+	tr.proxyFirst = true
+	check("PD")
+	check("PD")
+	via = 200
+	check("P")
+	tr.proxyFirst = false
 	check("D")
 	direct = 500
 	req.Header.Set("Cookie", "x")
@@ -137,13 +144,14 @@ func TestVODPlayerTools(t *testing.T) {
 	c := vodCursor{watchFilm(), 0, 1}
 	m := &vodManager{task: mobileTask{a: a}}
 	chrome := libraryChrome("星河")
+	var stored settings
 	tt := newTestUI(t, func() {
 		ui.Column().Children(func() {
 			ai := a.newVODAI(newSubtitleOptions(), chrome.subtitles)
 			ai.tools(nil, settings{}, nil)
 			o := a.newVOD4K()
 			o.tools(m, c, newVODCast())
-			vodProxyPreferences(settings{}, func(func(*settings)) bool { return true })
+			vodProxyPreferences(stored, func(change func(*settings)) bool { change(&stored); return true })
 		})
 	}, 430, 2200)
 	defer tt.Close()
@@ -152,6 +160,13 @@ func TestVODPlayerTools(t *testing.T) {
 			t.Fatal(label, tt.Texts())
 		}
 		tt.Advance(time.Millisecond * 50)
+	}
+	if tt.Click("直播使用代理：关") != nil {
+		t.Fatal(tt.Texts())
+	}
+	tt.Advance(50 * time.Millisecond)
+	if !stored.LiveProxyEnabled || !tt.HasText("直播使用代理：开") {
+		t.Fatal(tt.Texts())
 	}
 	if !tt.HasText("自动匹配节点") || !tt.HasText("保存影视代理") || tt.Click("翻译当前字幕") != nil {
 		t.Fatal(tt.Texts())

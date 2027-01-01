@@ -19,6 +19,7 @@ const (
 // Keep a high-water mark. Repeated ticks, jitter backwards and a seek landing
 // are not proof that the decoder has started advancing the playback clock.
 type androidPlaybackStall struct {
+	data          bufferWatch
 	since, growth time.Time
 	position      time.Duration
 	buffered      int
@@ -37,6 +38,7 @@ func (s *androidPlaybackStall) ready(now time.Time, position time.Duration, buff
 }
 
 func (s *androidPlaybackStall) reset(now time.Time, position time.Duration, buffered int) {
+	s.data = bufferWatch{}
 	s.since, s.position, s.buffered, s.growth = now, position, buffered, time.Time{}
 	s.canReport = false
 }
@@ -57,6 +59,52 @@ func (s *androidPlaybackStall) reportStall(now time.Time, ready, seeking bool) b
 	}
 	s.canReport = false
 	return true
+}
+
+// MyDouyin PlaybackDiagnostics.kt, VodNoDataTracker and VodStallTracker.
+// Position is the end of the current contiguous buffered range, not a
+// percentage of total duration (which may not change for a long episode).
+type mediaBuffer struct {
+	waiting bool
+	end     time.Duration
+}
+type bufferWatch struct {
+	since, full time.Time
+	end         time.Duration
+}
+
+const noMediaData = "连续 10 秒没有收到新播放数据"
+const decoderStalled = "数据已缓冲，但解码器未能继续播放"
+
+func (b *bufferWatch) observe(now time.Time, pos time.Duration, sample mediaBuffer) string {
+	if !sample.waiting {
+		*b = bufferWatch{}
+		return ""
+	}
+	if b.since.IsZero() || sample.end != b.end {
+		b.since, b.end = now, sample.end
+	}
+	if sample.end-pos < 5*time.Second {
+		b.full = time.Time{}
+	} else if b.full.IsZero() {
+		b.full = now
+	} else if now.Sub(b.full) >= 8*time.Second {
+		return decoderStalled
+	}
+	if now.Sub(b.since) >= 10*time.Second {
+		return noMediaData
+	}
+	return ""
+}
+
+func (s *androidPlaybackStall) checkMedia(now time.Time, current platformVideoState, seeking bool, percent int, sample mediaBuffer) (bool, string) {
+	if s.vod && s.started && !seeking && sample.waiting {
+		return false, s.data.observe(now, current.Position, sample)
+	}
+	if !s.data.since.IsZero() {
+		s.reset(now, current.Position, percent)
+	}
+	return s.check(now, current.Ready, seeking, percent)
 }
 
 func (s *androidPlaybackStall) check(now time.Time, ready, seeking bool, percent int) (bool, string) {

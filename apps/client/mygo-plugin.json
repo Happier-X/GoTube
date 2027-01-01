@@ -13,6 +13,7 @@
         "MoonMediaRelay.kt",
         "MoonSpiderService.java",
         "MoonSpiderPlayback.java",
+        "MoonSpiderStream.java",
         "MoonSpiderSessions.java",
         "MoonScriptEngine.java",
         "Spider.kt",

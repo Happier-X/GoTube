@@ -39,6 +39,13 @@ final class MoonSpiderSessions<T extends AutoCloseable> {
         return value;
     }
 
+    // Transfer exclusive ownership to playback. A subsequent call starts fresh.
+    synchronized void detach(String key, T value) {
+        if (entries.get(key) != value || idle.containsKey(key)) throw new IllegalStateException();
+        entries.remove(key);
+        notifyAll();
+    }
+
     synchronized void release(String key, T value, boolean keep) {
         if (entries.get(key) != value || idle.containsKey(key)) return;
         if (keep && limit > 0) {

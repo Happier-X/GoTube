@@ -33,7 +33,7 @@ function player(source) {
     dashjs: { MediaPlayer: Object.assign(() => ({ create: () => dash }), { events: {} }) },
   };
   runInNewContext(script, {
-    window, URL, Hls, HTMLMediaElement: { HAVE_METADATA: 1 }, MediaError: { MEDIA_ERR_DECODE: 3 },
+    window, URL, Hls, HTMLMediaElement: { HAVE_METADATA: 1, HAVE_FUTURE_DATA: 3 }, MediaError: { MEDIA_ERR_DECODE: 3 },
     document: { querySelector: () => video, getElementById: () => ({}) },
     setTimeout(fn) { events.timeout = fn; },
   });
@@ -52,6 +52,12 @@ async function check() {
   assert.equal((await dash.intercept({ url: "seg" })).credentials, "omit");
   for (const url of ["../other", "https://else.example/seg", "http://127.0.0.1:3125/seg"])
     await assert.rejects(dash.intercept({ url }));
+  const stalled = player("https://cdn.example/file.mp4");
+  stalled.video.buffered = { length: 2, start: i => [10, 70][i], end: i => [43.25, 99][i] };
+  const waiting = stalled.send(["play"]);
+  assert.equal(waiting.bufferedPosition, 43250);
+  assert.equal(waiting.buffering, true);
+  assert.equal(stalled.send(["pause"]).buffering, false);
   for (const pause of [true, false]) {
     const h = player("https://cdn.example/demo.m3u8");
     h.send(["play"], ["rate", 1.5]);

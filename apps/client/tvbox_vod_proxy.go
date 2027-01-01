@@ -28,7 +28,21 @@ func vodProxyPreferences(p settings, save func(func(*settings)) bool) {
 	ui.Button("影视代理").Style(touchStyle).OnClick(func() { open.Set(!open.Peek()) })
 	ui.Show(open, func() {
 		raw, status := ui.NewSignal(p.VODProxy), ui.NewSignal("")
-		ui.Text("仅用于本机点播目录、搜索和内置播放。视频优先直连，失败后尝试代理，成功后记住该域名 30 分钟。请使用可信代理。留空关闭，重新打开点播页生效。").Style(mutedStyle)
+		ui.Text("用于本机点播目录、搜索和内置播放。点播视频优先直连，失败后尝试代理，成功后记住该域名 30 分钟。直播可单独启用，优先代理，失败后直连。请使用可信代理。留空关闭，重新打开页面生效。").Style(mutedStyle)
+		live := ui.NewSignal(p.LiveProxyEnabled)
+		ui.Dynamic(func() {
+			label := "直播使用代理：关"
+			if live.Get() {
+				label = "直播使用代理：开"
+			}
+			ui.Button(label).Style(touchStyle).OnClick(func() {
+				next := !live.Peek()
+				if save(func(st *settings) { st.LiveProxyEnabled = next }) {
+					p.LiveProxyEnabled = next
+					live.Set(next)
+				}
+			})
+		})
 		ui.TextInput(raw).Label("HTTP(S) 或 SOCKS5(H) 代理地址")
 		ui.Button("保存影视代理").Style(touchStyle).OnClick(func() {
 			value := strings.TrimSpace(raw.Peek())
@@ -69,7 +83,18 @@ func proxyDestination(ctx context.Context, u *url.URL) bool {
 	}
 	return true
 }
+func (p settings) liveProxy() string {
+	if p.LiveProxyEnabled && vodProxyURL(p.VODProxy) != nil {
+		return p.VODProxy
+	}
+	return ""
+}
+
 func vodHTTP(raw string, media bool) *http.Client {
+	return playbackHTTP(raw, media, false)
+}
+
+func playbackHTTP(raw string, media, live bool) *http.Client {
 	c := newCMSHTTP()
 	direct := c.Transport.(*http.Transport)
 	if media {
@@ -99,7 +124,8 @@ func vodHTTP(raw string, media bool) *http.Client {
 	}
 	c.Transport = via
 	if media {
-		c.Transport = &vodMediaTransport{direct: direct, via: via, proxy: u.String(), memo: &vodProxyMemo}
+		// Live starts at the proxy every time, independent of VOD host history.
+		c.Transport = &vodMediaTransport{direct: direct, via: via, proxy: u.String(), memo: &vodProxyMemo, proxyFirst: live}
 	}
 	return c
 }
@@ -130,6 +156,7 @@ func (m *vodHostMemo) mark(key string, now time.Time, ok bool) {
 }
 
 type vodMediaTransport struct {
+	proxyFirst  bool
 	direct, via http.RoundTripper
 	proxy       string
 	memo        *vodHostMemo
@@ -147,9 +174,9 @@ func (tr *vodMediaTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 		return tr.direct.RoundTrip(r)
 	}
 	key := tr.proxy + "\n" + strings.ToLower(r.URL.Hostname())
-	known := tr.memo.known(key, time.Now())
+	known := !tr.proxyFirst && tr.memo.known(key, time.Now())
 	first, second := tr.direct, tr.via
-	if known {
+	if tr.proxyFirst || known {
 		first, second = second, first
 	}
 	resp, err := first.RoundTrip(r.Clone(r.Context()))
@@ -163,7 +190,7 @@ func (tr *vodMediaTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 		tr.memo.mark(key, time.Now(), false)
 	}
 	resp, err = second.RoundTrip(r.Clone(r.Context()))
-	if !known && err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if !tr.proxyFirst && !known && err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		tr.memo.mark(key, time.Now(), true)
 	}
 	return resp, err

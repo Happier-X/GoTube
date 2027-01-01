@@ -57,7 +57,7 @@ func (a *app) playbackOptions(phone bool) {
 			autoNext.Set(next)
 		}
 	})
-	if phone {
+	if phone || runtime.GOOS == "windows" {
 		adBlock := ui.NewSignal(!prefs.DisablePlaybackAdBlock)
 		ui.Button(func() string {
 			if adBlock.Get() {
@@ -71,6 +71,8 @@ func (a *app) playbackOptions(phone bool) {
 			}
 		})
 		ui.Text("自动跳过 HLS 点播中可识别的广告片段，下次打开播放时生效。").Style(mutedStyle)
+	}
+	if phone {
 		cache := ui.NewSignal(prefs.NextEpisodePreCache)
 		ui.Button(func() string {
 			if cache.Get() {

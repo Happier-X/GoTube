@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
@@ -21,6 +22,7 @@ type vodLine struct {
 // time. Don't persist signed URLs, parser responses or temporary relay URLs.
 type vodRecovery struct {
 	refreshes      []time.Time
+	refreshQuality string
 	refreshCurrent bool
 	preferred      string
 	state          tvbox.State
@@ -37,12 +39,35 @@ type vodRecovery struct {
 	attempts       int
 }
 
+func (r *vodRecovery) retryInterruption(reason string, now time.Time) bool {
+	switch {
+	case strings.Contains(reason, "解码器"):
+		return false
+	case reason == noMediaData:
+		// An unchanged buffer gets one fresh URL before trying other lines.
+		return r.scheduleRefresh(now, 1)
+	default:
+		return r.refreshAfterDrop(now)
+	}
+}
+
 // Bound retries by line, not by the signed URL which changes on every refresh.
 func (r *vodRecovery) refreshAfterDrop(now time.Time) bool {
+	return r.scheduleRefresh(now, 3)
+}
+
+func (r *vodRecovery) scheduleRefresh(now time.Time, budget int) bool {
+	if r.refreshCurrent || r.resolver == nil {
+		return false
+	}
+	if quality := r.resolver.qualityLabel(); quality != r.refreshQuality {
+		r.refreshes = nil
+		r.refreshQuality = quality
+	}
 	for len(r.refreshes) > 0 && now.Sub(r.refreshes[0]) >= 2*time.Minute {
 		r.refreshes = r.refreshes[1:]
 	}
-	if len(r.refreshes) >= 3 || r.refreshCurrent || r.resolver == nil {
+	if len(r.refreshes) >= budget {
 		return false
 	}
 	r.refreshes = append(r.refreshes, now)

@@ -52,6 +52,7 @@ final class MoonSpiderPlayback {
                 Object value = row == null ? entry : row.opt("url");
                 if (!(value instanceof String)) continue;
                 Map<String,String> params = controlParams(((String) value).trim(), true);
+                if (params != null && !"dwnz".equalsIgnoreCase(params.get("type"))) continue;
                 if (params == null) continue;
                 calls++;
                 String target = directLink(proxy, params);
@@ -99,8 +100,30 @@ final class MoonSpiderPlayback {
                 if (pair.length == 2 && params.put(decode(pair[0]), decode(pair[1])) != null) return null;
             }
             if (wrapped && path.startsWith("/dovi/")) return controlParams(params.getOrDefault("u", ""), false);
-            return "dwnz".equalsIgnoreCase(params.get("type")) ? params : null;
+            return params.isEmpty() ? null : params;
         } catch (Exception malformed) { return null; }
+    }
+
+    // Only the original plugin query is retained. Never dial the address.
+    static Map<String,String> mediaParams(String reply) {
+        if (empty(reply)) return null;
+        try {
+            JSONObject body = new JSONObject(reply);
+            if (!body.has("url")) body = body.getJSONObject("data");
+            Object urls = body.get("url");
+            JSONArray list = urls instanceof JSONArray ? (JSONArray) urls : new JSONArray().put(urls);
+            for (int i = 0; i < Math.min(32, list.length()); i++) {
+                Object v = list.get(i);
+                if (v instanceof JSONObject) v = ((JSONObject)v).opt("url");
+                if (!(v instanceof String)) continue;
+                Map<String,String> params = controlParams(((String)v).trim(), true);
+                if (params == null || "ck".equals(params.get("do"))) continue;
+                params.keySet().removeIf(k -> k.equalsIgnoreCase("range") || k.equalsIgnoreCase("cookie")
+                        || k.equalsIgnoreCase("authorization") || k.equalsIgnoreCase("proxy-authorization"));
+                if (!params.isEmpty()) return params;
+            }
+        } catch (Exception ignored) { }
+        return null;
     }
 
     // LocalSpider.serve (MyDouyin 224818d0): some providers only implement

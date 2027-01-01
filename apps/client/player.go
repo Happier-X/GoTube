@@ -18,6 +18,12 @@ const moonAndroidPlugin = "moonandroid"
 var androidMediaErrorCode = regexp.MustCompile(`^MediaPlayer error (-?[0-9]{1,10}/-?[0-9]{1,10})$`)
 
 func androidPlaybackFailure(err string) string {
+	if err == "Media3 ERROR_CODE_TIMEOUT" {
+		return "解码器响应超时，请重试或切换线路。"
+	}
+	if strings.HasPrefix(err, "Media3 ERROR_CODE_DECOD") && strings.HasSuffix(err, "音频解码器失败") {
+		return "音频解码器不可用，请切换音轨或线路。"
+	}
 	if strings.HasPrefix(err, "Media3 ERROR_CODE_DECOD") || err == "Media3 first frame timeout" {
 		return "解码器未能输出画面，请切换画质或线路。"
 	}
@@ -258,7 +264,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 					tailSeek.resume(time.Now(), current, durationAtSeek)
 				}
 				player.Play()
-			} else if current.Playing {
+			} else if current.Playing || player.mediaBuffer().waiting {
 				player.Pause()
 			}
 		}
@@ -384,6 +390,19 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	// beta.8 can fail setDataSource without emitting state. On Android VOD,
 	// track actual position advancement too: Ready alone does not mean it played.
 	var startup *time.Timer
+	watchLive := live && chrome.boxMedia
+	liveStarted := false
+	recoverLive := func(reason string) bool {
+		switch {
+		case liveStarted && chrome.liveReconnect != nil && !strings.Contains(reason, "解码器"):
+			chrome.liveReconnect()
+		case chrome.liveFailed != nil:
+			chrome.liveFailed()
+		default:
+			return false
+		}
+		return true
+	}
 	if chrome.recovery != nil {
 		var check func()
 		check = func() {
@@ -403,7 +422,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 						if now.Sub(stall.since) >= androidWarmAfter {
 							chrome.recovery.watch(stall.since)
 						}
-						warm, reason := stall.check(now, current.Ready, !seekDeadline.IsZero(), buffered())
+						warm, reason := stall.checkMedia(now, current, !seekDeadline.IsZero(), buffered(), player.mediaBuffer())
 						if chrome.recovery.stalled != nil && stall.reportStall(now, current.Ready, !seekDeadline.IsZero()) {
 							chrome.recovery.stalled(stall.since)
 						}
@@ -420,6 +439,37 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			})
 		}
 		check()
+	} else if watchLive {
+		var checkLive func()
+		checkLive = func() {
+			startup = time.AfterFunc(time.Second, func() {
+				a.win.Update(func() {
+					if closed || problem.Peek() != "" {
+						return
+					}
+					now, current := time.Now(), state.Peek()
+					if !eligible() || current.Playing {
+						stall.reset(now, current.Position, -1)
+					} else {
+						reason := ""
+						if liveStarted {
+							reason = stall.data.observe(now, current.Position, player.mediaBuffer())
+						}
+						if reason == "" && now.Sub(stall.since) >= 25*time.Second {
+							reason = "直播连接超时，请重试或换线。"
+						}
+						if reason != "" {
+							if !recoverLive(reason) {
+								problem.Set(reason)
+							}
+							return
+						}
+					}
+					checkLive()
+				})
+			})
+		}
+		checkLive()
 	} else {
 		startup = time.AfterFunc(25*time.Second, func() {
 			a.win.Update(func() {
@@ -501,9 +551,19 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		}
 		previous := state.Peek()
 		state.Set(current)
-		if chrome.liveFailed != nil && (current.Error != "" || current.Ended) && active && wantPlay.Peek() {
-			chrome.liveFailed()
-			return
+		if watchLive && active && wantPlay.Peek() {
+			if current.Error != "" || current.Ended {
+				reason := current.Error
+				if strings.HasPrefix(reason, "Media3 ERROR_CODE_DECOD") || reason == "decode-error" || reason == "Media3 ERROR_CODE_TIMEOUT" || reason == "Media3 ERROR_CODE_BEHIND_LIVE_WINDOW" {
+					reason = decoderStalled
+				}
+				if recoverLive(reason) {
+					startup.Stop()
+					return
+				}
+			} else if current.Playing && current.Position > 0 {
+				liveStarted = true
+			}
 		}
 
 		if current.Error != "" {
@@ -543,7 +603,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			if chrome.recovery != nil {
 				stall.ready(time.Now(), current.Position, buffered(), !seekDeadline.IsZero())
 			}
-			if chrome.recovery == nil {
+			if chrome.recovery == nil && !watchLive {
 				startup.Stop()
 			}
 			applyPlay()

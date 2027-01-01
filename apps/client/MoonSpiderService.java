@@ -45,6 +45,7 @@ abstract class SpiderServiceBase extends Service {
         android.util.Log.w("GoTubeSpider", stage + ": " + error.getClass().getSimpleName());
     }
     private static final int RUN = IBinder.FIRST_CALL_TRANSACTION, GET = RUN + 1, DONE = RUN + 2;
+    private static final int STREAM = RUN + 3;
 
     private static final int JAR_LIMIT = 8 << 20, RESPONSE_LIMIT = 192 << 10;
     private static final AtomicInteger serial = new AtomicInteger();
@@ -260,6 +261,7 @@ abstract class SpiderServiceBase extends Service {
 
     @androidx.annotation.Keep
     public static void run(Context app, JSONObject args, BiConsumer<String, String> reply) {
+        args.remove("mediaRelay");
         if (Build.VERSION.SDK_INT < 29) { reply.accept(null, "android"); return; }
         long queued = android.os.SystemClock.elapsedRealtime();
         try {
@@ -401,6 +403,17 @@ abstract class SpiderServiceBase extends Service {
                 if (!service.transact(RUN, input, null, IBinder.FLAG_ONEWAY)) return null;
             } finally { input.recycle(); }
             String response = result.get(Math.max(1, end - android.os.SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
+            if ("play".equals(args.optString("op")) && plugin.optString("engine").isEmpty()) {
+                Map<String,String> params = MoonSpiderPlayback.mediaParams(response);
+                if (params != null) {
+                    try {
+                        MoonSpiderStream stream = new MoonSpiderStream(
+                                range -> openMedia(service, params, range, allowed), conn::close);
+                        sessions.detach(key, conn);
+                        args.put("mediaRelay", stream.start());
+                    } catch (IOException unavailable) { report("stream", unavailable); }
+                }
+            }
             keep = reuse && response != null;
             return response;
         } finally {
@@ -410,10 +423,65 @@ abstract class SpiderServiceBase extends Service {
         }
     }
 
+    private static InputStream openMedia(IBinder service, Map<String,String> params, String range,
+                                         Set<String> allowed) throws Exception {
+        ParcelFileDescriptor[] pair = ParcelFileDescriptor.createSocketPair();
+        Parcel input = Parcel.obtain();
+        try (ParcelFileDescriptor writer = pair[1]) {
+            android.system.Os.setsockoptTimeval(pair[0].getFileDescriptor(), android.system.OsConstants.SOL_SOCKET,
+                    android.system.OsConstants.SO_RCVTIMEO, android.system.StructTimeval.fromMillis(15000));
+            input.writeFileDescriptor(writer.getFileDescriptor());
+            Map<String,String> query = new HashMap<>(params);
+            if (!range.isEmpty()) query.put("range", range);
+            input.writeString(new JSONObject(query).toString());
+            // Same bounded, credential-free HTTPS broker as RUN. Never grant
+            // general network access for the lifetime of the stream.
+            input.writeStrongBinder(new Binder() {
+                final AtomicInteger remaining = new AtomicInteger(5);
+                final long deadline = android.os.SystemClock.elapsedRealtime() + 5500;
+                @Override protected boolean onTransact(int code, Parcel in, Parcel out, int flags) {
+                    if (code != GET || out == null || android.os.SystemClock.elapsedRealtime() >= deadline ||
+                            remaining.decrementAndGet() < 0) return false;
+                    try { out.writeByteArray(Network.get(in.readString(), allowed, RESPONSE_LIMIT)); }
+                    catch (Exception denied) { out.writeByteArray(null); }
+                    return true;
+                }
+            });
+            if (!service.transact(STREAM, input, null, IBinder.FLAG_ONEWAY)) throw new IOException();
+            return new ParcelFileDescriptor.AutoCloseInputStream(pair[0]);
+        } catch (Exception failure) {
+            pair[0].close();
+            throw failure;
+        } finally { input.recycle(); }
+    }
+
     // The following code only runs under the isolated UID.
     @Override public IBinder onBind(Intent intent) {
         return new Binder() {
             @Override protected boolean onTransact(int code, Parcel input, Parcel out, int flags) {
+                if (code == STREAM) {
+                    Thread thread = Thread.currentThread();
+                    ClassLoader previous = thread.getContextClassLoader();
+                    try (OutputStream sink = new ParcelFileDescriptor.AutoCloseOutputStream(input.readFileDescriptor())) {
+                        JSONObject query = new JSONObject(input.readString());
+                        activeBroker = input.readStrongBinder();
+                        Map<String,String> params = new HashMap<>();
+                        for (Iterator<String> keys = query.keys(); keys.hasNext();) {
+                            String key = keys.next();
+                            params.put(key, query.getString(key));
+                        }
+                        Spider current = provider;
+                        ClassLoader loader = current.getClass().getClassLoader();
+                        thread.setContextClassLoader(loader);
+                        MoonSpiderStream.write(MoonSpiderPlayback.proxy(loader, current::proxy, params), sink);
+                    } catch (Throwable ignored) {
+                        // A seek closes the previous pipe.
+                    } finally {
+                        activeBroker = null;
+                        thread.setContextClassLoader(previous);
+                    }
+                    return true;
+                }
                 if (code != RUN) return false;
                 ParcelFileDescriptor fd = input.readFileDescriptor();
                 String args = input.readString();

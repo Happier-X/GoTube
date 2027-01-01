@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -349,10 +350,71 @@ func foregroundSpider(ctx context.Context, op string) bool {
 }
 
 type spiderSessionKey struct{}
+type spiderMediaKey struct{}
+
+var spiderMediaPath = regexp.MustCompile(`^/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/media\.mp4$`)
+
+// Only called for the separate host field. Plugin JSON never registers URLs.
+func registerSpiderMedia(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || !spiderMediaPath.MatchString(u.Path) {
+		return false
+	}
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	if err != nil || port < 1024 || raw != "http://127.0.0.1:"+strconv.Itoa(int(port))+u.Path {
+		return false
+	}
+	relayRoots.Lock()
+	defer relayRoots.Unlock()
+	i := relayRoots.next
+	relayRoots.urls[i], relayRoots.variants[i], relayRoots.originals[i] = raw, nil, ""
+	relayRoots.next = (i + 1) % len(relayRoots.urls)
+	return true
+}
+
+func (c *apiClient) bindSpiderMedia(plan *cmsPlan, raw string) bool {
+	if raw == "" || !registerSpiderMedia(raw) {
+		return false
+	}
+	if runtime.GOOS == "android" {
+		go c.watchSpiderMedia(plan, raw)
+	}
+	return true
+}
+
+// Playback outlives the resolution context. Drop the exact URL when Android
+// retires it, or revoke the binding when the user leaves this source plan.
+func (c *apiClient) watchSpiderMedia(p *cmsPlan, raw string) {
+	tick := time.NewTicker(15 * time.Second)
+	defer tick.Stop()
+	until := time.Now().Add(4 * time.Hour)
+	for now := range tick.C {
+		c.direct.mu.Lock()
+		current := c.direct.plan == p
+		c.direct.mu.Unlock()
+		revoke := !current || !c.spiderEnabled() || !registeredRelay(raw) || !now.Before(until)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		var active bool
+		err := mygo.Native(moonAndroidPlugin).Call(ctx, "tvBoxSpiderMedia", map[string]any{"url": raw, "revoke": revoke}, &active)
+		cancel()
+		if revoke || err != nil || !active {
+			break
+		}
+	}
+	relayRoots.Lock()
+	defer relayRoots.Unlock()
+	for i, u := range relayRoots.urls {
+		if u == raw {
+			relayRoots.urls[i] = ""
+			relayRoots.variants[i] = nil
+		}
+	}
+}
 
 func (d *directCatalog) nativeSpider(ctx context.Context, p phoneSpider, op, value, flag string) (string, error) {
 	var result struct {
 		Data, Issue string
+		MediaRelay  string
 		Workers     int
 	}
 	budget := int64(22000)
@@ -394,6 +456,9 @@ func (d *directCatalog) nativeSpider(ctx context.Context, p phoneSpider, op, val
 	}
 	if len(result.Data) == 0 || len(result.Data) > limit {
 		return "", spiderIssue("reply")
+	}
+	if dst, ok := ctx.Value(spiderMediaKey{}).(*string); ok && op == "play" && p.Engine == "" {
+		*dst = result.MediaRelay
 	}
 	return result.Data, nil
 }
@@ -978,11 +1043,20 @@ func (reply playbackReply) directChoices(base map[string]string, parsed bool) []
 }
 
 func (c *apiClient) spiderChoices(ctx context.Context, p *cmsPlan, s cmsSite, ep spiderEpisode) ([]mediaChoice, error) {
+	var relay string
+	ctx = context.WithValue(ctx, spiderMediaKey{}, &relay)
 	data, err := c.direct.invokeSpider(ctx, p, s, "play", ep.id, ep.flag)
 	if err != nil {
 		return nil, err
 	}
 	reply, ok := decodePlayback([]byte(data))
+	if c.bindSpiderMedia(p, relay) {
+		var choices []mediaChoice
+		if ok && !reply.needsParse {
+			choices = reply.directChoices(nil, false)
+		}
+		return append(choices, mediaChoice{url: relay, subs: reply.subs}), nil
+	}
 	if !ok {
 		return nil, spiderIssue("play")
 	}

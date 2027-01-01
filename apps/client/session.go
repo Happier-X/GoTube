@@ -56,6 +56,7 @@ type settings struct {
 	VODExternal            string         `json:"vod_external,omitempty"`
 	VODPlayerPath          string         `json:"vod_player_path,omitempty"`
 	VODProxy               string         `json:"vod_proxy,omitempty"`
+	LiveProxyEnabled       bool           `json:"live_proxy_enabled,omitempty"`
 	DisableDirectCMS       bool           `json:"disable_direct_cms,omitempty"`
 	TrustedSpiderSite      string         `json:"trusted_spider_site,omitempty"`
 	DevicePinSite          string         `json:"device_pin_site,omitempty"`

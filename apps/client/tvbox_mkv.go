@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -24,8 +25,43 @@ func (a *app) mkvPlayer(raw string, position int64, prefs settings, picker func(
 	a.mkvPlayerWithClient(raw, position, prefs, picker, chrome, save, newCMSHTTP)
 }
 
+// Match Chinese language tags without treating e.g. "Chichewa" as Chinese.
+var mkvChinese = regexp.MustCompile(`(?i)(?:^|[^a-z])(zh|zho|chi|chs|cht|chinese|cmn|mandarin)(?:$|[^a-z])|中文|汉语|漢語|国语|國語|简体|簡體|繁體|繁体|中英|双语|雙語`)
+
+// MyDouyin 224818d0, internal/app/{subtitle_picture,tv_player}.go.
+// Prefer a text track when available. Only auto-enable a picture in the
+// requested language, since a default PGS may be in a different language.
+func pickMKVSubtitle(tracks []media.SubtitleTrack) uint64 {
+	var pick uint64
+	best := 0
+	text := slices.ContainsFunc(tracks, func(t media.SubtitleTrack) bool { return !t.Picture() })
+	for _, t := range tracks {
+		if t.TrackNum == 0 || text && t.Picture() {
+			continue
+		}
+		score := 0
+		switch {
+		case mkvChinese.MatchString(t.Language + " " + t.Name + " " + t.Label):
+			score = 3
+			if t.Default || t.Forced {
+				score++
+			}
+		case t.Picture():
+			continue
+		case t.Forced:
+			score = 2
+		case t.Default:
+			score = 1
+		}
+		if score > best {
+			best, pick = score, t.TrackNum
+		}
+	}
+	return pick
+}
+
 func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, picker func(), chrome androidPlayback, save func(videoState), newClient func() *http.Client) {
-	audio, sub := ui.NewSignal(uint64(0)), ui.NewSignal(uint64(0))
+	audio, manual := ui.NewSignal(uint64(0)), ui.NewSignal(uint64(0))
 	direct := ui.NewSignal(false)
 	resume := position
 	capture := func(v videoState) {
@@ -72,6 +108,24 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 			if current.subtitles == nil {
 				current.subtitles = ui.NewSignalFunc([]subtitleCue(nil), nil)
 			}
+			auto := pickMKVSubtitle(route.Subtitles)
+			ui.Watch(func() bool { return len(current.subtitles.Get()) > 0 }, func(active, _ bool) {
+				if active {
+					manual.Set(0)
+				}
+			})
+			// The nil signal value means no external, AI or explicit off choice.
+			// Keep a manual track across audio-only remounts.
+			selected := func() uint64 {
+				cues := current.subtitles.Get()
+				if len(cues) > 0 {
+					return 0
+				}
+				if cues == nil {
+					return auto
+				}
+				return manual.Get()
+			}
 			var frame subtitleFrame
 			refresh := ui.NewSignal(0)
 			var pending *time.Timer
@@ -82,8 +136,8 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 				}
 			})
 			current.embeddedCaption = func(ms int64) string {
-				track := sub.Get()
-				if track == 0 || len(current.subtitles.Get()) != 0 {
+				track := selected()
+				if track == 0 {
 					return frame.show(nil)
 				}
 				if slices.ContainsFunc(route.Subtitles, func(t media.SubtitleTrack) bool { return t.TrackNum == track && t.Picture() }) {
@@ -111,21 +165,22 @@ func (a *app) mkvPlayerWithClient(raw string, position int64, prefs settings, pi
 						ui.Button("音轨 · " + track.Label).Style(touchStyle).Disabled(func() bool { return track.TrackNum == route.Active }).OnClick(func() { audio.Set(track.TrackNum) })
 					}
 					for _, track := range route.Subtitles {
-						ui.Button("字幕 · " + track.Label).Style(touchStyle).Disabled(func() bool { return track.TrackNum == sub.Get() && len(current.subtitles.Get()) == 0 }).OnClick(func() {
+						ui.Button("字幕 · " + track.Label).Style(touchStyle).Disabled(func() bool { return track.TrackNum == selected() }).OnClick(func() {
 							current.render.setSubtitle("")
 							current.subtitles.Set([]subtitleCue{})
 							if current.subtitleDelay != nil {
 								current.subtitleDelay.Set(0)
 							}
-							sub.Set(track.TrackNum)
+							manual.Set(track.TrackNum)
 						})
 					}
-					ui.Show(func() bool { return sub.Get() != 0 && len(current.subtitles.Get()) == 0 }, func() {
+					ui.Show(func() bool { return selected() != 0 }, func() {
 						if current.subtitleDelay != nil {
 							subtitleTiming(current.subtitleDelay)
 						}
 						ui.Button("关闭内嵌字幕").Style(touchStyle).OnClick(func() {
-							sub.Set(0)
+							manual.Set(0)
+							current.subtitles.Set([]subtitleCue{})
 							if current.subtitleDelay != nil {
 								current.subtitleDelay.Set(0)
 							}

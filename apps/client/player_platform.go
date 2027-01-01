@@ -59,14 +59,17 @@ func (p *platformPlayer) view() ui.NativeWebView { return p.nativePlayback }
 // in order, especially a resume seek followed by play or release.
 type boxPlayer struct {
 	*mygo.PluginView
-	mu        sync.Mutex
-	last      chan struct{}
-	listeners []func(platformVideoState)
-	off       func()
+	mu          sync.Mutex
+	last        chan struct{}
+	bufferState mediaBuffer
+	listeners   []func(platformVideoState)
+	off         func()
 }
 
 func (p *boxPlayer) receive(b []byte) {
 	var s struct {
+		Buffering             bool
+		BufferedPosition      int64
 		ID, Width, Height     int
 		Ready, Playing, Ended bool
 		Position, Duration    int64
@@ -77,11 +80,21 @@ func (p *boxPlayer) receive(b []byte) {
 	}
 	st := platformVideoState{Ready: s.Ready, Playing: s.Playing, Ended: s.Ended, Width: s.Width, Height: s.Height, Position: time.Duration(s.Position) * time.Millisecond, Duration: time.Duration(s.Duration) * time.Millisecond, Error: s.Error}
 	p.mu.Lock()
+	p.bufferState = mediaBuffer{s.Buffering, time.Duration(s.BufferedPosition) * time.Millisecond}
 	list := append([]func(platformVideoState){}, p.listeners...)
 	p.mu.Unlock()
 	for _, fn := range list {
 		fn(st)
 	}
+}
+
+func (p *platformPlayer) mediaBuffer() mediaBuffer {
+	if box, ok := p.nativePlayback.(*boxPlayer); ok {
+		box.mu.Lock()
+		defer box.mu.Unlock()
+		return box.bufferState
+	}
+	return mediaBuffer{}
 }
 
 func (p *boxPlayer) OnState(fn func(platformVideoState)) {

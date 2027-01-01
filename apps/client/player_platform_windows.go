@@ -61,6 +61,8 @@ type playerCommand struct {
 }
 
 type playerReport struct {
+	Buffering             bool
+	BufferedPosition      int64
 	Audio                 []webAudioTrack
 	Ready, Playing, Ended bool
 	Position, Duration    float64
@@ -107,6 +109,7 @@ type platformPlayer struct {
 	caption        string
 	pictureChanged chan struct{}
 	shown          *media.SubtitlePicture // owned by the polling goroutine
+	bufferState    mediaBuffer
 }
 
 type webSubtitlePart struct {
@@ -256,19 +259,26 @@ func (p *platformPlayer) poll(ctx context.Context) (platformVideoState, []webAud
 		return platformVideoState{}, nil, false
 	}
 	p.shown = pic
+	p.mu.Lock()
+	p.bufferState = mediaBuffer{report.Buffering, time.Duration(report.BufferedPosition) * time.Millisecond}
 	if len(commands) > 0 {
 		ack := commands[len(commands)-1].ID
-		p.mu.Lock()
 		for len(p.pending) > 0 && p.pending[0].ID <= ack {
 			p.pending = p.pending[1:]
 		}
-		p.mu.Unlock()
 	}
+	p.mu.Unlock()
 	return platformVideoState{
 		Ready: report.Ready, Playing: report.Playing, Ended: report.Ended, Error: report.Error,
 		Position: time.Duration(report.Position * float64(time.Second)),
 		Duration: time.Duration(report.Duration * float64(time.Second)),
 	}, report.Audio, true
+}
+
+func (p *platformPlayer) mediaBuffer() mediaBuffer {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.bufferState
 }
 
 func (p *platformPlayer) Destroy() {
