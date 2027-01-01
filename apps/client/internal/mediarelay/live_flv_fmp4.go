@@ -4,6 +4,7 @@ package mediarelay
 import (
 	"bytes"
 	"context"
+
 	"errors"
 	"io"
 	"time"
@@ -20,6 +21,7 @@ type flvLive struct {
 	audio                [][]byte
 	config               media.FLVLiveAudio
 	audioBase, audioNext int64
+	audioDurations       []uint32 // allocated only for a gap inside a fragment
 	size                 int
 	seq                  uint32
 }
@@ -112,15 +114,11 @@ func (s *flvStream) addLive(f flvFrame, dts int64) error {
 		l.video = append(l.video, media.FLVLiveSample{DTS: dts, CTS: f.cts, Key: f.key, Data: data})
 		return nil
 	}
-	if len(l.audio) == 0 {
-		target := dts * int64(l.config.Rate) / 1000
-		// FLV timestamps are rounded to ms. Keep the exact sample clock
-		// across fragment boundaries unless the stream has a real gap.
-		if l.audioNext == 0 || target-l.audioNext > int64(l.config.Rate)/4 || l.audioNext-target > int64(l.config.Rate)/4 {
-			l.audioNext = target
-		}
-		l.audioBase = l.audioNext
-	}
+	// Compare FLV media time with the sample clock, independent of
+	// delivery speed and player rate. A tag may contain several MP3 frames.
+	pos := (dts*int64(l.config.Rate) + 500) / 1000
+	step := int64(l.config.Samples)
+	overlap := l.audioNext-pos > 2*step
 	for len(data) > 0 {
 		n := len(data)
 		if s.audio == flvTSStreamMP3 {
@@ -129,9 +127,35 @@ func (s *flvStream) addLive(f flvFrame, dts int64) error {
 		if n == 0 || len(l.audio) >= flvMaxTags {
 			return errors.New("flv: invalid audio frame count")
 		}
-		l.audio = append(l.audio, data[:n:n])
-		l.audioNext += int64(l.config.Samples)
+		frame := data[:n:n]
 		data = data[n:]
+		gap := pos - l.audioNext
+		if overlap && gap < -step/2 {
+			pos += step // overlapping prefix, keep any new MP3 frames
+			continue
+		}
+		if l.audioNext == 0 || gap > 2*step {
+			if count := len(l.audio); count > 0 {
+				// Hold the preceding sample until the next real frame.
+				if l.audioDurations == nil {
+					l.audioDurations = make([]uint32, count)
+					for i := range l.audioDurations {
+						l.audioDurations[i] = l.config.Samples
+					}
+				}
+				l.audioDurations[count-1] += uint32(gap)
+			}
+			l.audioNext = pos
+		}
+		if len(l.audio) == 0 {
+			l.audioBase = l.audioNext
+		}
+		l.audio = append(l.audio, frame)
+		if l.audioDurations != nil {
+			l.audioDurations = append(l.audioDurations, l.config.Samples)
+		}
+		l.audioNext += step
+		pos += step
 	}
 	return nil
 }
@@ -171,7 +195,7 @@ func (s *flvStream) emitLive(end int64) error {
 		}
 	}
 	l.seq++
-	data := media.FLVLiveFragment(l.seq, l.video, end, l.audio, uint64(l.audioBase))
+	data := media.FLVLiveFragment(l.seq, l.video, end, l.audio, uint64(l.audioBase), l.audioDurations)
 	if len(data) > flvMaxSegment {
 		return errors.New("flv: fragment too large")
 	}
@@ -182,6 +206,7 @@ func (s *flvStream) emitLive(end int64) error {
 		return err
 	}
 	l.video, l.audio, l.size = nil, nil, 0
+	l.audioDurations = nil
 	s.emitted, s.disc = true, false
 	return s.ctx.Err()
 }

@@ -92,9 +92,9 @@ type FLVLiveSample struct {
 	Key      bool
 }
 
-// FLVLiveFragment uses the audio trex default duration and explicit video
-// durations. Both data offsets are relative to the start of this moof.
-func FLVLiveFragment(seq uint32, v []FLVLiveSample, end int64, a [][]byte, audioBase uint64) []byte {
+// FLVLiveFragment uses the audio trex default unless a gap requires explicit
+// durations in audio samples. Both data offsets are relative to this moof.
+func FLVLiveFragment(seq uint32, v []FLVLiveSample, end int64, a [][]byte, audioBase uint64, durations []uint32) []byte {
 	const ticks = mkvTimescale / 1000
 	body := buildMP4FullBox("mfhd", 0, 0, uint32Bytes(seq))
 	traf := func(id uint32, base uint64, version byte, flags uint32, run []byte) int {
@@ -127,11 +127,16 @@ func FLVLiveFragment(seq uint32, v []FLVLiveSample, end int64, a [][]byte, audio
 	videoBytes, ao := size, 0
 	if len(a) > 0 {
 		run = be.AppendUint32(uint32Bytes(uint32(len(a))), 0)
-		for _, b := range a {
+		flags := uint32(0x201)
+		for i, b := range a {
+			if len(durations) == len(a) {
+				flags |= 0x100
+				run = be.AppendUint32(run, durations[i])
+			}
 			run = be.AppendUint32(run, uint32(len(b)))
 			size += len(b)
 		}
-		ao = traf(2, audioBase, 0, 0x201, run)
+		ao = traf(2, audioBase, 0, flags, run)
 	}
 	out := make([]byte, 0, len(body)+16+size)
 	out = append(out, buildMP4Box("moof", body)...)

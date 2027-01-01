@@ -119,6 +119,17 @@ function frameChecks() {
 
 frameChecks();
 
+{
+  const src = "http://127.0.0.1:3124/gotube-live/" + "A".repeat(26) + "/stream.mp4";
+  const p = player(src);
+  assert.equal(p.send(["volume", 0.25], ["rate", 1.5], ["seek", 12], ["play"]).error, "");
+  assert.equal(p.video.src, src);
+  assert.equal(p.video.volume, 0.25);
+  assert.equal(p.video.playbackRate, 1.5);
+  assert.equal(p.video.currentTime, 12);
+  assert.equal(player(src + "?x").send().error, "invalid-url");
+}
+
 function stageChecks() {
   for (const ext of ["mp4", "m3u8", "mpd"]) {
     const url = "https://example.org/next." + ext;

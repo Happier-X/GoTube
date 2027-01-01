@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/videoplayer"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"runtime"
 	"sync"
@@ -35,6 +36,14 @@ type nativePlayback interface {
 }
 
 type platformPlayer struct{ nativePlayback }
+
+func newForegroundPlayer(win *mygo.Window, source string, tvbox, live bool) (*platformPlayer, error) {
+	return newPlatformPlayer(win, source, tvbox, live)
+}
+
+func (p *platformPlayer) surface(frame s.Attr, _ androidPlayback, _ *ui.Signal[platformVideoState]) {
+	ui.WebView(p.view()).Style(frame)
+}
 
 const maxEpisodeJPEG = 512 << 10
 

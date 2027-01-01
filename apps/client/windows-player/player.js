@@ -87,7 +87,7 @@ startButton.addEventListener("click", () => {
 
 function localMediaRoot(url) {
   return url.protocol === "http:" && url.hostname === "127.0.0.1" && url.port &&
-    /^\/gotube-(?:mkv\/[A-Z2-7]{26,}\/stream\.m3u8|live\/[A-Z2-7]{26,}\/stream(?:\.m3u8|\.mpd)?)$/.test(url.pathname) &&
+    /^\/gotube-(?:mkv\/[A-Z2-7]{26,}\/stream\.m3u8|live\/[A-Z2-7]{26,}\/stream(?:\.m3u8|\.mpd|\.mp4)?)$/.test(url.pathname) &&
     !url.search && !url.hash && !url.username && !url.password;
 }
 

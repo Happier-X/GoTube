@@ -88,6 +88,11 @@ type webAudioTrack struct {
 
 func (p *platformPlayer) audioRestore(*vodRecorder) func() { return nil }
 func (p *platformPlayer) audioTools(rec *vodRecorder) {
+	if p.nativeView != nil {
+		ui.Show(p.nativeView.Get, func() {
+			ui.Button("切换至兼容播放").Style(touchStyle).OnClick(p.useWeb)
+		})
+	}
 	restored := false
 	ui.Dynamic(func() {
 		tracks := p.audio.Get()
@@ -118,12 +123,15 @@ func (p *platformPlayer) audioTools(rec *vodRecorder) {
 }
 
 type platformPlayer struct {
-	audio   *ui.Signal[[]webAudioTrack]
-	win     *mygo.Window
-	web     *mygo.WebView
-	source  string
-	cancel  context.CancelFunc
-	receive func(platformVideoState)
+	native     *mfPlayer
+	nativeView *ui.Signal[bool]
+	lastNative platformVideoState
+	audio      *ui.Signal[[]webAudioTrack]
+	win        *mygo.Window
+	web        *mygo.WebView
+	source     string
+	cancel     context.CancelFunc
+	receive    func(platformVideoState)
 
 	mu             sync.Mutex
 	staging        bool
@@ -181,12 +189,21 @@ func (p *platformPlayer) setCaption(text string) {
 }
 
 func newPlatformPlayer(win *mygo.Window, source string, _, _ bool) (*platformPlayer, error) {
+	p := windowsPlayer(win, source)
+	if err := p.openWeb(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *platformPlayer) openWeb() error {
+	win := p.win
 	web, err := win.NewWebView(mygo.WebViewOptions{
 		BackgroundColor: "#000000",
 		Page:            mygo.PageOptions{Untrusted: true},
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	page := web.Page()
 	page.OnWillNavigate(func(event *mygo.NavigateEvent) {
@@ -196,13 +213,18 @@ func newPlatformPlayer(win *mygo.Window, source string, _, _ bool) (*platformPla
 	})
 	if err := page.LoadURL(playerDocument); err != nil {
 		web.Destroy()
-		return nil, err
+		return err
 	}
+	p.web = web
+	return nil
+}
+
+func windowsPlayer(win *mygo.Window, source string) *platformPlayer {
 	return &platformPlayer{
-		win: win, web: web, source: source,
+		win: win, source: source,
 		pictureChanged: make(chan struct{}, 1), captures: make(chan episodeCapture),
 		audio: ui.NewSignalFunc([]webAudioTrack(nil), slices.Equal[[]webAudioTrack]),
-	}, nil
+	}
 }
 
 // EvalContext can still wait for main-thread dispatch. Keep that work on
@@ -261,6 +283,11 @@ func (p *platformPlayer) Seek(to time.Duration) { p.command("seek", to.Seconds()
 func (p *platformPlayer) SetRate(rate float64)  { p.command("rate", rate) }
 
 func (p *platformPlayer) command(name string, value float64) {
+	// Commands originate on the UI thread. Retain their latest values in
+	// the regular queue so a WebView handoff can restore playback intent.
+	if p.native != nil {
+		p.native.command(name, value)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.nextID++
@@ -287,6 +314,14 @@ func (p *platformPlayer) OnState(receive func(platformVideoState)) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
+	if p.native != nil {
+		p.watchNative(ctx)
+		return
+	}
+	p.watchWeb(ctx)
+}
+
+func (p *platformPlayer) watchWeb(ctx context.Context) {
 	go func() {
 		ticks := time.NewTicker(250 * time.Millisecond)
 		defer ticks.Stop()
@@ -392,6 +427,10 @@ func (p *platformPlayer) Destroy() {
 		p.cancel()
 	}
 	p.receive = nil
+	if p.native != nil {
+		p.native.close()
+		p.native = nil
+	}
 	if p.web != nil {
 		p.web.Destroy()
 	}

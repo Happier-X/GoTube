@@ -188,7 +188,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		}
 	}
 	if player == nil {
-		player, err = newPlatformPlayer(a.win, episode, chrome.vodSkip != nil || chrome.boxMedia, live)
+		player, err = newForegroundPlayer(a.win, episode, chrome.vodSkip != nil || chrome.boxMedia, live)
 	}
 	if err != nil {
 		if live && chrome.liveFailed != nil {
@@ -921,11 +921,11 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	}))
 	if chrome.comments != nil {
 		ui.Box().Style(frame).Children(func() {
-			ui.WebView(player.view()).Style(videoOverlay)
+			player.surface(videoOverlay, chrome, state)
 			a.commentLayer(state, chrome, rate)
 		})
 	} else {
-		ui.WebView(player.view()).Style(frame)
+		player.surface(frame, chrome, state)
 	}
 	if chrome.vodSkip != nil {
 		player.audioTools(chrome.recorder)

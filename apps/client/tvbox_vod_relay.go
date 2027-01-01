@@ -32,6 +32,22 @@ func openVODRelay(ctx context.Context, client *http.Client, source string, heade
 		return openPlaybackRelay(ctx, client, source, headers, filterAds)
 	}
 	client = mediarelay.CachedVODClient(ctx, client, source)
+	if runtime.GOOS == "windows" && mp4VOD(source) {
+		// Preserve a recognizable extension for Media Foundation without
+		// exposing the signed URL or bypassing the session's transport.
+		route := mediarelay.New(client, source, mergeHeaderMaps(nil, headers), cmsMediaURL)
+		base, err := media.ServeLocal(ctx, client, "live", func(w http.ResponseWriter, r *http.Request, leaf string) {
+			if leaf != "stream.mp4" {
+				http.NotFound(w, r)
+				return
+			}
+			route.Serve(w, r, route.Root())
+		})
+		if err != nil {
+			return "", err
+		}
+		return base + "stream.mp4", nil
+	}
 	if runtime.GOOS != "windows" || !flvVOD(source) {
 		return openPlaybackRelay(ctx, client, source, headers, false)
 	}
@@ -66,4 +82,13 @@ func openVODRelay(ctx context.Context, client *http.Client, source string, heade
 		return "", err
 	}
 	return base + root, nil
+}
+
+func mp4VOD(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	path := strings.ToLower(u.Path)
+	return strings.HasSuffix(path, ".mp4") || strings.HasSuffix(path, ".m4v")
 }
