@@ -9,6 +9,9 @@ let error = "";
 let lastCommand = 0;
 let playRequest = 0;
 let position = 0;
+let pendingSeek;
+let nativeHLS = false;
+let disposed = false;
 
 function play() {
   const request = ++playRequest;
@@ -57,6 +60,9 @@ function startDASH() {
 }
 
 window.addEventListener("pagehide", () => {
+  disposed = true;
+  wantsPlayback = false;
+  ++playRequest;
   dash?.reset();
   hls?.destroy();
 }, { once: true });
@@ -71,8 +77,13 @@ function recoverHLS() {
   recoveredHLS = recoveringHLS = true;
   video.defaultPlaybackRate = video.playbackRate;
   const restored = () => {
+    if (disposed || error) return;
     recoveringHLS = false;
     video.playbackRate = video.defaultPlaybackRate;
+    if (pendingSeek !== undefined && Number.isFinite(video.duration)) {
+      video.currentTime = Math.min(video.duration, pendingSeek);
+    }
+    pendingSeek = undefined;
     if (wantsPlayback) play();
   };
   video.addEventListener("loadedmetadata", restored, { once: true });
@@ -96,6 +107,11 @@ function recoverHLS() {
 
 function startHLS() {
   if (!window.Hls?.isSupported()) {
+    if (source.protocol === "https:" && video.canPlayType("application/vnd.apple.mpegurl")) {
+      nativeHLS = true;
+      video.src = source.href;
+      return;
+    }
     error = "hls-unavailable";
     return;
   }
@@ -104,6 +120,12 @@ function startHLS() {
   hls = new Hls({
     enableWorker: false,
     emeEnabled: false,
+    // Keep subtitle rendering in GoTube and expose alternate audio via Hls.
+    subtitleStreamController: undefined,
+    subtitleTrackController: undefined,
+    timelineController: undefined,
+    interstitialsController: undefined,
+    contentSteeringController: undefined,
     xhrSetup(xhr, address) {
       const url = new URL(address);
       const local = localMediaRoot(source) && url.origin === source.origin &&
@@ -114,8 +136,26 @@ function startHLS() {
       xhr.withCredentials = false;
     },
   });
+  // One restart after the library exhausts its own segment retries. Wait
+  // until its fatal-error handler has stopped loading before restarting.
+  let restarted = false;
   hls.on(Hls.Events.ERROR, (_, data) => {
-    if (!data.fatal) return;
+    if (disposed || error || !data.fatal) return;
+    const status = data.response?.code;
+    const detail = Hls.ErrorDetails;
+    if (!restarted && data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+        (!status || status === 408 || status === 429 || status >= 500) &&
+        [detail.FRAG_LOAD_ERROR, detail.FRAG_LOAD_TIMEOUT, detail.LEVEL_LOAD_ERROR,
+         detail.LEVEL_LOAD_TIMEOUT, detail.AUDIO_TRACK_LOAD_ERROR, detail.AUDIO_TRACK_LOAD_TIMEOUT].includes(data.details)) {
+      restarted = true;
+      setTimeout(() => {
+        if (disposed || error || recoveringHLS) return;
+        try {
+          hls.startLoad(Number.isFinite(video.duration) ? video.currentTime : -1);
+        } catch { error = "hls-error"; }
+      }, 1000);
+      return;
+    }
     if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
       if (!recoverHLS()) error = "decode-error";
     } else error = "hls-error";
@@ -129,7 +169,7 @@ video.addEventListener("error", () => {
     if (!recoverHLS()) error = "decode-error";
     return;
   }
-  if (!dash && !hls && source && !error && video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
+  if (!dash && !hls && !nativeHLS && source && !error && video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
       !/\.mp4$/i.test(source.pathname)) {
     startHLS(); // Some endpoints serve an HLS manifest without a file extension.
   } else if (video.error) {
@@ -138,14 +178,31 @@ video.addEventListener("error", () => {
 });
 
 // Only expose the language/label and the selected flag to the native menu.
-// WebView2 and the light HLS build may have no alternative audio support.
+let reportedAudio = [];
+function audioLabel(track) {
+  return String(track.name || track.label || track.labels?.[0]?.text ||
+    track.lang || track.language || "").trim().slice(0, 64);
+}
+
 function audioChoices(select) {
   try {
     const useHls = hls?.audioTracks?.length > 1;
     const tracks = dash ? dash.getTracksFor("audio") : useHls ? hls.audioTracks : video.audioTracks;
-    if (!tracks || tracks.length < 2) return [];
+    if (!tracks || tracks.length < 2) return reportedAudio = [];
     const count = Math.min(32, tracks.length);
-    if (Number.isInteger(select) && select >= 0 && select < count) {
+    // A playlist switch can reorder the group between WebView polls. Apply
+    // the last reported choice only if the replacement is unambiguous.
+    const keys = Array.from({ length: count }, (_, i) =>
+      JSON.stringify([audioLabel(tracks[i]), tracks[i].lang || tracks[i].language || ""]));
+    if (Number.isInteger(select) && select >= 0 && select < reportedAudio.length) {
+      const key = reportedAudio[select];
+      if (keys[select] !== key) {
+        const index = keys.indexOf(key);
+        select = index >= 0 && index === keys.lastIndexOf(key) ? index : -1;
+      }
+    } else select = -1;
+    reportedAudio = keys;
+    if (select >= 0) {
       if (dash) dash.setCurrentTrack(tracks[select]);
       else if (useHls) hls.audioTrack = select;
       else {
@@ -153,12 +210,15 @@ function audioChoices(select) {
         for (let i = 0; i < count; i++) if (i !== select) tracks[i].enabled = false;
       }
     }
+    const current = dash?.getCurrentTrackFor("audio");
     return Array.from({ length: count }, (_, i) => ({
-      label: String(tracks[i].name || tracks[i].label || tracks[i].lang || tracks[i].language || "").slice(0, 64),
-      selected: dash ? dash.getCurrentTrackFor("audio")?.index === tracks[i].index :
+      label: audioLabel(tracks[i]),
+      selected: dash ? current === tracks[i] || (current?.id != null ?
+        current.id === tracks[i].id : current?.index != null && current.index === tracks[i].index) :
         useHls ? hls.audioTrack === i : !!tracks[i].enabled,
     }));
   } catch {
+    reportedAudio = [];
     return [];
   }
 }
@@ -245,7 +305,8 @@ window.moonPlayer = ({ source: address, commands, caption, picture }) => {
         video.pause();
         break;
       case "seek":
-        if (Number.isFinite(video.duration)) video.currentTime = value;
+        if (recoveringHLS) pendingSeek = value;
+        else if (Number.isFinite(video.duration)) video.currentTime = value;
         break;
       case "rate": video.defaultPlaybackRate = video.playbackRate = value; break;
       case "audio": audioChoices(value); break;

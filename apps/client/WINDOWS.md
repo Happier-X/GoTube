@@ -28,6 +28,7 @@ go test ./...
 - 登录 HTTPS 站点后，客户端可直连账号获授权的 CMS 源，并运行站长已确认 SHA-256 的 JS 和 DRPY 规则。支持 ES 模块、部分 CommonJS 和全局函数写法。DRPY 支持静态和动态分类、推荐、筛选、CSS 和 JSON 列表、详情选集及简单的播放解析。需要完整 drpy2 环境的规则请配置独立运行服务。需要设备首次确认指纹的规则请使用 Android。Windows 默认不运行 JAR。
 
 - MP4 由 WebView2 解码，优先用常见的 H.264/AAC。HLS 通过本地打包的 HLS.js 和 Media Source Extensions，以 WebView2 的实际解码能力为准。
+- 完整版 HLS.js 可读取主清单里的独立音轨，DASH 可显示音轨名称。切换清晰度时如果音轨顺序变化，播放器按名称和语言核对待执行的选择。HLS 分片或音轨清单遇到暂时性网络错误，库内重试耗尽后最多再恢复一次。系统缺少 MSE 且声明支持原生 HLS 时，仅对 HTTPS 直链尝试原生播放。
 - 外部媒体入口、播放清单、分片、密钥和跳转目标须为 HTTPS。直连的跨域媒体服务须允许播放器请求的 Origin（`http://mygo.localhost` 或匿名请求可用的 `*`）。播放器不附加站点 Cookie 或 Authorization。
 - 「影视片源 → OpenList / WebDAV 媒体库」可临时打开 TVBox 直播，也可在「添加或更新直播订阅」中保存到本机。需要请求头的直播频道通过仅在播放期间运行的本机中继播放。允许 User-Agent、Referer、Origin 和 Accept。中继只请求公网 HTTPS 地址，不跟随重定向。
 - 「播放设置 → 播放去广告」控制本机 TVBox 内置播放器的 HLS 点播过滤，重新打开视频后生效。直播不裁剪。遇到加密、字节范围或外置音轨等清单时会保留原分片，避免音画错位。
@@ -99,4 +100,4 @@ go test ./...
 限 64 个文件、共 16 MiB。只对已审核的解释器、依赖和规则启用。JVM 宿主可自行联网，使用其宿主权限；模块应使用清单内的相对路径。请勿使用远程导入或可动态加载未审核代码的模块。引擎安装包不包含第三方订阅的解释器和规则。更改清单后重新登录。纯 JS 的可选授权参见 [JS 片源配置](../../docs/tvbox-js.md)。
 
 ## 打包依赖
-- 本地依赖与已有网页锁定版本一致。HLS.js 1.7.4 取自 npm 的 `dist/hls.light.min.js`，附带上游许可。压缩包完整性与仓库 `pnpm-lock.yaml` 一致。嵌入 JS 的 SHA-256 为 `482cccb3a224554f64d8c2cf0d335dba4a3819bdb726afbfddfe15de4c277d82`。
+- 本地依赖与已有网页锁定版本一致。HLS.js 1.7.4 取自 npm 的 `dist/hls.min.js`，附带上游许可。压缩包完整性与仓库 `pnpm-lock.yaml` 一致。嵌入 JS 的 SHA-256 为 `cfc70cc9e9fc63d071919e087670abc760c8fd1bc889b88588026e4d22193bbe`。

@@ -20,7 +20,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-//go:embed windows-player/index.html windows-player/player.js windows-player/player.css windows-player/hls.light.min.js windows-player/LICENSE
+//go:embed windows-player/index.html windows-player/player.js windows-player/player.css windows-player/hls.min.js windows-player/LICENSE
 //go:embed windows-player/dash.mediaplayer.min.js windows-player/dash.LICENSE.md windows-player/dash.mediaplayer.min.js.LICENSE.txt
 var windowsPlayerFiles embed.FS
 
