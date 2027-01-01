@@ -3,6 +3,10 @@ package com.moontvplus.tv;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.util.Base64;
+import android.widget.ImageView;
 import android.graphics.Typeface;
 import android.os.SystemClock;
 import android.os.Bundle;
@@ -53,6 +57,7 @@ public final class CompanionActivity extends Activity {
     private Runnable closePlayer;
     private MediaController controls;
     private Playback playing;
+    private Login login;
     private boolean autoNext;
     private int seekSeconds;
 
@@ -472,6 +477,89 @@ public final class CompanionActivity extends Activity {
         }
     }
 
+    private final class Login {
+        final CompanionClient host = client;
+        final JSONObject body;
+        final AlertDialog dialog;
+        final ImageView qr = new ImageView(CompanionActivity.this);
+        final Result finish;
+        String previous = "";
+
+        Login(String ticket, String flag, Result finish) {
+            this.finish = finish;
+            body = json("ticket", ticket);
+            qr.setAdjustViewBounds(true);
+            qr.setMaxHeight(Math.min(dp(260), getResources().getDisplayMetrics().heightPixels / 2));
+            qr.setVisibility(View.GONE);
+            qr.setBackgroundColor(Color.WHITE);
+            qr.setPadding(dp(10), dp(10), dp(10), dp(10));
+            dialog = new AlertDialog.Builder(CompanionActivity.this)
+                    .setTitle(flag + " · 网盘播放")
+                    .setMessage("正在获取播放地址…")
+                    .setView(qr)
+                    .setNegativeButton("取消", (d, which) -> cancel())
+                    .setOnCancelListener(d -> cancel()).create();
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+
+        void cancel() {
+            if (login != this) return;
+            login = null;
+            dialog.dismiss();
+            host.cancel();
+            IO.execute(() -> {
+                try { host.post("logincancel", body); } catch (Exception ignored) {}
+            });
+        }
+
+        void poll() {
+            if (login != this) return;
+            IO.execute(() -> {
+                try {
+                    JSONObject data = host.post("loginpoll", body);
+                    String image = data.optString("image");
+                    Bitmap bitmap = image.isEmpty() || image.equals(previous) ? null : decode(image);
+                    ui.post(() -> {
+                        if (login != this) return;
+                        if (!data.has("ticket")) {
+                            login = null;
+                            dialog.dismiss();
+                            finish.show(data);
+                            return;
+                        }
+                        if (!image.equals(previous)) {
+                            previous = image;
+                            qr.setImageBitmap(bitmap);
+                            qr.setVisibility(bitmap == null ? View.GONE : View.VISIBLE);
+                            dialog.setMessage(bitmap == null ? "正在重试播放…" :
+                                    "请使用对应网盘 App 扫码，确认授权后将自动重试播放。");
+                        }
+                        ui.postDelayed(this::poll, 1000);
+                    });
+                } catch (Exception error) {
+                    ui.post(() -> {
+                        if (login != this) return;
+                        cancel();
+                        toast("网盘播放请求失败，请重新选集");
+                    });
+                }
+            });
+        }
+
+        Bitmap decode(String image) throws IOException {
+            if (image.length() > 512 * 1024) throw new IOException();
+            byte[] raw = Base64.decode(image, Base64.DEFAULT);
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(raw, 0, raw.length, options);
+            if (options.outWidth != options.outHeight || options.outWidth < 32 ||
+                    options.outWidth > 1536 || !"image/png".equals(options.outMimeType)) throw new IOException();
+            Bitmap bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+            if (bitmap == null) throw new IOException();
+            return bitmap;
+        }
+    }
+
     // One bounded retry queue per requested episode. Resolve each route only
     // when needed, so progress always belongs to the active episode ID.
     private final class Playback {
@@ -501,24 +589,39 @@ public final class CompanionActivity extends Activity {
             long remaining = 40000 - (SystemClock.elapsedRealtime() - started);
             if (remaining <= 0) { toast("切换片源超时，请重新选集"); return; }
             JSONObject body = json("site", item.optString("site"), "id", episode.optString("id"),
-                    "flag", episode.optString("flag"), "budgetMS", remaining);
+                    "flag", episode.optString("flag"), "budgetMS", remaining, "scan", true);
             request(() -> client.post("play", body), response -> {
-                if (paused) return;
-                choices = CompanionClient.streams(response, quality);
-                subtitles = CompanionClient.subtitles(response);
-                if (choices.isEmpty() && response.optBoolean("loginRequired")) {
-                    new AlertDialog.Builder(CompanionActivity.this)
-                            .setTitle(episode.optString("flag") + " · 需要网盘登录")
-                            .setMessage("请在伴侣主机上完成该网盘的登录或扫码授权。完成后可继续播放本集。")
-                            .setPositiveButton("已登录，重试", (dialog, which) -> {
-                                started = SystemClock.elapsedRealtime();
-                                resolve(manual);
-                            }).setNegativeButton("取消", null).show();
+                String ticket = response.optString("ticket");
+                if (!ticket.isEmpty()) {
+                    login = new Login(ticket, episode.optString("flag"), data -> {
+                        started = SystemClock.elapsedRealtime();
+                        resolved(data, manual);
+                    });
+                    if (paused) { login.cancel(); return; }
+                    login.dialog.show();
+                    login.poll();
                     return;
                 }
-                if (manual && choices.size() > 1) choose();
-                else attempt();
+                resolved(response, manual);
             });
+        }
+
+        void resolved(JSONObject response, boolean manual) {
+            if (paused) return;
+            choices = CompanionClient.streams(response, quality);
+            subtitles = CompanionClient.subtitles(response);
+            if (choices.isEmpty() && response.optBoolean("loginRequired")) {
+                new AlertDialog.Builder(CompanionActivity.this)
+                        .setTitle(episode.optString("flag") + " · 需要网盘登录")
+                        .setMessage("请在伴侣主机上完成该网盘的登录或扫码授权。完成后可继续播放本集。")
+                        .setPositiveButton("已登录，重试", (dialog, which) -> {
+                            started = SystemClock.elapsedRealtime();
+                            resolve(manual);
+                        }).setNegativeButton("取消", null).show();
+                return;
+            }
+            if (manual && choices.size() > 1) choose();
+            else attempt();
         }
 
         void elsewhere(long remaining) {
@@ -636,13 +739,17 @@ public final class CompanionActivity extends Activity {
 
     private void play(JSONObject row, Playback playback, String relay) {
         okhttp3.Call.Factory calls = CompanionMedia.HTTP;
-        if (relay != null) {
-            try { calls = CompanionMedia.relay(client, relay); }
-            catch (Exception unavailable) { playback.attempt(); return; }
+        String paired = client.relayAddress(row);
+        if (paired != null) {
+            try { calls = CompanionMedia.relay(client, paired); }
+            catch (Exception unavailable) {
+                if (relay != null) { playback.attempt(); return; }
+                paired = null;
+            }
         }
         controls = new MediaController(this);
         CompanionVideo player = new CompanionVideo(this, controls, relay == null
-                ? CompanionClient.mediaHeaders(row) : java.util.Collections.emptyMap(), calls);
+                ? CompanionClient.mediaHeaders(row) : java.util.Collections.emptyMap(), calls, paired);
         video = player;
         playing = playback;
         FrameLayout screen = new FrameLayout(this);
@@ -664,7 +771,6 @@ public final class CompanionActivity extends Activity {
         player.open(relay == null ? row.optString("url") : relay, playback.subtitles, captions, () -> {
             if (video != player) return;
             ui.removeCallbacks(prepareTimeout);
-            playback.started = 0;
             int start = CompanionPlayback.startSeconds(playback.resume,
                     playback.series.detail.optInt("intro"), player.getDuration() / 1000);
             if (start > 0) player.seekTo(start * 1000);
@@ -687,6 +793,8 @@ public final class CompanionActivity extends Activity {
                 }
             };
             ui.postDelayed(report, 1000);
+        }, () -> {
+            if (video == player) playback.started = 0;
         }, () -> {
             if (video == player) stop(playback, true);
         }, () -> playback.failed(player));
@@ -768,6 +876,7 @@ public final class CompanionActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (login != null) { login.cancel(); return; }
         if (closePlayer != null) closePlayer.run();
         else {
             generation++;
@@ -779,6 +888,7 @@ public final class CompanionActivity extends Activity {
 
     @Override protected void onPause() {
         paused = true;
+        if (login != null) login.cancel();
         if (closePlayer != null) closePlayer.run();
         super.onPause();
     }
@@ -789,6 +899,7 @@ public final class CompanionActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (login != null) login.cancel();
         generation++;
         ui.removeCallbacksAndMessages(null);
         super.onDestroy();

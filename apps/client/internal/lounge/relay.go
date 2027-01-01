@@ -18,9 +18,10 @@ const mediaPath = "/v1/media/"
 // A paired device receives opaque IDs for the current play result only.
 // HLS child paths are signed by each route, never supplied as arbitrary URLs.
 type playbackRoutes struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	routes map[string]*mediarelay.Route
+	ctx      context.Context
+	cancel   context.CancelFunc
+	routes   map[string]*mediarelay.Route
+	captions captionSearch
 }
 
 func (s *session) stopRelay() {
@@ -37,7 +38,8 @@ func (c *Catalog) bindStreams(s *session, streams []stream) {
 		c.media = mediaClient()
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	s.playback = &playbackRoutes{ctx, stop, map[string]*mediarelay.Route{}}
+	s.playback = &playbackRoutes{ctx: ctx, cancel: stop, routes: map[string]*mediarelay.Route{},
+		captions: captionSearch{client: c.media, episode: s.playing}}
 	for i, v := range streams {
 		route := mediarelay.New(c.media, v.URL, v.Headers, PublicURL)
 		id := rand.Text()
@@ -109,9 +111,11 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	var route *mediarelay.Route
 	var life context.Context
+	var captions *captionSearch
 	if session := c.lists[device.ID]; session != nil && session.playback != nil {
 		route = session.playback.routes[id]
 		life = session.playback.ctx
+		captions = &session.playback.captions
 	}
 	c.mu.Unlock()
 	if route == nil || c.Current != nil && !c.Current() {
@@ -127,6 +131,10 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Del("Content-Type")
+	if leaf == "subtitles" || strings.HasPrefix(leaf, "caption-") {
+		captions.serve(ctx, w, r, leaf)
+		return
+	}
 	// A film can run longer than the API write timeout. Refresh only as bytes flow.
 	route.Serve(mediaWriter{w}, r.WithContext(ctx), leaf)
 }

@@ -12,6 +12,21 @@ public final class CompanionClientTest {
     }
 
     public static void main(String[] args) throws Exception {
+        CompanionPlayback.PictureWatch watch = new CompanionPlayback.PictureWatch();
+        check(!watch.stalled(0, true) && !watch.stalled(4999, true), "first-frame grace");
+        check(!watch.stalled(5000, false) && !watch.stalled(90000, true), "pause restarts wait");
+        check(watch.stalled(95000, true) && !watch.stalled(96000, true), "one failover");
+        watch = new CompanionPlayback.PictureWatch();
+        watch.stalled(0, true);
+        watch.rendered();
+        check(!watch.stalled(5001, true), "real first frame");
+        java.util.List<JSONObject> tracks = new java.util.ArrayList<>();
+        check(CompanionPlayback.preferredSubtitle(tracks) == -1, "no subtitles");
+        tracks.add(new JSONObject().put("lang", "en"));
+        check(CompanionPlayback.preferredSubtitle(tracks) == 0, "subtitle fallback");
+        tracks.add(new JSONObject().put("name", "繁体"));
+        tracks.add(new JSONObject().put("lang", "ZH-Hans"));
+        check(CompanionPlayback.preferredSubtitle(tracks) == 1, "first Chinese subtitle");
         check(CompanionClient.address(" 192.168.1.10 ").equals("192.168.1.10:9979"), "default port");
         check(CompanionClient.address("https://10.0.2.2:1234").equals("10.0.2.2:1234"), "custom port");
         check(CompanionClient.address("172.31.0.1").equals("172.31.0.1:9979"), "private address");

@@ -36,6 +36,9 @@ func (p vodProfile) loungeCatalog(ctx context.Context, watch *tvbox.Store) (*lou
 		}
 		return list
 	}}
+	if p.api != nil && p.api.direct != nil && p.api.direct.engineManager != nil {
+		cat.Dialogs = p.api.direct.engineManager.client
+	}
 	st := load()
 	cat.Current = func() bool {
 		next := load()

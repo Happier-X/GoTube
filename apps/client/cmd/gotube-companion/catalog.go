@@ -63,7 +63,8 @@ func configure(dir string, cat *lounge.Catalog) (func(), error) {
 	if f, err := os.Stat(filepath.Join(engineDir, "companion-service.jar")); err != nil || !f.Mode().IsRegular() || f.Size() == 0 {
 		return nil, errors.New("missing engine/companion-service.jar")
 	}
-	engine, _ := tvbox.NewManagedEngine(engineDir)
+	engine, dialogs := tvbox.NewManagedEngine(engineDir)
+	cat.Dialogs = dialogs
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		_ = engine.Close()

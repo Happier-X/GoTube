@@ -32,6 +32,9 @@ type Source struct {
 }
 
 type Catalog struct {
+	Dialogs       tvbox.CompanionUIService
+	login         *loginJob
+	closed        bool
 	Watch         *tvbox.Store
 	Subscriptions func() []Subscription
 	Sources       []Source
@@ -44,6 +47,8 @@ type Catalog struct {
 }
 
 type request struct {
+	Scan                                                bool
+	Ticket                                              string
 	Code, Name, Site, Keyword, ID, Flag, Title, Episode string
 	EpisodeID, Quality                                  string
 	Category                                            string
@@ -186,8 +191,17 @@ func (c *Catalog) film(s *session, k key) (item, bool) {
 }
 
 func (c *Catalog) call(ctx context.Context, path string, q request, dev string) (any, error) {
+	if path == "/v1/logincancel" {
+		return c.loginStatus(dev, q.Ticket, true)
+	}
 	if c.Current != nil && !c.Current() {
+		c.mu.Lock()
+		c.stopLoginLocked("")
+		c.mu.Unlock()
 		return nil, invalid
+	}
+	if path == "/v1/loginpoll" {
+		return c.loginStatus(dev, q.Ticket, false)
 	}
 	if path == "/v1/state" {
 		return c.state(), nil
@@ -287,6 +301,9 @@ func (c *Catalog) call(ctx context.Context, path string, q request, dev string) 
 		movie.identify(d.Vod)
 		return c.publishDetail(s, dev, movie, episodesFor(movie, d.Routes), "", "")
 	default:
+		if q.Scan && c.Dialogs != nil && src.Site.Type == tvbox.SiteSpider && !src.Site.IsJSSpider() && tvbox.NetdiskLine(chosen.Flag) {
+			return c.startLogin(src, client, s, dev, chosen)
+		}
 		return c.play(ctx, src, client, s, dev, chosen)
 	}
 }
@@ -373,7 +390,7 @@ func (c *Catalog) play(ctx context.Context, src *Source, client *tvbox.Client, s
 	}
 	addSiteHeaders(streams, src.Site.Headers)
 	c.mu.Lock()
-	if s.episodes[chosen.ID].ID == "" || c.lists[dev] != s {
+	if ctx.Err() != nil || s.episodes[chosen.ID].ID == "" || c.lists[dev] != s {
 		c.mu.Unlock()
 		return nil, invalid
 	}

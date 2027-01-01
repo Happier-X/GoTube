@@ -107,7 +107,27 @@ public final class ScriptProbe {
         check(MoonSpiderArchive.start(wrapped) == -1 && MoonSpiderArchive.start(new byte[4]) == -1);
     }
 
+    private static void controlBodies() throws Exception {
+        String url = "proxy://type=dwnz&id=7";
+        String original = new JSONObject().put("url", url).toString();
+        String target = "https://cdn.example/video.mp4@Headers={\"X-Test\":\"中文\"}###TS:0";
+        String padded = target + " ".repeat(65536 - target.getBytes(StandardCharsets.UTF_8).length);
+        for (String text : new String[]{padded, padded + " ", target + "界".repeat(22000),
+                "http://cdn.example/video.mp4", "@Headers={}"}) {
+            byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+            for (Object body : new Object[]{text, bytes, new java.io.ByteArrayInputStream(bytes)}) {
+                String result = MoonSpiderPlayback.controls(original, params -> new Object[]{200, "text/plain", body});
+                check((text.equals(padded) ? target : url).equals(new JSONObject(result).getString("url")));
+            }
+        }
+        for (Object body : new Object[]{target, target.getBytes(StandardCharsets.UTF_8)}) {
+            String result = MoonSpiderPlayback.controls(original, params -> new Object[]{403, "text/plain", body});
+            check(url.equals(new JSONObject(result).getString("url")));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        controlBodies();
         archiveProbe();
         // Compile testdata/spider/Proxy.java alongside this probe for this case.
         if (args.length > 0 && "static-proxy".equals(args[0])) {

@@ -116,6 +116,10 @@ func Start(dir, addr string, catalog *Catalog) (*Server, error) {
 }
 
 func (s *Server) Close() {
+	s.catalog.mu.Lock()
+	s.catalog.closed = true
+	s.catalog.stopLoginLocked("")
+	s.catalog.mu.Unlock()
 	s.stop()
 	_ = s.http.Close()
 	s.catalog.closeMedia()
@@ -186,6 +190,7 @@ func (s *Server) Revoke(id string) error {
 		return err
 	}
 	s.catalog.mu.Lock()
+	s.catalog.stopLoginLocked(id)
 	if session := s.catalog.lists[id]; session != nil {
 		session.stopRelay()
 	}

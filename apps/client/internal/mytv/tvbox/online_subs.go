@@ -166,6 +166,7 @@ var (
 	subf2mTitleRe = regexp.MustCompile(`<a href=["']/subtitles/([A-Za-z0-9-]+)["'][^>]*>([^<]*)</a>`)
 	subf2mYearRe  = regexp.MustCompile(`\(\s*((?:19|20)\d{2})\s*\)`)
 	subf2mItemRe  = regexp.MustCompile(`href=["'](/subtitles/[A-Za-z0-9-]+/([a-z0-9-]+)/(\d+))["']`)
+	subf2mRowRe   = regexp.MustCompile(`class=["']item(?:\s|["'])`)
 	subf2mRelRe   = regexp.MustCompile(`(?s)<ul class=["']scrolllist["']>\s*<li>([^<]+)</li>`)
 	seasonNumRe   = regexp.MustCompile(`season\s*(\d{1,2})\b|\b(\d{1,2})(?:st|nd|rd|th)\s+season`)
 	seasonWords   = []string{"first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
@@ -184,6 +185,7 @@ func (c *Client) searchSubf2m(ctx context.Context, title string, q OnlineSubQuer
 		return nil, nil
 	}
 	results := make([][]SubtitleTrack, len(subf2mLangs))
+	failures := make([]error, len(subf2mLangs))
 	var wg sync.WaitGroup
 	for i, l := range subf2mLangs {
 		wg.Add(1)
@@ -193,13 +195,21 @@ func (c *Client) searchSubf2m(ctx context.Context, title string, q OnlineSubQuer
 			body, _, err := c.do(ctx, http.MethodGet, page, nil, map[string]string{"Referer": subf2mBase + "/subtitles/" + slug}, DefaultUserAgent, maxAPIBytes)
 			if err == nil {
 				results[i] = parseSubf2mList(string(body), l.code, l.lang, l.label, q)
+			} else {
+				failures[i] = err
 			}
 		}()
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	var out []SubtitleTrack
 	for _, r := range results {
 		out = append(out, r...)
+	}
+	if len(out) == 0 {
+		return nil, errors.Join(failures...)
 	}
 	return out, nil
 }
@@ -278,7 +288,7 @@ func subf2mSeason(s string) int {
 func parseSubf2mList(page, code, lang, label string, q OnlineSubQuery) []SubtitleTrack {
 	var out []SubtitleTrack
 	seen := map[string]bool{}
-	for _, chunk := range strings.Split(page, "class='item")[1:] {
+	for _, chunk := range subf2mRowRe.Split(page, -1)[1:] {
 		m := subf2mItemRe.FindStringSubmatch(chunk)
 		if m == nil || m[2] != code || seen[m[1]] {
 			continue

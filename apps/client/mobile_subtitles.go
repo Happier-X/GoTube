@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"html"
 	"io"
 	"net/http"
 	"os"
@@ -72,12 +73,12 @@ func parseSubtitles(raw string) []subtitleCue {
 			for i+1 < len(lines) && strings.TrimSpace(lines[i+1]) != "" {
 				i++
 			}
-			text = strings.Join(lines[from:i+1], "\n")
+			text = html.UnescapeString(subtitleTags.ReplaceAllString(strings.Join(lines[from:i+1], "\n"), ""))
 		} else {
 			continue
 		}
 		a, b := subtitleTime(start), subtitleTime(end)
-		text = strings.TrimSpace(subtitleTags.ReplaceAllString(text, ""))
+		text = strings.TrimSpace(text)
 		if a >= 0 && b > a && text != "" {
 			out = append(out, subtitleCue{start: a, end: b, text: truncateRunes(text, 300), style: style, runs: runs})
 			if len(out) >= 20000 {
@@ -134,6 +135,9 @@ func readTVSubtitles(ctx context.Context, client *http.Client, track tvSubtitle)
 	if err != nil || !cmsMediaURL(track.url) {
 		return nil
 	}
+	if req.URL.Host == "subf2m.co" {
+		req.Header.Set("User-Agent", tvbox.DefaultUserAgent)
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		return nil
@@ -146,9 +150,15 @@ func readTVSubtitles(ctx context.Context, client *http.Client, track tvSubtitle)
 	if err != nil || len(raw) > tvbox.MaxSubtitleBytes {
 		return nil
 	}
+	// Keep ASS runs for the phone overlay without passing network scripts
+	// to the native renderer. Windows reads the same cues as plain text.
+	text, name := tvbox.DecodeSubtitle(raw, track.url)
+	if advancedScript(text) != "" {
+		return parseSubtitles(text)
+	}
 	var out []subtitleCue
 	var longest int64
-	for _, cue := range tvbox.ParseSubtitle(raw, track.url) {
+	for _, cue := range tvbox.ParseDecodedSubtitle(text, name) {
 		a, b := cue.Start.Milliseconds(), cue.End.Milliseconds()
 		if a < 0 || b <= a || cue.Text == "" {
 			continue
@@ -163,6 +173,16 @@ func readTVSubtitles(ctx context.Context, client *http.Client, track tvSubtitle)
 }
 
 type subLookupTransport struct{ next http.RoundTripper }
+
+// Download links may redirect to a public HTTPS file. Only the fresh,
+// credential-free CMS client used for online results follows these links.
+func subtitleDownloadRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > 3 || req.Method != http.MethodGet || !cmsMediaURL(req.URL.String()) {
+		return http.ErrUseLastResponse
+	}
+	req.Header.Del("Referer")
+	return nil
+}
 
 func (t subLookupTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Method != "GET" || r.URL.Scheme != "https" || r.URL.User != nil || (r.URL.Host != "every.film" && r.URL.Host != "subf2m.co") {
@@ -197,9 +217,55 @@ func localSubtitle(data []byte) ([]subtitleCue, string) {
 	return parseSubtitles(text), advancedScript(text)
 }
 
+func formatPlaybackSubtitles(rows []subtitleCue, delay int64, format string) string {
+	cues := make([]tvbox.SubtitleCue, 0, len(rows))
+	for _, row := range rows {
+		cues = append(cues, tvbox.SubtitleCue{
+			Start: time.Duration(max(0, row.start+delay)) * time.Millisecond,
+			End:   time.Duration(row.end+delay) * time.Millisecond,
+			Text:  row.text,
+		})
+	}
+	return tvbox.FormatSubtitle(cues, format)
+}
+
+func (t mobileTask) subtitleCopyTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int64]) {
+	open := ui.NewSignal(false)
+	ui.Button("转换字幕").Style(touchStyle).OnClick(func() { open.Set(!open.Peek()) })
+	ui.Show(open, func() {
+		ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
+			for _, format := range []string{"SRT", "VTT", "TXT"} {
+				ui.Button("复制 " + format).Style(touchStyle).Disabled(t.busy).OnClick(func() {
+					rows, offset := cues.Peek(), delay.Peek()
+					t.busy.Set(true)
+					ctx, cancel := context.WithCancel(t.ctx)
+					t.a.runRequest(ctx, cancel, func(context.Context, *apiClient) func() {
+						text := formatPlaybackSubtitles(rows, offset, format)
+						return func() {
+							t.busy.Set(false)
+							if !sameCues(rows, cues.Peek()) || offset != delay.Peek() {
+								return
+							}
+							switch {
+							case text == "":
+								t.status.Set("当前偏移下没有可复制的字幕")
+							case runtime.GOOS == "android" && len(text) > 384<<10:
+								t.status.Set("字幕过长，无法复制到系统剪贴板")
+							default:
+								mygo.Clipboard.WriteText(text)
+								t.status.Set("已复制 " + format + " 字幕")
+							}
+						}
+					})
+				})
+			}
+		})
+	})
+}
+
 func subtitleQuery(q tvbox.OnlineSubQuery, title, season, episode string) (tvbox.OnlineSubQuery, bool) {
 	name := watchText(title)
-	if name == "" {
+	if name == "" || strings.ContainsAny(title, `/\`) {
 		return tvbox.OnlineSubQuery{}, false
 	}
 	if name != q.Title {
@@ -214,23 +280,50 @@ func subtitleQuery(q tvbox.OnlineSubQuery, title, season, episode string) (tvbox
 		if q.Season < 1 || q.Season > 999 || q.Episode < 1 || q.Episode > 99999 {
 			return tvbox.OnlineSubQuery{}, false
 		}
+	} else {
+		q.Season, q.Episode = 0, 0
 	}
 	return q, true
 }
 
-func (a *app) projectionTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int64], render *phoneRender, detail *searchResult, index int) {
-	var query tvbox.OnlineSubQuery
-	if detail.Title != "" && !detail.live && !detail.short && a.api.inPlaybackScope(detail.Source, false) {
-		query = tvbox.OnlineSubQuery{Title: detail.Title, Year: detail.Year, IsTV: len(detail.Episodes) > 1}
-		if query.IsTV {
-			_, query.Season, _ = tvbox.ParseVodTitle(detail.Title)
-			query.Episode = index + 1
+func playbackSubtitleQuery(detail *searchResult, index int) tvbox.OnlineSubQuery {
+	q := tvbox.OnlineSubQuery{Title: watchText(detail.Title)}
+	if len(detail.Year) == 4 && atoi(detail.Year) > 0 {
+		q.Year = detail.Year
+	}
+	_, season, _ := tvbox.ParseVodTitle(q.Title)
+	q.IsTV = len(detail.Episodes) > 1 || season > 0 || numberedEpisode(rawEpisode(detail, index)) != ""
+	if q.IsTV {
+		q.Season = max(1, season)
+		for ref, slot := range providerEpisodeSlots(detail) {
+			if slot == index && slot >= 0 {
+				q.Episode = ref.number
+				if ref.season > 0 {
+					q.Season = ref.season
+				}
+				break
+			}
 		}
 	}
-	a.subtitleTools(cues, delay, render, detail.tvSubtitles, query)
+	return q
+}
+
+func (a *app) projectionTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int64], render *phoneRender, detail *searchResult, index int) {
+	var query tvbox.OnlineSubQuery
+	// Library, drive and direct links get a blank form. Do not suggest a
+	// private filename, path or stream address as a public search term.
+	allow := !detail.live && !detail.short
+	if allow && detail.Title != "" && a.api.inPlaybackScope(detail.Source, false) {
+		query = playbackSubtitleQuery(detail, index)
+	}
+	a.subtitlePanel(cues, delay, render, detail.tvSubtitles, query, allow)
 }
 
 func (a *app) subtitleTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int64], render *phoneRender, tracks []tvSubtitle, lookup tvbox.OnlineSubQuery) {
+	a.subtitlePanel(cues, delay, render, tracks, lookup, true)
+}
+
+func (a *app) subtitlePanel(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int64], render *phoneRender, tracks []tvSubtitle, lookup tvbox.OnlineSubQuery, allowSearch bool) {
 	t := a.task()
 	run := func(method string) {
 		t.busy.Set(true)
@@ -269,13 +362,20 @@ func (a *app) subtitleTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int
 		})
 	}
 	ui.Button("本地字幕").Style(touchStyle).Disabled(t.busy).OnClick(func() { run("pickSubtitle") })
-	showTrack := func(prefix string, track tvSubtitle) {
+	showTrack := func(track tvSubtitle, online bool) {
+		prefix := "片源字幕 · "
+		if online {
+			prefix = "在线 · "
+		}
 		ui.Button(prefix + track.label).Style(touchStyle).Disabled(t.busy).OnClick(func() {
 			t.busy.Set(true)
 			t.status.Set("")
 			ctx, cancel := context.WithTimeout(t.ctx, 8*time.Second)
 			a.runRequest(ctx, cancel, func(ctx context.Context, _ *apiClient) func() {
 				client := newCMSHTTP()
+				if online {
+					client.CheckRedirect = subtitleDownloadRedirect
+				}
 				defer client.CloseIdleConnections()
 				parsed := readTVSubtitles(ctx, client, track)
 				return func() {
@@ -287,19 +387,25 @@ func (a *app) subtitleTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int
 					delay.Set(0)
 					render.setSubtitle("")
 					cues.Set(parsed)
+					t.status.Set("已加载" + prefix + track.label)
 				}
 			})
 		})
 	}
 	for _, track := range tracks {
-		showTrack("片源字幕 · ", track)
+		showTrack(track, false)
 	}
-	if lookup.Title != "" {
+	if allowSearch {
 		online := ui.NewSignalFunc([]tvSubtitle(nil), nil)
 		name := ui.NewSignal(lookup.Title)
-		season, episode := ui.NewSignal(strconv.Itoa(max(1, lookup.Season))), ui.NewSignal(strconv.Itoa(lookup.Episode))
+		series := ui.NewSignal(lookup.IsTV)
+		initialEpisode := ""
+		if lookup.Episode > 0 {
+			initialEpisode = strconv.Itoa(lookup.Episode)
+		}
+		season, episode := ui.NewSignal(strconv.Itoa(max(1, lookup.Season))), ui.NewSignal(initialEpisode)
 		ui.Button("在线字幕").Style(touchStyle).Disabled(t.busy).OnClick(func() {
-			if len(online.Peek()) > 0 {
+			if online.Peek() != nil {
 				online.Set(nil)
 				t.status.Set("")
 				return
@@ -314,19 +420,23 @@ func (a *app) subtitleTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int
 			}
 			if len(results) > 0 {
 				for _, track := range results {
-					showTrack("在线 · ", track)
+					showTrack(track, true)
 				}
+				ui.Button("修改搜索").Style(touchStyle).Disabled(t.busy).OnClick(func() { online.Set([]tvSubtitle{}); t.status.Set("") })
 				return
 			}
 			ui.TextInput(name).ReadOnly(t.busy).Label("字幕搜索片名").Style(s.Width(s.Fill))
-			if lookup.IsTV {
+			ui.Checkbox(series, "按季集搜索").Disabled(t.busy)
+			ui.Show(series, func() {
 				ui.Row().Style(rowStyle).Children(func() {
 					ui.TextInput(season).ReadOnly(t.busy).Label("季号").Style(s.Grow(1), s.MinWidth(0))
 					ui.TextInput(episode).ReadOnly(t.busy).Label("集号").Style(s.Grow(1), s.MinWidth(0))
 				})
-			}
+			})
 			ui.Button("确认搜索").Style(touchStyle).Disabled(t.busy).OnClick(func() {
-				query, ok := subtitleQuery(lookup, name.Peek(), season.Peek(), episode.Peek())
+				q := lookup
+				q.IsTV = series.Peek()
+				query, ok := subtitleQuery(q, name.Peek(), season.Peek(), episode.Peek())
 				if !ok {
 					t.status.Set("请检查片名和季集编号")
 					return
@@ -341,7 +451,6 @@ func (a *app) subtitleTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int
 					matches, err := tvbox.ManagedSubtitles(ctx, client, query)
 					return func() {
 						t.busy.Set(false)
-						online.Set(nil)
 						if err != nil {
 							t.status.Set("字幕服务暂时不可用")
 							return
@@ -367,7 +476,8 @@ func (a *app) subtitleTools(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int
 			})
 		}
 		subtitleTiming(delay)
-		ui.Button("关闭字幕").Style(touchStyle).OnClick(func() { render.setSubtitle(""); cues.Set(nil) })
+		ui.Show(func() bool { return len(cues.Get()) > 0 }, func() { t.subtitleCopyTools(cues, delay) })
+		ui.Button("关闭字幕").Style(touchStyle).Disabled(t.busy).OnClick(func() { render.setSubtitle(""); cues.Set(nil); delay.Set(0); t.status.Set("") })
 	})
 	if runtime.GOOS == "android" {
 		ui.Button("系统投屏").Style(touchStyle).Disabled(t.busy).OnClick(func() { run("castSettings") })

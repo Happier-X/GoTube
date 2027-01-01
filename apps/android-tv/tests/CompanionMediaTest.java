@@ -43,6 +43,11 @@ public final class CompanionMediaTest {
             throw new AssertionError("unsafe transport");
         Request ok = new Request.Builder().url("https://cdn.example/video.m3u8")
                 .header("Referer", "https://watch.example/").header("User-Agent", "TV/1").build();
+        java.util.Map<String,String> headers = Collections.singletonMap("Referer","https://watch.example/");
+        Request sub = new Request.Builder().url("https://subtitle.example/test.vtt").build();
+        if (CompanionMedia.mediaRequest(sub, "cdn.example", headers).header("Referer") != null ||
+                CompanionMedia.mediaRequest(sub, "subtitle.example", headers).header("Referer") == null)
+            throw new AssertionError("headers outside media host");
         try (Response response = client.newCall(ok).execute()) {
             if (response.code() != 200) throw new AssertionError("media blocked");
         }

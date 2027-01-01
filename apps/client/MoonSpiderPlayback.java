@@ -1,5 +1,6 @@
 package dev.mygo;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.lang.reflect.Method;
@@ -118,16 +119,30 @@ final class MoonSpiderPlayback {
         } catch (ReflectiveOperationException | LinkageError unsupported) { return null; }
     }
 
+    private static final int CONTROL_LIMIT = 64 * 1024;
+
+    // Match MyDouyin SpiderProxy's three body types without opening a loopback socket.
+    private static InputStream controlBody(Object body) {
+        if (body instanceof InputStream) return (InputStream) body;
+        if (body instanceof String) {
+            String text = (String) body;
+            if (text.length() > CONTROL_LIMIT) return null;
+            body = text.getBytes(StandardCharsets.UTF_8);
+        }
+        if (!(body instanceof byte[]) || ((byte[]) body).length > CONTROL_LIMIT) return null;
+        return new ByteArrayInputStream((byte[]) body);
+    }
+
     private static String directLink(Function<Map<String,String>, Object[]> proxy, Map<String,String> params) {
         try {
             Object[] result = proxy.apply(params);
-            if (result == null || result.length < 3 || !(result[2] instanceof InputStream)) return null;
-            try (InputStream in = (InputStream) result[2]) {
-                if (!(result[0] instanceof Number) || ((Number) result[0]).intValue() != 200) return null;
+            if (result == null || result.length < 3) return null;
+            try (InputStream in = controlBody(result[2])) {
+                if (in == null || !(result[0] instanceof Number) || ((Number) result[0]).intValue() != 200) return null;
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[4096];
                 for (int n; (n = in.read(buf)) > 0;) {
-                    if (out.size() + n > 65536) return null;
+                    if (out.size() + n > CONTROL_LIMIT) return null;
                     out.write(buf, 0, n);
                 }
                 String text = out.toString("UTF-8").trim();

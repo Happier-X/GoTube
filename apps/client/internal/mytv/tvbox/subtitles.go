@@ -31,8 +31,13 @@ var (
 // The format is detected from content, with nameOrURL's extension as a hint.
 // A ZIP archive (as online subtitle sites serve) is unpacked first.
 func ParseSubtitle(data []byte, nameOrURL string) []SubtitleCue {
-	text, nameOrURL := DecodeSubtitle(data, nameOrURL)
-	if text == "" {
+	return ParseDecodedSubtitle(DecodeSubtitle(data, nameOrURL))
+}
+
+// ParseDecodedSubtitle parses the text and filename returned by DecodeSubtitle
+// when the caller already inspected the script for styled playback.
+func ParseDecodedSubtitle(text, nameOrURL string) []SubtitleCue {
+	if text == "" || len(text) > MaxSubtitleBytes {
 		return nil
 	}
 	ext := strings.ToLower(pathExt(nameOrURL))

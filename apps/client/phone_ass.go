@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"html"
 	"regexp"
 	"slices"
 	"strconv"
@@ -121,7 +122,7 @@ func (r *assReader) dialogue(row string) (string, string, string, subtitleStyle,
 		if raw == "" || left <= 0 {
 			return
 		}
-		part := assEscapes.Replace(subtitleTags.ReplaceAllString(raw, ""))
+		part := html.UnescapeString(assEscapes.Replace(subtitleTags.ReplaceAllString(raw, "")))
 		runes := []rune(part)
 		if len(runes) > left {
 			runes = runes[:left]

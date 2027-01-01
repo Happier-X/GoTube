@@ -5,9 +5,44 @@ import org.json.JSONObject;
 
 import java.util.ArrayDeque;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 
 /** Decisions shared by the remote controls, automatic advance and resume UI. */
 final class CompanionPlayback {
+    // MyDouyin tvPickSubtitle: prefer Chinese, keep the source order on ties.
+    static int preferredSubtitle(List<JSONObject> tracks) {
+        for (int i = 0; i < tracks.size(); i++) {
+            JSONObject row = tracks.get(i);
+            String text = (row.optString("lang") + " " + row.optString("name")).toLowerCase(Locale.ROOT);
+            for (String hint : new String[]{"zh", "chi", "chs", "cht", "中", "简", "繁"})
+                if (text.contains(hint)) return i;
+        }
+        return tracks.isEmpty() ? -1 : 0;
+    }
+
+    // Mirrors drama_autoline.go pictureWatch. Buffering and audio-only
+    // playback do not consume the first-picture window.
+    static final class PictureWatch {
+        private long since = -1;
+        private boolean done;
+
+        private boolean frame;
+        void rendered() { frame = done = true; }
+        boolean hasFrame() { return frame; }
+
+        boolean stalled(long now, boolean playingVideo) {
+            if (done) return false;
+            if (!playingVideo) since = -1;
+            else if (since < 0) since = now;
+            else if (now - since >= 5000) {
+                done = true;
+                return true;
+            }
+            return false;
+        }
+    }
+
     static int matchedIndex(JSONObject data, JSONArray visited) {
         JSONObject item = data.optJSONObject("item");
         JSONArray rows = data.optJSONArray("episodes");

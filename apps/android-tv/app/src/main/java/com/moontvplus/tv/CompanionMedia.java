@@ -17,6 +17,14 @@ import okhttp3.Response;
 final class CompanionMedia {
     static final OkHttpClient HTTP = transport(Dns.SYSTEM);
 
+    static Request mediaRequest(Request request, String videoHost, java.util.Map<String,String> headers) {
+        if (!request.url().host().equals(videoHost)) return request;
+        Request.Builder copy = request.newBuilder();
+        for (java.util.Map.Entry<String,String> header : headers.entrySet())
+            copy.header(header.getKey(), header.getValue());
+        return copy.build();
+    }
+
     // A separate TLS pool for the pinned companion only. Public subtitles
     // still use the ordinary public-only client, without pairing credentials.
     static Call.Factory relay(CompanionClient paired, String stream) throws Exception {
@@ -27,6 +35,7 @@ final class CompanionMedia {
                 .sslSocketFactory(identity.context().getSocketFactory(), identity)
                 .hostnameVerifier((name, session) -> name.equals(paired.endpoint.split(":")[0])
                         && paired.pin.equals(identity.seen))
+                .readTimeout(21, java.util.concurrent.TimeUnit.SECONDS)
                 .followRedirects(false).followSslRedirects(false)
                 .addInterceptor(chain -> {
                     Request req = chain.request();
