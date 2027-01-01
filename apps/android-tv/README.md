@@ -15,7 +15,7 @@ Android 6 及以上使用 Android Keystore 加密保存配对凭据和上一次�
 本机验证可用 JDK 17 和 org.json 的 JAR 运行以下命令，Windows 下将运行命令的类路径分隔符改为分号。
 
 ~~~bash
-javac -d build/check -cp "$JSON_JAR" app/src/main/java/com/moontvplus/tv/CompanionClient.java tests/CompanionClientTest.java
+javac -d build/check -cp "$JSON_JAR" app/src/main/java/com/moontvplus/tv/CompanionClient.java app/src/main/java/com/moontvplus/tv/CompanionPlayback.java tests/CompanionClientTest.java
 java -cp "build/check:$JSON_JAR" com.moontvplus.tv.CompanionClientTest
 ~~~
 
