@@ -143,6 +143,7 @@ type boxPlayer struct {
 	mu          sync.Mutex
 	last        chan struct{}
 	bufferState mediaBuffer
+	liveMeter   *liveRateMeter
 	audioEpoch  int64
 	heldBack    bool
 	audioChange func(heldBack, stopped bool)
@@ -166,6 +167,7 @@ func (p *boxPlayer) receive(b []byte) {
 		FocusHeldBack         bool
 		Buffering             bool
 		BufferedPosition      int64
+		LiveInfo              *liveStreamSample
 		ID, Width, Height     int
 		Ready, Playing, Ended bool
 		Position, Duration    int64
@@ -185,6 +187,12 @@ func (p *boxPlayer) receive(b []byte) {
 	p.audioEpoch, p.heldBack = s.AudioEpoch, s.FocusHeldBack
 	audioChange := p.audioChange
 	p.bufferState = mediaBuffer{s.Buffering, time.Duration(s.BufferedPosition) * time.Millisecond}
+	if s.LiveInfo != nil {
+		if p.liveMeter == nil {
+			p.liveMeter = new(liveRateMeter)
+		}
+		p.liveMeter.add(*s.LiveInfo)
+	}
 	list := append([]func(platformVideoState){}, p.listeners...)
 	p.mu.Unlock()
 	if changed && audioChange != nil {
@@ -193,6 +201,15 @@ func (p *boxPlayer) receive(b []byte) {
 	for _, fn := range list {
 		fn(st)
 	}
+}
+
+func (p *boxPlayer) liveSnapshot() liveStreamInfo {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.liveMeter == nil {
+		return liveStreamInfo{}
+	}
+	return p.liveMeter.info
 }
 
 func (p *platformPlayer) mediaBuffer() mediaBuffer {

@@ -552,6 +552,15 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		})
 	}
 	restoreAudio := player.audioRestore(chrome.recorder)
+	if h := chrome.recovery; h != nil && h.qualityFloor != 0 {
+		if target, ok := any(player).(interface {
+			textTarget() (int, func(string, any))
+		}); ok {
+			if _, send := target.textTarget(); send != nil {
+				send("qualityFloor", h.qualityFloor)
+			}
+		}
+	}
 	attachText := bindBoxText(player, &chrome)
 	receive := func(current platformVideoState) {
 		if closed || problem.Peek() != "" {
@@ -635,6 +644,12 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 				}
 			} else if runtime.GOOS == "android" {
 				if chrome.recovery != nil {
+					if lines, ok := vodFailedLines(current.Error); ok && eligible() && chrome.recovery.stepDown != nil {
+						checkpoint()
+						if chrome.recovery.stepDown(lines) {
+							return
+						}
+					}
 					fail(androidPlaybackFailure(current.Error))
 				} else {
 					problem.Set(androidPlaybackFailure(current.Error))

@@ -232,10 +232,11 @@ func TestExternalVODMissingPlayer(t *testing.T) {
 	p := settings{VODExternal: tvbox.CustomPlayerID, VODPlayerPath: "relative.exe"}
 	v := &libraryPlayback{media: "https://cdn.example/one.mp4", headers: map[string]string{"Accept": "*/*"}}
 	tt := newTestUI(t, func() {
-		ui.Column().Children(func() { a.defaultPlayer(p, v, func() {}, func() { ui.Text("内置播放") }) })
+		ui.Column().Children(func() { a.defaultPlayer(p, v, func() {}, func() { ui.Text("内置播放器已挂载") }) })
 	}, 480, 480)
 	defer tt.Close()
-	waitDiscovery(t, tt, "内置播放")
+	// HasText uses substring matching. The pending button also says 改用内置播放器.
+	waitDiscovery(t, tt, "内置播放器已挂载")
 	if !tt.HasText("外部播放器启动失败，已切回内置播放器") {
 		t.Fatal(tt.Texts())
 	}

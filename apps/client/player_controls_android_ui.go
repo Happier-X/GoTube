@@ -214,6 +214,11 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 	})
 	interaction := ui.NewSignal(0)
 	rateOpen := ui.NewSignal(false)
+	infoOpen := ui.NewSignal(false)
+	stream, hasInfo := view.(interface{ liveSnapshot() liveStreamInfo })
+	if live && hasInfo {
+		liveStreamDialog(infoOpen, stream.liveSnapshot)
+	}
 	pictureOpen := ui.NewSignal(false)
 	target, ok := view.(interface{ pictureViewID() int })
 	chrome.pictureTools = ok
@@ -224,7 +229,7 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 		return state.Get().Playing && wantPlay.Get() && problem.Get() == ""
 	})
 	pinned := ui.NewMemo(func() bool {
-		return !playing.Get() || scrubbing.Get() || rateOpen.Get() || pictureOpen.Get() || capture.busy.Get() || capture.status.Get() != "" ||
+		return !playing.Get() || scrubbing.Get() || rateOpen.Get() || infoOpen.Get() || pictureOpen.Get() || capture.busy.Get() || capture.status.Get() != "" ||
 			(chrome.picking != nil && chrome.picking.Get()) || (chrome.cinema != nil && chrome.cinema.more.Get())
 	})
 	showControls := func() {
@@ -387,6 +392,9 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 							playbackToggleButton(state, wantPlay, func() { showControls(); togglePlay() })
 						})
 						ui.Text(timeLabel).Style(s.Grow(1), s.MinWidth(0), s.FontSize(12), s.TextColor(videoInk), s.SingleLine(true))
+						if live && hasInfo {
+							playbackIconButton("直播信息", playbackIcon("M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20 M12 11v6 M12 7v1"), videoInk, func() { infoOpen.Set(true) })
+						}
 						if !live {
 							ui.Show(func() bool { return !chrome.readOnly && chrome.follow == nil && state.Get().Ready }, func() {
 								ui.ButtonBase().Style(s.MinWidth(48), s.Height(48)).

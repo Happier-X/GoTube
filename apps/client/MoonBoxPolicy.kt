@@ -3,12 +3,22 @@ package dev.mygo
 // MyDouyin PlaybackController.targetBufferBytes (Apache-2.0).
 internal fun boxBufferBytes(lowRam: Boolean) = (if (lowRam) 16 else 32) * 1024 * 1024
 
+// MyDouyin PlaybackController.BACKGROUND_HOLD_MS. A live window goes
+// stale while paused, and low-memory devices should free codecs at once.
+internal fun boxBackgroundHoldMs(lowRam: Boolean, live: Boolean, healthy: Boolean): Long =
+    if (!lowRam && !live && healthy) 90_000L else 0L
+
 // One policy per source, retained across player replacements and READY events.
 internal class BoxRecovery {
     private var timeoutRetried = false
     var softwareAudio = false
         private set
     private var videoRetried = false
+    // -1 means the current label names a resolution above another verified
+    // choice. Automatic quality requires an actual decoder format instead.
+    var qualityFloor = 0
+    fun canStepDown(lines: Int, skipHardware: Boolean): Boolean =
+        (skipHardware || videoRetried) && (qualityFloor == -1 || qualityFloor > 0 && lines > qualityFloor)
     var softwareVideo = false
         private set
     private var lastLiveRetry: Long? = null

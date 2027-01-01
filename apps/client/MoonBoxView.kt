@@ -136,9 +136,28 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     // Verified offline TVBox files are flat media, never remote playlists.
     // Do not enable file: for playlists obtained over the network.
     private val offline = source.startsWith("/") && source.endsWith(".media")
+    // Count payload as it arrives, including streams whose request never ends.
+    // The factory survives decoder replacement. Loader threads only touch total.
+    private class LiveTraffic : androidx.media3.datasource.TransferListener {
+        val total = java.util.concurrent.atomic.AtomicLong()
+        var lastSent = -1000L
+        override fun onBytesTransferred(source: androidx.media3.datasource.DataSource,
+            dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
+            if (isNetwork) total.addAndGet(bytesTransferred.toLong())
+        }
+        override fun onTransferInitializing(source: androidx.media3.datasource.DataSource,
+            dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) = Unit
+        override fun onTransferStart(source: androidx.media3.datasource.DataSource,
+            dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) = Unit
+        override fun onTransferEnd(source: androidx.media3.datasource.DataSource,
+            dataSpec: androidx.media3.datasource.DataSpec, isNetwork: Boolean) = Unit
+    }
+    private val traffic = if (live && !offline) LiveTraffic() else null
     private val factory = if (offline) {
         DefaultMediaSourceFactory(androidx.media3.datasource.FileDataSource.Factory())
-    } else DefaultMediaSourceFactory(OkHttpDataSource.Factory(transport(source)))
+    } else DefaultMediaSourceFactory(OkHttpDataSource.Factory(transport(source)).apply {
+        traffic?.let { setTransferListener(it) }
+    })
     private val recovery = BoxRecovery()
     private val frameWatch = MoonFrameWatch()
     private val softwareCodecs = ConcurrentHashMap.newKeySet<String>()
@@ -198,10 +217,57 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     private var prepared = false
     private var closed = false
     private val lifecycle = (PluginHost.activity as? LifecycleOwner)?.lifecycle
+    private var backgrounded = lifecycle != null && !canPlay()
+    private var needsPrepare = false
+    // A TextureView can detach before the deadline. Use the main looper, not View.postDelayed.
+    private val backgroundTimeout = Runnable {
+        if (!closed && backgrounded && !inPictureInPicture()) stopForBackground()
+    }
+    private fun inPictureInPicture() = PluginHost.activity?.isInPictureInPictureMode == true
+
+    private fun stopForBackground() {
+        if (!prepared || needsPrepare) return
+        removeCallbacks(pictureTimeout)
+        clearEpisodeFrame()
+        frameWatch.reset()
+        firstFrame = false
+        textureUpdated = false
+        ready = false
+        needsPrepare = error.isEmpty() && decoder.playerError == null
+        // stop keeps the VOD position (including pending seeks), speed and track overrides.
+        decoder.stop()
+    }
+
     private val audioLifecycle = object : DefaultLifecycleObserver {
         override fun onStop(owner: LifecycleOwner) {
-            if (!closed) decoder.pause()
+            if (closed || backgrounded || inPictureInPicture()) return
+            backgrounded = true
+            frameMain.removeCallbacks(ticker)
+            decoder.pause()
+            if (!prepared) return
+            val hold = boxBackgroundHoldMs(lowRam, live || decoder.isCurrentMediaItemLive,
+                error.isEmpty() && decoder.playerError == null && decoder.playbackState == Player.STATE_READY)
+            if (hold > 0) {
+                frameMain.postDelayed(backgroundTimeout, hold)
+            } else stopForBackground()
         }
+
+        override fun onStart(owner: LifecycleOwner) {
+            if (closed || !backgrounded) return
+            backgrounded = false
+            frameMain.removeCallbacks(backgroundTimeout)
+            if (!prepared || error.isNotEmpty()) return
+            if (needsPrepare) {
+                needsPrepare = false
+                // Reopen at the fresh manifest's default position, not the old live window.
+                if (live || decoder.isCurrentMediaItemLive) decoder.currentMediaItem?.let { decoder.setMediaItem(it) }
+                // Go's applyPlay owns user intent. Preloads and paused episodes stay silent.
+                decoder.prepare()
+            }
+            frameMain.post(ticker)
+        }
+
+        override fun onDestroy(owner: LifecycleOwner) = disposePlayer()
     }
     private var audioEpoch = 0L
     private val focusHeldBack get() = decoder.playWhenReady &&
@@ -315,13 +381,15 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     }
     private val ticker = object : Runnable {
         override fun run() {
-            if (closed || error.isNotEmpty()) return
+            if (closed || backgrounded || error.isNotEmpty()) return
             if (ready) {
                 monitorFrames()
                 buffer?.accept(decoder.bufferedPercentage)
-                if (decoder.playWhenReady) send()
             }
-            if (!closed && error.isEmpty()) postDelayed(this, 250)
+            // Refresh the meter during initial buffering and user pauses too.
+            if (ready && decoder.playWhenReady ||
+                traffic?.let { SystemClock.elapsedRealtime() - it.lastSent >= 1000 } == true) send()
+            if (!closed && !backgrounded && error.isEmpty()) frameMain.postDelayed(this, 250)
         }
     }
 
@@ -368,6 +436,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
 
     override fun onVideoSizeChanged(videoSize: VideoSize) { fit() }
     override fun onRenderedFirstFrame() {
+        if (closed || needsPrepare) return
         clearEpisodeFrame()
         frameWatch.reset()
         firstFrame = true
@@ -403,7 +472,10 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     override fun onTracksChanged(tracks: Tracks) {
         if (closed || error.isNotEmpty() || !tracks.containsType(C.TRACK_TYPE_VIDEO) ||
             tracks.isTypeSupported(C.TRACK_TYPE_VIDEO, true)) return
-        fail("Media3 ERROR_CODE_DECODING_FORMAT_UNSUPPORTED 视频解码器不支持此格式")
+        val failed = decoder.videoFormat ?: tracks.groups.firstOrNull {
+            it.type == C.TRACK_TYPE_VIDEO && it.length > 0
+        }?.getTrackFormat(0)
+        if (!stepDown(failed, true)) fail("Media3 ERROR_CODE_DECODING_FORMAT_UNSUPPORTED 视频解码器不支持此格式")
     }
 
     // Sample in the existing UI-thread ticker, never in a Media3 callback
@@ -427,7 +499,9 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
             MoonFrameWatch.Fault.LAG -> "Media3 ERROR_CODE_DECODING_FAILED software_decode_lag"
         }
         if (software) {
-            if (!reduceVideoQuality(format)) fail(reason)
+            if (!reduceVideoQuality(format) && !stepDown(format, true)) fail(reason)
+        } else if (stepDown(format, false)) {
+            return
         } else if (recovery.video(live)) {
             rebuild(reason)
         } else if (!reduceVideoQuality(format)) {
@@ -453,7 +527,16 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         return true
     }
 
-    private fun recoverVideo(reason: String, skipHardware: Boolean = false) {
+    private fun stepDown(format: Format?, skipHardware: Boolean): Boolean {
+        if (live || offline) return false
+        val lines = format?.let { minOf(it.width, it.height).coerceIn(0, 16384) } ?: 0
+        if (!recovery.canStepDown(lines, skipHardware)) return false
+        fail("Media3 ERROR_CODE_DECODING_FAILED lower_quality $lines")
+        return true
+    }
+
+    private fun recoverVideo(reason: String, skipHardware: Boolean = false, failed: Format? = null) {
+        if (stepDown(failed ?: decoder.videoFormat, skipHardware)) return
         if (!recovery.video(skipHardware)) return fail("$reason 视频解码器失败")
         rebuild(reason)
     }
@@ -472,6 +555,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         firstFrame = false
         ready = false
         old.removeListener(this)
+        frameMain.removeCallbacks(backgroundTimeout)
         old.release()
         decoder = buildDecoder()
         decoder.addListener(this)
@@ -482,7 +566,8 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         decoder.playbackParameters = params
         if (live) decoder.setMediaItem(item) else decoder.setMediaItem(item, position)
         decoder.playWhenReady = play
-        decoder.prepare()
+        needsPrepare = backgrounded
+        if (!needsPrepare) decoder.prepare()
         send()
     }
 
@@ -536,7 +621,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
                     (e.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED &&
                         renderer?.rendererFormatSupport == C.FORMAT_EXCEEDS_CAPABILITIES &&
                         format?.decodeKey !in playedFormats)
-                return recoverVideo(reason, beyond)
+                return recoverVideo(reason, beyond, format)
             }
         }
         if (!offline && !ready && !triedHls && e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) {
@@ -551,6 +636,28 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         if (state == Player.STATE_READY && error.isEmpty()) ready = true
         send()
     }
+    private fun liveSample(): JSONObject? {
+        val meter = traffic ?: return null
+        val now = SystemClock.elapsedRealtime()
+        if (now - meter.lastSent < 1000) return null
+        meter.lastSent = now
+        val video = decoder.videoFormat
+        val audio = decoder.audioFormat
+        val frames = decoder.videoDecoderCounters
+        frames?.ensureUpdated()
+        return JSONObject().put("atMs", now).put("bytes", meter.total.get())
+            .put("playing", decoder.isPlaying).put("bufferMs", decoder.totalBufferedDuration)
+            .put("delayMs", decoder.currentLiveOffset.takeIf { it >= 0 })
+            .put("video", video?.sampleMimeType).put("audio", audio?.sampleMimeType)
+            .put("width", video?.width?.takeIf { it > 0 } ?: decoder.videoSize.width)
+            .put("height", video?.height?.takeIf { it > 0 } ?: decoder.videoSize.height)
+            .put("fps", video?.frameRate?.takeIf { it.isFinite() && it > 0 })
+            .put("videoBits", video?.bitrate).put("audioBits", audio?.bitrate)
+            .put("sampleHz", audio?.sampleRate).put("channels", audio?.channelCount)
+            .put("decoder", sizeWatch.name).put("rendered", frames?.renderedOutputBufferCount)
+            .put("dropped", frames?.droppedBufferCount)
+    }
+
     fun send() {
         if (closed) return
         PluginHost.emit("moonandroid","boxState", JSONObject().put("id",id).put("ready",ready)
@@ -559,11 +666,13 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
             .put("position",decoder.currentPosition.coerceAtLeast(0)).put("duration",decoder.duration.coerceAtLeast(0))
             .put("bufferedPosition",decoder.bufferedPosition.coerceAtLeast(0))
             .put("buffering",decoder.playbackState == Player.STATE_BUFFERING)
-            .put("width",decoder.videoSize.width).put("height",decoder.videoSize.height).put("error",error))
+            .put("width",decoder.videoSize.width).put("height",decoder.videoSize.height).put("error",error)
+            .put("liveInfo", liveSample()))
     }
     fun command(op: String, args: JSONObject) {
         if (closed) return
         when (op) {
+            "qualityFloor" -> recovery.qualityFloor = args.getInt("value")
             "textAttach" -> captions.attach(decoder)
             "textSelect" -> captions.select(args.getJSONObject("value"))
             "play" -> {
@@ -577,22 +686,25 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
             }
             "seek" -> decoder.seekTo(args.getLong("value").coerceAtLeast(0))
             "rate" -> decoder.setPlaybackSpeed(args.getDouble("value").toFloat().coerceIn(0.25f,4f))
-            "dispose" -> {
-                clearEpisodeFrame()
-                captions.detach()
-                closed = true
-                lifecycle?.removeObserver(audioLifecycle)
-                removeCallbacks(ticker)
-                removeCallbacks(pictureTimeout)
-                decoder.removeListener(this)
-                decoder.release()
-                output = null
-                surface?.release()
-                surface = null
-                return
-            }
+            "dispose" -> return disposePlayer()
         }
         send()
+    }
+
+    private fun disposePlayer() {
+        if (closed) return
+        closed = true
+        lifecycle?.removeObserver(audioLifecycle)
+        frameMain.removeCallbacks(backgroundTimeout)
+        frameMain.removeCallbacks(ticker)
+        removeCallbacks(pictureTimeout)
+        clearEpisodeFrame()
+        captions.detach()
+        decoder.removeListener(this)
+        decoder.release()
+        output = null
+        surface?.release()
+        surface = null
     }
 
     private var audioChosen = false
@@ -632,8 +744,11 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         if (!prepared) {
             prepared = true
             decoder.setMediaItem(MediaItem.fromUri(source))
-            decoder.prepare()
-            post(ticker)
+            needsPrepare = backgrounded
+            if (!needsPrepare) {
+                decoder.prepare()
+                frameMain.post(ticker)
+            }
         }
     }
     override fun onSurfaceTextureSizeChanged(t: SurfaceTexture,w: Int,h: Int) {}

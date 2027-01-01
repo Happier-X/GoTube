@@ -21,6 +21,7 @@ type vodLine struct {
 // One session per explicit episode selection. Only one request owns it at a
 // time. Don't persist signed URLs, parser responses or temporary relay URLs.
 type vodRecovery struct {
+	lowering       bool // try verified lower qualities before a paired transcode
 	refreshes      []time.Time
 	refreshQuality string
 	refreshCurrent bool
@@ -260,6 +261,8 @@ func (r *vodRecovery) otherSource(ctx context.Context, p vodProfile) bool {
 }
 
 func (r *vodRecovery) next(ctx context.Context, p vodProfile, base string) (*libraryPlayback, error) {
+	lowering := r.lowering
+	r.lowering = false
 	if r.refreshCurrent {
 		r.refreshCurrent = false
 		v, err := r.reopen(ctx, p, base)
@@ -271,7 +274,7 @@ func (r *vodRecovery) next(ctx context.Context, p vodProfile, base string) (*lib
 	// After a player failure prefer the matching transcode over another
 	// quality from the failed original. A resolver still exhausts its own
 	// parsers normally when no playable URL was returned in the first place.
-	if r.resolver != nil && len(r.lines) > 0 && tvTranscodeRoute(r.lines[0].flag) && tvOriginalQuality(r.current.flag) {
+	if !lowering && r.resolver != nil && len(r.lines) > 0 && tvTranscodeRoute(r.lines[0].flag) && tvOriginalQuality(r.current.flag) {
 		r.resolver = nil
 	}
 	for ctx.Err() == nil {

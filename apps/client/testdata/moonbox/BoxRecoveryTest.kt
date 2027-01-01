@@ -2,6 +2,10 @@ package dev.mygo
 
 // Standalone JVM checks. Compile with MoonBoxPolicy.kt, run dev.mygo.BoxRecoveryTestKt.
 fun main() {
+    check(boxBackgroundHoldMs(false, false, true) == 90_000L)
+    check(boxBackgroundHoldMs(true, false, true) == 0L)
+    check(boxBackgroundHoldMs(false, true, true) == 0L)
+    check(boxBackgroundHoldMs(false, false, false) == 0L)
     check(boxBufferBytes(true) == 16 * 1024 * 1024)
     check(boxBufferBytes(false) == 32 * 1024 * 1024)
     val adaptive = BoxRecovery()
@@ -13,10 +17,19 @@ fun main() {
     check(adaptive.lowerTrack(1920L * 1080, tracks) == null)
     check(BoxRecovery().lowerTrack(0, tracks) == null)
     val session = BoxRecovery()
+    check(!session.canStepDown(1080, true))
+    session.qualityFloor = 720
+    check(!session.canStepDown(1080, false))
+    check(session.canStepDown(1080, true))
+    check(!session.canStepDown(720, true))
+    check(!session.canStepDown(0, true))
     check(!session.softwareAudio)
     check(session.audio() && session.softwareAudio && !session.audio())
     check(!session.softwareVideo)
     check(session.video(false) && !session.softwareVideo)
+    check(session.canStepDown(1080, false))
+    session.qualityFloor = -1
+    check(session.canStepDown(0, false))
     check(session.timeout() && !session.timeout())
     check(session.video(false) && session.softwareVideo)
     check(!session.video(false) && !session.timeout())

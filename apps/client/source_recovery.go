@@ -12,6 +12,8 @@ import (
 )
 
 type androidRecoveryHooks struct {
+	qualityFloor int
+	stepDown     func(int) bool
 	// Shared by quality changes within this episode, never written to history
 	// until the decoder confirms the seek.
 	pendingSeek *time.Duration

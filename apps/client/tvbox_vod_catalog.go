@@ -537,6 +537,20 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					advance(nil)
 					t.status.Set("播放失败，正在尝试其他地址或同集片源…")
 				})
+				if runtime.GOOS == "android" {
+					chrome.recovery.qualityFloor = recovery.qualityFloor()
+					chrome.recovery.stepDown = func(lines int) bool {
+						if !active() || cast.target.Peek().ControlURL != "" || !recovery.queueLowerQuality(lines) {
+							return false
+						}
+						resume = int64(chrome.vodRetryPosition() / time.Second)
+						video.Set(nil)
+						retryAvailable.Set(true)
+						advance(nil)
+						t.status.Set("当前画质无法流畅解码，正在降低清晰度…")
+						return true
+					}
+				}
 				if chrome.recovery.rate == nil {
 					chrome.recovery.rate = ui.NewSignal(prefs.speedIndex())
 				}
