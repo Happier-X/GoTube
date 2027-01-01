@@ -344,6 +344,8 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	})
 	var cancelMotion func()
 	chrome.onBackground = func(fn func()) { cancelMotion = fn }
+	chrome.gestures = prefs.Gestures
+	boostRate := pictureBoostRate(chrome.short)
 	boosted := false
 	chrome.boost = func(on bool) {
 		if closed || boosted == on {
@@ -355,7 +357,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			return
 		}
 		if on {
-			player.SetRate(3)
+			player.SetRate(boostRate)
 		} else {
 			player.SetRate(playbackRates[rate.Peek()])
 		}
@@ -540,6 +542,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		})
 	}
 	restoreAudio := player.audioRestore(chrome.recorder)
+	attachText := bindBoxText(player, &chrome)
 	receive := func(current platformVideoState) {
 		if closed || problem.Peek() != "" {
 			return
@@ -629,6 +632,10 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			return
 		}
 		if !previous.Ready {
+			if attachText != nil {
+				attachText()
+				attachText = nil
+			}
 			if restoreAudio != nil {
 				restoreAudio()
 				restoreAudio = nil
@@ -739,7 +746,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		save(last)
 		speed := playbackRates[rate.Peek()]
 		if boosted {
-			speed = 3
+			speed = boostRate
 		}
 		skipOutro := chrome.recovery.effectiveOutro(chrome.vodSkip.outro(outro, current.Duration), current.Duration)
 		if chrome.buffer != nil && active && !a.inPip() && !closed && !current.Ended && wantPlay.Peek() && !scrubbing.Peek() && (chrome.picking == nil || !chrome.picking.Peek()) && chrome.buffered != nil {

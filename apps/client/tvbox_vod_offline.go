@@ -195,6 +195,11 @@ func (m *vodManager) playOffline(movie phoneMovie, next func()) {
 		}
 	}
 	chrome.episode = movie.VOD.Label
+	if runtime.GOOS == "android" {
+		chrome.subtitles = ui.NewSignalFunc([]subtitleCue(nil), nil)
+		chrome.textMenu = ui.NewSignal[*boxTextMenu](nil)
+		ui.Show(func() bool { return !a.fullscreen.Get() }, func() { boxTextButtons(chrome.textMenu) })
+	}
 	if runtime.GOOS != "windows" {
 		a.playVerifiedMedia(filepath.Join(dir, file), movie.Resume, prefs, false, nil, chrome, save)
 		return

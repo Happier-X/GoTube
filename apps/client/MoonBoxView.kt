@@ -161,6 +161,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     TextureView(context), TextureView.SurfaceTextureListener, Player.Listener {
     private val factory = DefaultMediaSourceFactory(OkHttpDataSource.Factory(transport(source)))
     private val recovery = BoxRecovery()
+    private val captions = MoonBoxText(id)
     private val playedFormats = mutableSetOf<String>()
     private fun buildDecoder(): ExoPlayer {
         val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
@@ -240,11 +241,35 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ -> fit() }
     }
 
+    private val picturePrefs = context.getSharedPreferences("player_video_orientation", Context.MODE_PRIVATE)
+    private fun savedPicture() = picturePrefs.all.let {
+        MoonVideoOrientation.restore(it["rotation"] as? Int ?: 0, it["mirror"] as? String)
+    }
+    private var picture = savedPicture()
+
+    fun videoOrientation(args: JSONObject): JSONObject {
+        if (args.has("rotation") && args.has("mirror")) {
+            picture = MoonVideoOrientation.restore(args.optInt("rotation"), args.optString("mirror"))
+            picturePrefs.edit().putInt("rotation", picture.rotation).putString("mirror", picture.mirror).apply()
+            fit()
+        }
+        return JSONObject().put("rotation", picture.rotation).put("mirror", picture.mirror)
+    }
+
     private fun fit() {
         val size = decoder.videoSize
-        if (size.width <= 0 || size.height <= 0 || width <= 0 || height <= 0) return
-        val ratio = size.width * size.pixelWidthHeightRatio * height / size.height / width
-        setTransform(Matrix().apply { setScale(minOf(1f,ratio), minOf(1f,1f/ratio), width/2f,height/2f) })
+        val (sx, sy) = picture.fit(width, height, size.width, size.height, size.pixelWidthHeightRatio) ?: return
+        val x = width / 2f
+        val y = height / 2f
+        setTransform(Matrix().apply {
+            setScale(sx, sy, x, y)
+            postRotate(picture.rotation.toFloat(), x, y)
+            // Mirror in screen coordinates, including after a quarter turn.
+            when (picture.mirror) {
+                "horizontal" -> postScale(-1f, 1f, x, y)
+                "vertical" -> postScale(1f, -1f, x, y)
+            }
+        })
     }
 
     override fun onVideoSizeChanged(videoSize: VideoSize) { fit() }
@@ -304,6 +329,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         if (output?.isValid == false) output = surface?.takeIf { it.isValid }
         decoder.setVideoSurface(output)
         decoder.trackSelectionParameters = tracks
+        captions.replace(decoder)
         decoder.playbackParameters = params
         decoder.setMediaItem(item, position)
         decoder.playWhenReady = play
@@ -387,6 +413,8 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     fun command(op: String, args: JSONObject) {
         if (closed) return
         when (op) {
+            "textAttach" -> captions.attach(decoder)
+            "textSelect" -> captions.select(args.getJSONObject("value"))
             "play" -> {
                 if (!args.getBoolean("value")) decoder.pause()
                 else if (canPlay() && !decoder.playWhenReady && args.optLong("audioEpoch") == audioEpoch) {
@@ -399,6 +427,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
             "seek" -> decoder.seekTo(args.getLong("value").coerceAtLeast(0))
             "rate" -> decoder.setPlaybackSpeed(args.getDouble("value").toFloat().coerceIn(0.25f,4f))
             "dispose" -> {
+                captions.detach()
                 closed = true
                 lifecycle?.removeObserver(audioLifecycle)
                 removeCallbacks(ticker)
@@ -443,6 +472,9 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
 
     override fun onSurfaceTextureAvailable(t: SurfaceTexture, w: Int, h: Int) {
         if (closed) return
+        // A preloaded episode may have been created before the last change.
+        picture = savedPicture()
+        fit()
         surface = Surface(t)
         setOutput(surface)
         if (!prepared) {

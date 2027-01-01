@@ -37,6 +37,8 @@ func (chrome androidPlayback) playIntent() *ui.Signal[bool] {
 }
 
 type androidPlayback struct {
+	pictureTools       bool
+	gestures           pictureOptions
 	seekPreview        *ui.Signal[float64]
 	seekFrame          seekFrameReader
 	boxProgress        func()
@@ -44,6 +46,7 @@ type androidPlayback struct {
 	liveReconnect      func()
 	boxMedia           bool
 	embeddedCaption    func(int64) string
+	textMenu           *ui.Signal[*boxTextMenu]
 	quality            *episodeQuality
 	cinema             *cinemaActions
 	render             *phoneRender
@@ -128,6 +131,9 @@ func (a *app) androidVideoHeader(chrome androidPlayback) {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Dynamic(func() s.Attr {
 			sz := size.Get()
 			pad := float32(0)
+			if chrome.pictureTools {
+				pad += 48
+			}
 			if a.showPipButton(chrome) {
 				pad += 48
 			}
@@ -203,11 +209,17 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 	})
 	interaction := ui.NewSignal(0)
 	rateOpen := ui.NewSignal(false)
+	pictureOpen := ui.NewSignal(false)
+	target, ok := view.(interface{ pictureViewID() int })
+	chrome.pictureTools = ok
+	if ok {
+		a.pictureDialog(pictureOpen, target.pictureViewID())
+	}
 	playing := ui.NewMemo(func() bool {
 		return state.Get().Playing && wantPlay.Get() && problem.Get() == ""
 	})
 	pinned := ui.NewMemo(func() bool {
-		return !playing.Get() || scrubbing.Get() || rateOpen.Get() || capture.busy.Get() || capture.status.Get() != "" ||
+		return !playing.Get() || scrubbing.Get() || rateOpen.Get() || pictureOpen.Get() || capture.busy.Get() || capture.status.Get() != "" ||
 			(chrome.picking != nil && chrome.picking.Get()) || (chrome.cinema != nil && chrome.cinema.more.Get())
 	})
 	showControls := func() {
@@ -278,14 +290,14 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 			})
 		}
 		a.pictureGestures(frame, surface, chrome, live, state, problem, progress, scrubbing, playing.Get, func() bool {
-			return a.pipVisible() || locked.Get() || rateOpen.Get() || (chrome.cinema != nil && chrome.cinema.more.Get())
+			return a.pipVisible() || locked.Get() || rateOpen.Get() || pictureOpen.Get() || (chrome.cinema != nil && chrome.cinema.more.Get())
 		}, func() {
 			if visible.Peek() {
 				visible.Set(false)
 			} else {
 				showControls()
 			}
-		}, func() { showControls(); togglePlay() }, seek, seekStep, jump)
+		}, func() { showControls(); togglePlay() }, seek, jump)
 		ui.Show(locked, func() {
 			ui.Box().Style(s.Position(s.Absolute), s.Left(10), s.Top(s.Percent(40)), s.Radius(24), s.Background(s.RGBA(0, 0, 0, .55))).Children(func() {
 				playbackIconButton("解锁画面", playbackIcon("M5 10h14v11H5z M8 10V6a4 4 0 0 1 8 0v4 M12 14v3"), videoInk, func() { locked.Set(false); showControls() })
@@ -299,6 +311,9 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 			ui.Show(func() bool { return problem.Get() == "" && state.Get().Ready }, func() {
 				size := viewContext.Size()
 				ui.Row().Style(s.Position(s.Absolute), s.Top(0), s.Right(6), s.Radius(20), s.Background(s.RGBA(0, 0, 0, .65))).Children(func() {
+					if chrome.pictureTools {
+						playbackIconButton("画面方向", playbackIcon("M4 9V4h5 M4 4l3 3a8 8 0 1 1-3 8 M9 10h6v5H9z"), videoInk, func() { pictureOpen.Set(true) })
+					}
 					ui.Show(func() bool { return a.showPipButton(chrome) }, func() {
 						playbackIconButton("画中画", playbackIcon("M3 5h18v14H3z M11 11h8v6h-8z"), videoInk, func() {
 							a.enterPip()

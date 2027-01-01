@@ -1,16 +1,119 @@
 package main
 
 import (
-	"github.com/egoist/mygo/ui"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
-func TestVerticalPictureMotion(t *testing.T) {
-	for _, w := range []float32{390, 844, 1280} {
-		if verticalPictureMotion(w*.39, w, false) != motionLight || verticalPictureMotion(w*.61, w, false) != motionVolume || verticalPictureMotion(w*.5, w, false) != motionFullscreen || verticalPictureMotion(w*.5, w, true) == motionFullscreen {
-			t.Fatal(w)
+func TestPicturePreferences(t *testing.T) {
+	store := &deviceStore{dir: t.TempDir()}
+	if err := store.saveSettings(settings{SeekSeconds: 15}); err != nil {
+		t.Fatal(err)
+	}
+	a := &app{store: store}
+	tt := newTestUI(t, func() { a.playbackOptions(true) }, 390, 2200)
+	defer tt.Close()
+	for _, label := range []string{"暂停手势 · 双击", "双击快进/后退 · 10 秒", "横屏左侧上下滑动 · 默认", "横屏左侧上下滑动 · 调亮度", "横屏右侧上下滑动 · 默认", "横屏中间上下滑动 · 默认", "横屏中间上下滑动 · 调亮度", "横屏中间上下滑动 · 调音量", "横屏中间上下滑动 · 下滑退出全屏"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(label, err)
 		}
+	}
+	got := store.loadSettings()
+	want := pictureOptions{SinglePause: true, DisableDoubleSeek: true, Landscape: [3]landscapeSwipe{swipeVolume, swipeNone, swipeLight}}
+	if got.Gestures != want || got.SeekSeconds != 15 {
+		t.Fatal(got.Gestures, got.SeekSeconds)
+	}
+}
+
+func TestPictureLandscapeSwipes(t *testing.T) {
+	for _, tc := range []struct {
+		full   bool
+		w, h   float32
+		custom bool
+	}{{false, 390, 844, false}, {true, 390, 844, false}, {true, 844, 390, true}} {
+		a := &app{fullscreen: ui.NewSignal(tc.full)}
+		level := ""
+		c := androidPlayback{gestures: pictureOptions{Landscape: [3]landscapeSwipe{swipeVolume, swipeNone, swipeStep}}, level: func(kind string, _ float64) { level = kind }}
+		tt := newTestUI(t, func() {
+			a.androidVideoControls(nil, c, false, ui.NewSignal(platformVideoState{Ready: true, Playing: true, Duration: time.Hour}), ui.NewSignal(""), ui.NewSignal(.5), ui.NewSignal(true), ui.NewSignal(false), ui.NewSignal(0), nil, nil, func() {}, func(int) {}, func() {}, 10, nil)
+		}, tc.w, tc.h)
+		tt.Advance(5 * time.Second)
+		drag := func(x float32) {
+			tt.Touch(1, ui.TouchBegan, ui.Point{X: x, Y: 80})
+			tt.Touch(1, ui.TouchMoved, ui.Point{X: x + 20, Y: 100})
+			tt.Touch(1, ui.TouchEnded, ui.Point{X: x - 90, Y: 160})
+			tt.Advance(time.Millisecond)
+		}
+		drag(100)
+		if tc.custom {
+			if level != "音量" {
+				t.Fatal(tc, level)
+			}
+			level = ""
+			drag(tc.w / 2)
+			if level != "" || !a.fullscreen.Peek() {
+				t.Fatal("disabled strip acted")
+			}
+			drag(tc.w - 100)
+			if a.fullscreen.Peek() {
+				t.Fatal("step did not exit fullscreen")
+			}
+		} else if level != "亮度" {
+			t.Fatal(tc, level)
+		}
+		tt.Close()
+	}
+}
+
+func TestPictureTapSettings(t *testing.T) {
+	for _, tc := range []struct {
+		single, disabled, live bool
+		first, second          int
+		jump                   int64
+	}{
+		{true, true, false, 1, 2, 0},
+		{true, false, false, 0, 0, -10},
+		{false, true, false, 0, 1, 0},
+		{true, false, true, 0, 1, 0},
+	} {
+		a := &app{fullscreen: ui.NewSignal(false)}
+		c := androidPlayback{gestures: pictureOptions{SinglePause: tc.single, DisableDoubleSeek: tc.disabled}}
+		taps := 0
+		var jump int64
+		tt := newTestUI(t, func() {
+			a.androidVideoControls(nil, c, tc.live, ui.NewSignal(platformVideoState{Ready: true, Playing: true, Duration: time.Hour}), ui.NewSignal(""), ui.NewSignal(.5), ui.NewSignal(true), ui.NewSignal(false), ui.NewSignal(0), nil, nil, func() { taps++ }, func(int) {}, func() {}, 15, func(d int64) { jump = d })
+		}, 390, 844)
+		tt.Advance(5 * time.Second)
+		for i, x := range []float32{100, 290} {
+			for _, phase := range []ui.TouchPhase{ui.TouchBegan, ui.TouchEnded} {
+				tt.Touch(1, phase, ui.Point{X: x, Y: 90})
+				tt.Advance(time.Millisecond)
+			}
+			if i == 0 && taps != tc.first {
+				t.Fatal(tc, taps)
+			}
+		}
+		tt.Advance(time.Second)
+		if taps != tc.second || jump != tc.jump {
+			t.Fatal(tc, taps, jump)
+		}
+		tt.Close()
+	}
+}
+
+func TestVerticalPictureMotion(t *testing.T) {
+	p := pictureOptions{Landscape: [3]landscapeSwipe{swipeVolume, swipeNone, swipeStep}}
+	for x, want := range map[float32]videoMotion{.39: motionLight, .4: motionFullscreen, .6: motionFullscreen, .61: motionVolume} {
+		if p.stagePan(-115, 100, x, true, false) != want {
+			t.Fatal(x)
+		}
+	}
+	if p.stagePan(116, 100, .5, true, true) != motionSeek || p.stagePan(116, 100, .5, false, true) != motionBlocked ||
+		p.stagePan(0, 100, .1, true, true) != motionVolume || p.stagePan(0, 100, .5, true, true) != motionBlocked ||
+		p.stagePan(0, 100, .8, true, true) != motionFullscreen {
+		t.Fatal("landscape mappings")
 	}
 	if swipeFullscreen(false, -52) || !swipeFullscreen(false, -53) || swipeFullscreen(false, 100) || !swipeFullscreen(true, 60) || swipeFullscreen(true, 61) || !swipeFullscreen(true, -100) {
 		t.Fatal("fullscreen swipe thresholds")
@@ -68,7 +171,11 @@ func TestPictureGestures(t *testing.T) {
 			if seeks != 0 || progress.Peek() != .4 || (c.seekPreview.Peek() > .4) != allowed {
 				t.Fatal("premature seek")
 			}
-			if allowed && !full && !tt.HasText("02:10  (+50 秒)") {
+			wantPreview := "02:20  (+60 秒)"
+			if c.short {
+				wantPreview = "02:10  (+50 秒)"
+			}
+			if allowed && !full && !tt.HasText(wantPreview) {
 				t.Fatal(tt.Texts())
 			}
 			touch(up, 295, 91)
@@ -203,9 +310,9 @@ func TestCinemaGestureZones(t *testing.T) {
 				touch(ui.TouchEnded, x)
 			}
 		}
-		double(.2)
-		double(.8)
-		if len(jumps) != 2 || jumps[0] != -15 || jumps[1] != 15 || taps != 0 {
+		double(.34)
+		double(.66)
+		if len(jumps) != 2 || jumps[0] != -10 || jumps[1] != 10 || taps != 0 {
 			t.Fatalf("jumps %v taps %d", jumps, taps)
 		}
 		if _, ok := tt.Find("手势进度预览"); !ok {
@@ -224,11 +331,11 @@ func TestCinemaGestureZones(t *testing.T) {
 			t.Fatal("jumped during preview")
 		}
 		touch(ui.TouchEnded, .75)
-		if seeks != 1 || progress.Peek() != .5125 {
-			t.Fatal("expected 90s", seeks, progress.Peek())
+		if seeks != 1 || progress.Peek() != .625 {
+			t.Fatal("expected 900s", seeks, progress.Peek())
 		}
 		touch(ui.TouchBegan, .5)
-		tt.Advance(510 * time.Millisecond)
+		tt.Advance(310 * time.Millisecond)
 		if !boosted {
 			t.Fatal("hold")
 		}
@@ -247,6 +354,16 @@ func TestCinemaGestureZones(t *testing.T) {
 }
 
 func TestPictureSeekLimits(t *testing.T) {
+	for ms, want := range map[int64]int64{-1: 0, 0: 0, 180000: 180000, 180001: 120000, 480003: 120000, 480004: 120001, 7200000: 1800000} {
+		if stageScrubSpanMs(ms) != want {
+			t.Fatal(ms)
+		}
+	}
+	for x, want := range map[float32]int64{34: -1, 35: 0, 65: 0, 66: 1} {
+		if pictureTapZone(x, 100) != want {
+			t.Fatal(x)
+		}
+	}
 	if pictureSeekTarget(.01, -300, 320, time.Minute) != 0 || pictureSeekTarget(.99, 300, 320, time.Minute) != 1 || pictureSeekTarget(.5, 1, 0, time.Hour) != .5 {
 		t.Fatal("invalid scrub bounds")
 	}

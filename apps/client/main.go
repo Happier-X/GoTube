@@ -1174,7 +1174,7 @@ func (a *app) playBody(detail *searchResult, index int, position int64, media st
 			ui.Show(func() bool { return !picking.Get() && !a.fullscreen.Get() && !a.pipVisible() }, func() {
 				a.watchInfo(detail, index, choice, func() { openChoices(false) }, favorite, data)
 			})
-			a.cinemaTools(detail, index, prefs.seekSeconds(), chrome.cinema.more, tools, favorite)
+			a.cinemaTools(detail, index, prefs.Gestures, chrome.cinema.more, tools, favorite)
 		}
 		a.androidWatchPicker(detail, index, picking, pickerTab, choice)
 		return

@@ -86,6 +86,7 @@ func (a *app) playbackOptions(phone bool) {
 			}
 		})
 		ui.Text("仅在非计费 Wi-Fi 下预缓冲下一集。").Style(mutedStyle)
+		picturePreferences(prefs.Gestures, save)
 		quick := ui.NewSignal(prefs.quickSeconds())
 		ui.Button(func() string { return fmt.Sprintf("快捷快进 · %d 秒", quick.Get()) }).Style(touchStyle).OnClick(func() {
 			values := []int64{90, 120, 15, 30, 60}

@@ -404,6 +404,9 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					recorder.entry.AudioChoice, recorder.entry.SubtitleChoice = h.AudioChoice, h.SubtitleChoice
 				}
 				chrome.recorder = &recorder
+				if runtime.GOOS == "android" {
+					chrome.textMenu = ui.NewSignal[*boxTextMenu](nil)
+				}
 				autoVODSubtitles(chrome, v.tracks, mkvCandidate(v.media))
 				active := func() bool { return video.Peek() == v && t.ctx.Err() == nil && !t.busy.Peek() }
 				if hasNext {
@@ -559,6 +562,9 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 							current = v
 						}
 						t.a.subtitlePanel(chrome.subtitles, chrome.subtitleDelay, nil, current.tracks, lookup, true, &recorder)
+						if chrome.textMenu != nil {
+							boxTextButtons(chrome.textMenu)
+						}
 						if current != v {
 							return
 						}

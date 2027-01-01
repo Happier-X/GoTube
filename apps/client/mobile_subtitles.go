@@ -147,17 +147,36 @@ func autoVODSubtitles(c androidPlayback, tracks []tvSubtitle, mkv bool) {
 		return
 	}
 	view := ui.Current()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	ui.OnCleanup(cancel)
-	go func(track tvSubtitle) {
-		client := newCMSHTTP()
-		defer client.CloseIdleConnections()
-		rows := readTVSubtitles(ctx, client, track)
-		view.Post(func() {
-			defer cancel()
-			applyAutoSubtitle(ctx, c, rows)
+	life, stop := context.WithCancel(context.Background())
+	ui.OnCleanup(stop)
+	started := false
+	start := func() {
+		if started || life.Err() != nil || c.subtitles.Peek() != nil {
+			return
+		}
+		started = true
+		ctx, cancel := context.WithTimeout(life, 8*time.Second)
+		go func(track tvSubtitle) {
+			client := newCMSHTTP()
+			defer client.CloseIdleConnections()
+			rows := readTVSubtitles(ctx, client, track)
+			view.Post(func() {
+				defer cancel()
+				applyAutoSubtitle(ctx, c, rows)
+			})
+		}(tracks[max(0, preferredTrack(strings.TrimPrefix(key, "source:"), tracks, func(t tvSubtitle) string { return t.label }))])
+	}
+	// Wait for Media3 to restore a saved choice before falling back to a
+	// source subtitle. An explicit selection sets a non-nil cue slice.
+	if !mkv && c.textMenu != nil && strings.HasPrefix(key, "media3:") {
+		ui.Watch(func() bool { return c.textMenu.Get() != nil }, func(ready, _ bool) {
+			if ready {
+				start()
+			}
 		})
-	}(tracks[max(0, preferredTrack(strings.TrimPrefix(key, "source:"), tracks, func(t tvSubtitle) string { return t.label }))])
+		return
+	}
+	start()
 }
 
 func applyAutoSubtitle(ctx context.Context, c androidPlayback, rows []subtitleCue) {

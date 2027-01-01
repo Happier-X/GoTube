@@ -9,6 +9,7 @@ import (
 func TestPhoneVideoShape(t *testing.T) {
 	for _, tc := range []struct{ w, h, want int }{
 		{0, 720, 0}, {1080, 0, 0}, {1920, 1080, 1}, {720, 1280, -1}, {720, 720, -1},
+		{1049, 1000, -1}, {1050, 1000, -1}, {1051, 1000, 1},
 	} {
 		if got := phoneVideoShape(tc.w, tc.h); got != tc.want {
 			t.Errorf("%dx%d shape = %d, want %d", tc.w, tc.h, got, tc.want)

@@ -13,7 +13,7 @@ func phoneVideoShape(width, height int) int {
 	if width <= 0 || height <= 0 {
 		return 0
 	}
-	if width > height {
+	if float64(width)/float64(height) > 1.05 {
 		return 1
 	}
 	return -1

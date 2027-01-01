@@ -262,6 +262,9 @@ func (a *app) libraryBrowserFor(liveOnly bool, hit *vodFileHit) {
 				a.defaultPlayer(prefs, video, func() { play.Set(nil) }, func() {
 					chrome := libraryChrome(video.title)
 					chrome.boxMedia = video.live
+					if video.live && runtime.GOOS == "android" {
+						chrome.textMenu = ui.NewSignal[*boxTextMenu](nil)
+					}
 					if video.live {
 						reload := func(line *liveLine, message string) {
 							if play.Peek() != video || t.busy.Peek() || t.ctx.Err() != nil || !a.playbackActive() {
@@ -303,6 +306,9 @@ func (a *app) libraryBrowserFor(liveOnly bool, hit *vodFileHit) {
 								ui.Button("返回目录").Style(touchStyle).OnClick(func() { play.Set(nil) })
 								ui.Text(video.title).Style(titleStyle)
 								if video.live {
+									if chrome.textMenu != nil {
+										boxTextButtons(chrome.textMenu)
+									}
 									return
 								}
 								if video.private != nil {

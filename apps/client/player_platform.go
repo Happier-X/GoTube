@@ -82,6 +82,13 @@ func newPlatformPlayer(win *mygo.Window, source string, tvbox bool) (*platformPl
 
 func (p *platformPlayer) view() ui.NativeWebView { return p.nativePlayback }
 
+func (p *platformPlayer) textTarget() (int, func(string, any)) {
+	if b, ok := p.nativePlayback.(*boxPlayer); ok {
+		return b.ID, b.command
+	}
+	return 0, nil
+}
+
 // Media3 shares the existing MyGo control surface. Commands must arrive
 // in order, especially a resume seek followed by play or release.
 type boxPlayer struct {

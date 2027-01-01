@@ -65,6 +65,7 @@ type settings struct {
 	AutoNext               bool           `json:"auto_next,omitempty"`
 	PlaybackSpeed          int            `json:"playback_speed,omitempty"`
 	SeekSeconds            int64          `json:"seek_seconds,omitempty"`
+	Gestures               pictureOptions `json:"picture_gestures,omitzero"`
 	IntroSeconds           int64          `json:"intro_seconds,omitempty"`
 	OutroSeconds           int64          `json:"outro_seconds,omitempty"`
 }

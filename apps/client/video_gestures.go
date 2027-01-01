@@ -83,35 +83,65 @@ func videoLevels(feedback *ui.Signal[string]) (func(string, float64), func(), fu
 	return set, end, restore
 }
 
-// Full-width drags cover at most three minutes, even for feature films.
+func pictureBoostRate(short bool) float64 {
+	if short {
+		return 3
+	}
+	return 2
+}
+
+func stageScrubSpanMs(ms int64) int64 {
+	if ms <= 180000 {
+		return max(0, ms)
+	}
+	return min(ms, max(120000, ms/4))
+}
+
 func pictureSeekTarget(start, dx, width float64, duration time.Duration) float64 {
-	if width <= 0 || duration <= 0 {
+	ms := duration.Milliseconds()
+	if width <= 0 || ms <= 0 {
 		return start
 	}
-	span := min(.5, float64(3*time.Minute)/float64(duration))
-	return min(1, max(0, start+dx/width*span))
+	delta := int64(float32(dx) / float32(width) * float32(stageScrubSpanMs(ms)))
+	return float64(min(ms, max(0, int64(math.Round(start*float64(ms)))+delta))) / float64(ms)
 }
 
 func pictureTapZone(x, width float32) int64 {
-	if x < width*.3 {
+	if x/width < .35 {
 		return -1
 	}
-	if x > width*.7 {
+	if x/width > .65 {
 		return 1
 	}
 	return 0
 }
 
-// MyDouyin PhoneLongPlayerScreen.kt reserves the middle fifth of the
-// picture for vertical fullscreen gestures. Decide once, on finger-up.
-func verticalPictureMotion(x, width float32, short bool) videoMotion {
-	if !short && x >= width*.4 && x <= width*.6 {
+// Lock the direction and strip on the first movement past touch slop.
+func (p pictureOptions) stagePan(dx, dy, fraction float32, seekable, landscape bool) videoMotion {
+	if float32(math.Abs(float64(dx))) > float32(math.Abs(float64(dy)))*1.15 {
+		if seekable {
+			return motionSeek
+		}
+		return motionBlocked
+	}
+	if !landscape {
+		p = pictureOptions{}
+	}
+	strip := 1
+	if fraction < .4 {
+		strip = 0
+	} else if fraction > .6 {
+		strip = 2
+	}
+	switch p.resolved(strip) {
+	case swipeLight:
+		return motionLight
+	case swipeVolume:
+		return motionVolume
+	case swipeStep:
 		return motionFullscreen
 	}
-	if x < width/2 {
-		return motionLight
-	}
-	return motionVolume
+	return motionBlocked
 }
 
 func swipeFullscreen(full bool, dy float64) bool {
@@ -125,7 +155,7 @@ func swipeFullscreen(full bool, dy float64) bool {
 // and the slider are higher siblings with their own pointer handlers.
 func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback, live bool,
 	state *ui.Signal[platformVideoState], problem *ui.Signal[string], progress *ui.Signal[float64],
-	scrubbing *ui.Signal[bool], playing, controlsBusy func() bool, single, double, seek func(), seekStep int64, jump func(int64)) {
+	scrubbing *ui.Signal[bool], playing, controlsBusy func() bool, toggleControls, togglePlay, seek func(), jump func(int64)) {
 	view := ui.Current()
 	feedback := ui.NewSignal("")
 	preview := ui.NewSignal(-1.0)
@@ -142,6 +172,7 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 	}
 	var last ui.Point
 	var paired bool
+	var tapStep int64
 	var start, target float64
 	mode := motionBlocked
 	var suppressClick bool
@@ -187,6 +218,32 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 	canSeek := func() bool {
 		return !chrome.readOnly && chrome.follow == nil && canScrubVideo(live, state.Peek(), problem.Peek())
 	}
+	canToggle := func() bool {
+		return !chrome.readOnly && chrome.follow == nil && state.Peek().Ready
+	}
+	pauseOnSingle := func() bool {
+		return !live && !chrome.short && chrome.gestures.SinglePause && canToggle()
+	}
+	onDouble := func() {
+		if !canToggle() {
+			toggleControls()
+		} else if tapStep != 0 && canSeek() {
+			current := state.Peek()
+			to := androidSeekBy(progress.Peek(), current.Duration, tapStep)
+			preview.Set(float64(to) / float64(current.Duration))
+			direction := "快进"
+			if tapStep < 0 {
+				direction = "快退"
+			}
+			feedback.Set(fmt.Sprintf("%s 10 秒  ·  %s", direction, clock(to.Milliseconds())))
+			jump(tapStep)
+		} else if !pauseOnSingle() {
+			togglePlay()
+		}
+	}
+	hideFeedback := func() {
+		hide = view.After(650*time.Millisecond, func() { feedback.Set(""); preview.Set(-1); endLevel() })
+	}
 	ui.Watch(func() bool { return a.fullscreen.Get() }, func(_, _ bool) { cancel() })
 	ui.Watch(func() [4]bool { return [4]bool{active.Get(), problem.Get() != "", playing(), changing()} }, func(_, _ [4]bool) {
 		if blocked() || (!playing() && mode == motionFast) {
@@ -213,7 +270,7 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 	})
 	surface.OnClick(func() {
 		if !suppressClick && !blocked() {
-			single()
+			toggleControls()
 		}
 	})
 	surface.OnTouch(func(t ui.Touch) {
@@ -228,24 +285,51 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 				return
 			}
 			id = t.ID
-			paired = tap != nil && math.Hypot(float64(t.X-last.X), float64(t.Y-last.Y)) < 40 && pictureTapZone(last.X, bounds.W) == pictureTapZone(t.X, bounds.W)
+			paired = tap != nil
+			if chrome.short {
+				start = progress.Peek()
+				zone := func(x float32) int {
+					if x < bounds.W*.3 {
+						return -1
+					}
+					if x > bounds.W*.7 {
+						return 1
+					}
+					return 0
+				}
+				paired = paired && math.Hypot(float64(t.X-last.X), float64(t.Y-last.Y)) < 40 && zone(last.X) == zone(t.X)
+			}
 			stop(&tap)
 			preview.Set(-1)
 			mode = motionTap
-			start = progress.Peek()
 			stop(&hide)
 			endLevel()
 			feedback.Set("")
+			if paired && !chrome.short {
+				mode = motionBlocked
+				hideFeedback()
+				onDouble()
+				return
+			}
 			if chrome.swipe != nil {
 				chrome.swipe(t)
 			}
-			if canSeek() && playing() && chrome.boost != nil {
-				hold = view.After(500*time.Millisecond, func() {
-					if mode == motionTap && canSeek() && playing() && !blocked() {
-						stop(&tap)
+			if !chrome.short || canSeek() && playing() && chrome.boost != nil {
+				delay := 300 * time.Millisecond
+				if chrome.short {
+					delay = 500 * time.Millisecond
+				}
+				hold = view.After(delay, func() {
+					if mode != motionTap || blocked() {
+						return
+					}
+					if canSeek() && playing() && chrome.boost != nil {
 						mode = motionFast
 						chrome.boost(true)
-						feedback.Set("快进  3×")
+						feedback.Set(fmt.Sprintf("快进  %g×", pictureBoostRate(chrome.short)))
+					} else if !chrome.short {
+						// A held live picture consumes the press without a tap on release.
+						mode = motionBlocked
 					}
 				})
 			}
@@ -266,7 +350,7 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 		}
 		dx, dy := float64(t.X-t.StartX), float64(t.Y-t.StartY)
 		x, y := math.Abs(dx), math.Abs(dy)
-		if mode == motionFast && max(x, y) >= 12 {
+		if mode == motionFast && chrome.short && max(x, y) >= 12 {
 			cancel()
 			return
 		}
@@ -274,16 +358,25 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 			stop(&hold)
 			stop(&tap)
 			switch {
+			case !chrome.short:
+				mode = chrome.gestures.stagePan(float32(x), float32(y), t.StartX/bounds.W, canSeek(), a.fullscreen.Peek() && bounds.W > bounds.H)
 			case x > 1.25*y && canSeek():
 				mode = motionSeek
-				scrubbing.Set(true)
 			case y > 1.25*x && chrome.swipe != nil:
 				mode = motionSkip
+			case y > 1.25*x && t.StartX < bounds.W/2:
+				mode = motionLight
 			case y > 1.25*x:
-				mode = verticalPictureMotion(t.StartX, bounds.W, chrome.short)
+				mode = motionVolume
 			default:
 				cancel()
 				return
+			}
+			if mode == motionSeek {
+				if !chrome.short {
+					start = progress.Peek()
+				}
+				scrubbing.Set(true)
 			}
 		}
 		switch mode {
@@ -292,7 +385,12 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 				cancel()
 				return
 			}
-			target = pictureSeekTarget(start, dx, float64(bounds.W), state.Peek().Duration)
+			if chrome.short {
+				span := min(.5, float64(3*time.Minute)/float64(state.Peek().Duration))
+				target = min(1, max(0, start+dx/float64(bounds.W)*span))
+			} else {
+				target = pictureSeekTarget(start, dx, float64(bounds.W), state.Peek().Duration)
+			}
 			preview.Set(target)
 			if chrome.seekPreview != nil {
 				chrome.seekPreview.Set(target)
@@ -321,38 +419,36 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 			chrome.boost(false)
 		}
 		mode = motionBlocked
-		hide = view.After(650*time.Millisecond, func() { feedback.Set(""); preview.Set(-1); endLevel() })
+		hideFeedback()
 		switch action {
 		case motionTap:
-			if !paired {
-				last = ui.Point{X: t.X, Y: t.Y}
-				tap = view.After(280*time.Millisecond, func() {
-					tap = nil
-					if !blocked() {
-						single()
+			if paired {
+				onDouble()
+				return
+			}
+			tapStep = 0
+			if !chrome.short && !chrome.gestures.DisableDoubleSeek && jump != nil && canSeek() {
+				tapStep = pictureTapZone(t.StartX, bounds.W) * 10
+			}
+			if pauseOnSingle() && tapStep == 0 {
+				togglePlay()
+				return
+			}
+			last = ui.Point{X: t.X, Y: t.Y}
+			timeout := 300 * time.Millisecond
+			if chrome.short {
+				timeout = 280 * time.Millisecond
+			}
+			tap = view.After(timeout, func() {
+				tap = nil
+				if !blocked() {
+					if pauseOnSingle() {
+						togglePlay()
+					} else {
+						toggleControls()
 					}
-				})
-				return
-			}
-			if chrome.readOnly || chrome.follow != nil || !state.Peek().Ready {
-				single()
-				return
-			}
-			zone := pictureTapZone(t.StartX, bounds.W)
-			if zone != 0 && canSeek() && !chrome.short && jump != nil && seekStep > 0 {
-				step := zone * seekStep
-				current := state.Peek()
-				to := androidSeekBy(progress.Peek(), current.Duration, step)
-				preview.Set(float64(to) / float64(current.Duration))
-				direction := "快进"
-				if step < 0 {
-					direction = "快退"
 				}
-				feedback.Set(fmt.Sprintf("%s %d 秒  ·  %s", direction, seekStep, clock(to.Milliseconds())))
-				jump(step)
-			} else {
-				double()
-			}
+			})
 		case motionSeek:
 			if target != start {
 				progress.Set(target)
@@ -363,8 +459,10 @@ func (a *app) pictureGestures(frame, surface ui.Element, chrome androidPlayback,
 			chrome.swipe(t)
 		case motionFullscreen:
 			full := a.fullscreen.Peek()
-			if next := swipeFullscreen(full, dy); next != full && y > 1.25*x {
+			if next := swipeFullscreen(full, dy); next != full {
 				a.setVideoFullscreen(next)
+			} else if !full && dy > 72 {
+				a.androidPlaybackBack(chrome.picking)
 			}
 		case motionFast:
 			feedback.Set("")

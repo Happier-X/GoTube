@@ -71,7 +71,7 @@ func cinemaDrawer(open *ui.Signal[bool], label string, content func()) {
 	})
 }
 
-func (a *app) cinemaTools(detail *searchResult, index int, seekStep int64, open *ui.Signal[bool], tools, favorite func()) {
+func (a *app) cinemaTools(detail *searchResult, index int, gestures pictureOptions, open *ui.Signal[bool], tools, favorite func()) {
 	cinemaDrawer(open, "播放工具", func() {
 		ui.Row().Style(rowStyle).Children(func() {
 			ui.Text("更多").Style(titleStyle, equalCellStyle)
@@ -89,14 +89,7 @@ func (a *app) cinemaTools(detail *searchResult, index int, seekStep int64, open 
 				ui.Button("播放手势").Style(touchStyle).OnClick(func() { help.Set(!help.Peek()) })
 				ui.Show(help, func() {
 					ui.Column().Style(sectionStyle).Children(func() {
-						for _, hint := range []string{
-							"单击画面显示或隐藏控件",
-							"双击中间播放或暂停",
-							fmt.Sprintf("双击左侧快退、右侧快进 %d 秒", seekStep),
-							"左右滑动预览进度，松手跳转",
-							"左侧上下滑调亮度，右侧上下滑调音量",
-							"播放时长按半秒进入 3 倍速，松手恢复",
-						} {
+						for _, hint := range gestures.hints() {
 							ui.Text(hint).Style(mutedStyle, s.FontSize(13))
 						}
 					})

@@ -6,6 +6,8 @@
         "MoonAndroidPlugin.kt",
         "MoonFullscreen.kt",
         "MoonBoxView.kt",
+        "MoonVideoOrientation.kt",
+        "MoonBoxText.kt",
         "MoonSubtitleAudio.java",
         "MoonSeekFrame.java",
         "MoonDriveCompanion.kt",

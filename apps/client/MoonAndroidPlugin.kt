@@ -390,6 +390,7 @@ class MoonAndroidPlugin : MyGoPlugin {
             val id = args.getLong("id")
             val view = videos[id] ?: return reply.failure(PluginFailure("NoView"))
             val op = args.getString("op")
+            if (op == "videoOrientation") return reply.success(view.videoOrientation(args))
             if (op == "dispose") videos.remove(id)
             if (op == "restoreAudio") {
                 val tracks = runCatching { view.audioTracks(args) }
