@@ -416,8 +416,8 @@ func (a *app) androidVideoControls(view ui.NativeWebView, chrome androidPlayback
 		panel.Children(func() {
 			ui.Text("播放倍速").Style(titleStyle)
 			ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
-				for index, speed := range playbackRates {
-					ui.Button(fmt.Sprintf("%g×", speed)).Style(touchStyle).
+				for _, index := range playbackRateOrder(true) {
+					ui.Button(fmt.Sprintf("%g×", playbackRates[index])).Style(touchStyle).
 						Disabled(func() bool { return rate.Get() == index }).OnClick(func() {
 						changeRate(index)
 						rateOpen.Set(false)

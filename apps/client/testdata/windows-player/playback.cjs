@@ -92,6 +92,10 @@ function stageChecks() {
     assert.equal(send(["rate", 1.5]).playing, true);
     send();
     assert.deepEqual([video.volume, video.muted, video.plays, video.playbackRate], [0.64, false, 1, 1.5]);
+    for (const rate of [0.5, 0.75, 1, 1.25, 1.5, 2]) {
+      send(["rate", rate]);
+      assert.deepEqual([video.defaultPlaybackRate, video.playbackRate, video.plays], [rate, rate, 1]);
+    }
     assert.equal(video.loads, loads);
     assert.equal(video.preload, "auto");
     events.timeout();

@@ -14,14 +14,33 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var playbackRates = []float64{1, 1.25, 1.5, 2, 0.75}
+// PlaybackSpeed persists these indices. Append new rates and order the UI separately.
+var playbackRates = [...]float64{1, 1.25, 1.5, 2, 0.75, 0.5, 2.5, 3}
 var playbackSteps = []int64{10, 15, 30, 60, 5}
 
+type playbackOrder []int
+
+func playbackRateOrder(android bool) playbackOrder {
+	order := playbackOrder{5, 4, 0, 1, 2, 3, 6, 7}
+	if android {
+		return order
+	}
+	return order[:6]
+}
+
+func (order playbackOrder) next(index int) int {
+	return order[(slices.Index(order, index)+1)%len(order)]
+}
+
 func (p settings) speedIndex() int {
-	if p.PlaybackSpeed < 0 || p.PlaybackSpeed >= len(playbackRates) {
+	return playbackRateOrder(runtime.GOOS == "android").savedIndex(p.PlaybackSpeed)
+}
+
+func (order playbackOrder) savedIndex(index int) int {
+	if !slices.Contains(order, index) {
 		return 0
 	}
-	return p.PlaybackSpeed
+	return index
 }
 
 func (p settings) seekSeconds() int64 {
@@ -121,9 +140,10 @@ func (a *app) playbackOptions(phone bool) {
 			a.api.playbackStatsPanel()
 		}
 	}
-	speed := ui.NewSignal(prefs.speedIndex())
+	order := playbackRateOrder(phone)
+	speed := ui.NewSignal(order.savedIndex(prefs.PlaybackSpeed))
 	ui.Button(func() string { return fmt.Sprintf("默认倍速 · %g×", playbackRates[speed.Get()]) }).Style(touchStyle).OnClick(func() {
-		next := (speed.Get() + 1) % len(playbackRates)
+		next := order.next(speed.Peek())
 		if save(func(p *settings) { p.PlaybackSpeed = next }) {
 			speed.Set(next)
 		}

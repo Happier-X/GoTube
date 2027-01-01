@@ -85,7 +85,7 @@ func TestQualitySwitchKeepsEpisodePlayIntent(t *testing.T) {
 }
 
 func TestCinemaScreen(t *testing.T) {
-	for _, sz := range [][2]int{{320, 640}, {390, 844}, {780, 390}} {
+	for _, sz := range [][2]int{{320, 640}, {390, 844}, {780, 390}, {1280, 800}} {
 		w, h := float32(sz[0]), float32(sz[1])
 		a := &app{fullscreen: ui.NewSignal(w > h)}
 		more, rate := ui.NewSignal(false), ui.NewSignal(0)
@@ -161,12 +161,18 @@ func TestCinemaScreen(t *testing.T) {
 		if more.Peek() {
 			t.Fatal("返回未关闭面板")
 		}
-		if err := tt.Click("播放倍速"); err != nil {
-			t.Fatal(err)
-		}
-		tt.Advance(time.Second)
-		if err := tt.Click("1.25×"); err != nil || rate.Peek() != 1 {
-			t.Fatal(err, rate.Peek())
+		for _, choice := range []struct {
+			label string
+			index int
+		}{{"0.5×", 5}, {"2.5×", 6}, {"3×", 7}, {"1.25×", 1}} {
+			if err := tt.Click("播放倍速"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			if err := tt.Click(choice.label); err != nil || rate.Peek() != choice.index {
+				t.Fatal(choice.label, err, rate.Peek())
+			}
+			tt.Advance(time.Second)
 		}
 		if w <= h {
 			a.fullscreen.Set(true)

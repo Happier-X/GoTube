@@ -166,7 +166,7 @@ func (p *platformPlayer) setCaption(text string) {
 	p.mu.Unlock()
 }
 
-func newPlatformPlayer(win *mygo.Window, source string, _ bool) (*platformPlayer, error) {
+func newPlatformPlayer(win *mygo.Window, source string, _, _ bool) (*platformPlayer, error) {
 	web, err := win.NewWebView(mygo.WebViewOptions{
 		BackgroundColor: "#000000",
 		Page:            mygo.PageOptions{Untrusted: true},

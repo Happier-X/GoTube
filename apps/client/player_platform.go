@@ -71,9 +71,9 @@ func configurePlatform() {}
 
 func platformMediaURLProblem(source, site string) string { return mediaURLProblem(source, site) }
 
-func newPlatformPlayer(win *mygo.Window, source string, tvbox bool) (*platformPlayer, error) {
+func newPlatformPlayer(win *mygo.Window, source string, tvbox, live bool) (*platformPlayer, error) {
 	if tvbox && runtime.GOOS == "android" {
-		v, err := mygo.NewPluginView(win, "moonvideo", map[string]string{"source": source})
+		v, err := mygo.NewPluginView(win, "moonvideo", map[string]any{"source": source, "live": live})
 		if err != nil {
 			return nil, err
 		}

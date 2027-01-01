@@ -28,7 +28,7 @@ class MoonAndroidPlugin : MyGoPlugin {
     private val videos = HashMap<Long, MoonBoxView>()
     init {
         PluginHost.registerView("moonvideo") { context, id, args ->
-            MoonBoxView(context, id, args.getString("source")).also { videos[id] = it }
+            MoonBoxView(context, id, args.getString("source"), args.optBoolean("live")).also { videos[id] = it }
         }
     }
     private val rooms = MoonRoomHost()

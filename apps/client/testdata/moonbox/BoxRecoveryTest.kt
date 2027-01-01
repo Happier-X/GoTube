@@ -1,7 +1,17 @@
 package dev.mygo
 
-// Standalone JVM checks. Compile with MoonBoxView.kt, run dev.mygo.BoxRecoveryTestKt.
+// Standalone JVM checks. Compile with MoonBoxPolicy.kt, run dev.mygo.BoxRecoveryTestKt.
 fun main() {
+    check(boxBufferBytes(true) == 16 * 1024 * 1024)
+    check(boxBufferBytes(false) == 32 * 1024 * 1024)
+    val adaptive = BoxRecovery()
+    val tracks = mapOf(0 to 1920L * 1080, 1 to 640L * 360, 2 to 1280L * 720, 3 to -1L)
+    check(adaptive.lowerTrack(1920L * 1080, tracks) == 2)
+    // A stale report for the original variant must not select 720p again.
+    check(adaptive.lowerTrack(1920L * 1080, tracks) == 1)
+    check(adaptive.lowerTrack(640L * 360, tracks) == null)
+    check(adaptive.lowerTrack(1920L * 1080, tracks) == null)
+    check(BoxRecovery().lowerTrack(0, tracks) == null)
     val session = BoxRecovery()
     check(!session.softwareAudio)
     check(session.audio() && session.softwareAudio && !session.audio())

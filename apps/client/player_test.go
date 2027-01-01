@@ -86,6 +86,12 @@ func TestAndroidDirectVODFallback(t *testing.T) {
 }
 
 func TestAndroidPlaybackFailureOnlyShowsNativeCode(t *testing.T) {
+	for fault, hint := range map[string]string{"video_freeze": "画面冻结", "software_decode_lag": "持续掉帧"} {
+		message := androidPlaybackFailure("Media3 ERROR_CODE_DECODING_FAILED " + fault)
+		if !strings.Contains(message, hint) || !strings.Contains(message, "解码器") {
+			t.Fatalf("%s must trigger decoder recovery, got %q", fault, message)
+		}
+	}
 	if got := androidPlaybackFailure("MediaPlayer error 1/-1004"); !strings.Contains(got, "1/-1004") {
 		t.Fatalf("missing native error code in %q", got)
 	}

@@ -18,6 +18,12 @@ const moonAndroidPlugin = "moonandroid"
 var androidMediaErrorCode = regexp.MustCompile(`^MediaPlayer error (-?[0-9]{1,10}/-?[0-9]{1,10})$`)
 
 func androidPlaybackFailure(err string) string {
+	switch err {
+	case "Media3 ERROR_CODE_DECODING_FAILED video_freeze":
+		return "视频解码器画面冻结，请降低画质或切换线路。"
+	case "Media3 ERROR_CODE_DECODING_FAILED software_decode_lag":
+		return "软件解码器持续掉帧，请降低画质或切换线路。"
+	}
 	if err == "Media3 ERROR_CODE_TIMEOUT" {
 		return "解码器响应超时，请重试或切换线路。"
 	}
@@ -178,7 +184,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		}
 	}
 	if player == nil {
-		player, err = newPlatformPlayer(a.win, episode, chrome.vodSkip != nil || chrome.boxMedia)
+		player, err = newPlatformPlayer(a.win, episode, chrome.vodSkip != nil || chrome.boxMedia, live)
 	}
 	if err != nil {
 		if live && chrome.liveFailed != nil {
@@ -946,7 +952,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			if !live {
 				ui.Button(func() string { return fmt.Sprintf("%g×", playbackRates[rate.Get()]) }).
 					Label("切换播放倍速").Style(touchStyle).OnClick(func() {
-					next := (rate.Peek() + 1) % len(playbackRates)
+					next := playbackRateOrder(false).next(rate.Peek())
 					rate.Set(next)
 					rateDirty = true
 					if state.Peek().Playing && wantPlay.Peek() && active {

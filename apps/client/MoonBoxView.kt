@@ -1,5 +1,6 @@
 package dev.mygo
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
@@ -22,6 +23,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.Proxy
+import java.util.concurrent.ConcurrentHashMap
 
 /** The ASS and GPU renderers work against the active decoder, including the
  * original MediaPlayer still used for non-TVBox views. */
@@ -74,49 +76,11 @@ private fun transport(source: String): Call.Factory {
     }.build()
 }
 
-// One policy per source, retained across player replacements and READY events.
-internal class BoxRecovery {
-    private var timeoutRetried = false
-    var softwareAudio = false
-        private set
-    private var videoRetried = false
-    var softwareVideo = false
-        private set
-    private var lastLiveRetry: Long? = null
-    private var liveRetries = 0
-
-    fun timeout(): Boolean {
-        if (timeoutRetried) return false
-        timeoutRetried = true
-        return true
-    }
-
-    fun audio(): Boolean {
-        if (softwareAudio) return false
-        softwareAudio = true
-        return true
-    }
-
-    fun video(skipHardware: Boolean): Boolean {
-        if (softwareVideo) return false
-        softwareVideo = skipHardware || videoRetried
-        videoRetried = true
-        return true
-    }
-
-    fun live(now: Long): Boolean {
-        lastLiveRetry?.let { if (now - it > 30_000L) liveRetries = 0 }
-        if (liveRetries >= 3) return false
-        lastLiveRetry = now
-        liveRetries++
-        return true
-    }
-}
-
 // Adapted from MyDouyin DecoderSizeSupport.kt (Apache-2.0). Some devices
 // declare landscape only. Unknown capabilities are not evidence of failure.
 private class BoxSizeWatch(private val unsupported: (Format) -> Unit) : AnalyticsListener {
-    private var name: String? = null
+    var name: String? = null
+        private set
     private var pendingFormat: Format? = null
 
     override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String,
@@ -158,7 +122,7 @@ private class BoxSizeWatch(private val unsupported: (Format) -> Unit) : Analytic
 
 private val Format.decodeKey get() = "$sampleMimeType $codecs ${width}x$height"
 
-class MoonBoxView(context: Context, private val id: Long, private val source: String) :
+class MoonBoxView(context: Context, private val id: Long, private val source: String, private val live: Boolean) :
     TextureView(context), TextureView.SurfaceTextureListener, Player.Listener {
     // Verified offline TVBox files are flat media, never remote playlists.
     // Do not enable file: for playlists obtained over the network.
@@ -167,32 +131,44 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         DefaultMediaSourceFactory(androidx.media3.datasource.FileDataSource.Factory())
     } else DefaultMediaSourceFactory(OkHttpDataSource.Factory(transport(source)))
     private val recovery = BoxRecovery()
+    private val frameWatch = MoonFrameWatch()
+    private val softwareCodecs = ConcurrentHashMap.newKeySet<String>()
+    private lateinit var sizeWatch: BoxSizeWatch
+    private val lowRam = (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
     private val captions = MoonBoxText(id)
     private val playedFormats = mutableSetOf<String>()
     private fun buildDecoder(): ExoPlayer {
         val renderers = MoonAudioRenderers(context, recovery.softwareAudio).setEnableDecoderFallback(true)
-        if (recovery.softwareVideo) {
-            renderers.setMediaCodecSelector(MediaCodecSelector { mime, secure, tunneling ->
-                val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
-                if (secure || !MimeTypes.isVideo(mime)) codecs else codecs.sortedBy { !it.softwareOnly }
-            })
-        }
+        // An automatic Media3 fallback can select software even on the first attempt.
+        // Record the candidates on the playback thread and check the active codec by name.
+        val preferSoftware = recovery.softwareVideo
+        renderers.setMediaCodecSelector(MediaCodecSelector { mime, secure, tunneling ->
+            val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+            if (!MimeTypes.isVideo(mime)) return@MediaCodecSelector codecs
+            for (codec in codecs) if (codec.softwareOnly) softwareCodecs.add(codec.name)
+            if (secure || !preferSoftware) codecs else codecs.sortedBy { !it.softwareOnly }
+        })
         return ExoPlayer.Builder(context, renderers)
             // Prepared views stay paused. Media3 requests focus only for playback.
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .setMediaSourceFactory(factory)
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000,30000,1000,2000).build())
+            .setLoadControl(DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15_000, 30_000, 1_000, 2_000)
+                .setTargetBufferBytes(boxBufferBytes(lowRam))
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build())
             .build().also { player ->
-                player.addAnalyticsListener(BoxSizeWatch { format ->
+                sizeWatch = BoxSizeWatch { format ->
                     // Analytics callbacks may still arrive from a released player.
                     post {
                         if (!closed && error.isEmpty() && decoder === player &&
                             player.videoFormat?.decodeKey == format.decodeKey)
                             recoverVideo("Media3 ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ${format.decodeKey}", true)
                     }
-                })
+                }
+                player.addAnalyticsListener(sizeWatch)
             }
     }
     var decoder: ExoPlayer = buildDecoder()
@@ -204,6 +180,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
     private var output: Surface? = null
     fun setOutput(target: Surface?) {
         if (closed) return
+        frameWatch.reset()
         // MoonRender releases its temporary direct Surface after reconnecting.
         output = target
         decoder.setVideoSurface(target)
@@ -233,10 +210,11 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         override fun run() {
             if (closed || error.isNotEmpty()) return
             if (ready) {
+                monitorFrames()
                 buffer?.accept(decoder.bufferedPercentage)
                 if (decoder.playWhenReady) send()
             }
-            postDelayed(this, 250)
+            if (!closed && error.isEmpty()) postDelayed(this, 250)
         }
     }
 
@@ -280,6 +258,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
 
     override fun onVideoSizeChanged(videoSize: VideoSize) { fit() }
     override fun onRenderedFirstFrame() {
+        frameWatch.reset()
         firstFrame = true
         decoder.videoFormat?.let { playedFormats.add(it.decodeKey) }
         removeCallbacks(pictureTimeout)
@@ -290,11 +269,16 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
             postDelayed(pictureTimeout,5000)
     }
     override fun onIsPlayingChanged(isPlaying: Boolean) {
+        frameWatch.reset()
         watchPicture()
         send()
     }
 
     override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) = send()
+
+    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        frameWatch.reset()
+    }
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
@@ -311,12 +295,60 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         fail("Media3 ERROR_CODE_DECODING_FORMAT_UNSUPPORTED 视频解码器不支持此格式")
     }
 
+    // Sample in the existing UI-thread ticker, never in a Media3 callback
+    // that could still be dispatching events for a player we are replacing.
+    private fun monitorFrames() {
+        val counters = decoder.videoDecoderCounters
+        val format = decoder.videoFormat
+        if (!decoder.isPlaying || !firstFrame || output?.isValid != true ||
+            counters == null || format == null || !canPlay()) {
+            frameWatch.reset()
+            return
+        }
+        val software = sizeWatch.name?.let { it in softwareCodecs } ?: recovery.softwareVideo
+        counters.ensureUpdated()
+        // A static live room can still be healthy, even after a software retry.
+        val fault = frameWatch.observe(SystemClock.elapsedRealtime(), decoder.currentPosition,
+            counters.renderedOutputBufferCount, counters.droppedBufferCount, software,
+            detectFreeze = decoder.audioFormat != null && !(live && software)) ?: return
+        val reason = when (fault) {
+            MoonFrameWatch.Fault.FREEZE -> "Media3 ERROR_CODE_DECODING_FAILED video_freeze"
+            MoonFrameWatch.Fault.LAG -> "Media3 ERROR_CODE_DECODING_FAILED software_decode_lag"
+        }
+        if (software) {
+            if (!reduceVideoQuality(format)) fail(reason)
+        } else if (recovery.video(live)) {
+            rebuild(reason)
+        } else if (!reduceVideoQuality(format)) {
+            fail(reason)
+        }
+    }
+
+    private fun reduceVideoQuality(current: Format): Boolean {
+        if (current.width <= 0 || current.height <= 0) return false
+        val group = decoder.currentTracks.groups.firstOrNull {
+            it.type == C.TRACK_TYPE_VIDEO && it.isSelected
+        } ?: return false
+        val candidates = mutableMapOf<Int, Long>()
+        for (i in 0 until group.length) {
+            if (!group.isTrackSupported(i)) continue
+            val f = group.getTrackFormat(i)
+            if (f.width > 0 && f.height > 0) candidates[i] = f.width.toLong() * f.height
+        }
+        val next = recovery.lowerTrack(current.width.toLong() * current.height, candidates) ?: return false
+        frameWatch.reset()
+        decoder.trackSelectionParameters = decoder.trackSelectionParameters.buildUpon()
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, next)).build()
+        return true
+    }
+
     private fun recoverVideo(reason: String, skipHardware: Boolean = false) {
         if (!recovery.video(skipHardware)) return fail("$reason 视频解码器失败")
         rebuild(reason)
     }
 
     private fun rebuild(reason: String) {
+        frameWatch.reset()
         val old = decoder
         val item = old.currentMediaItem ?: return fail(reason)
         val position = old.currentPosition.coerceAtLeast(0)
@@ -337,7 +369,7 @@ class MoonBoxView(context: Context, private val id: Long, private val source: St
         decoder.trackSelectionParameters = tracks
         captions.replace(decoder)
         decoder.playbackParameters = params
-        decoder.setMediaItem(item, position)
+        if (live) decoder.setMediaItem(item) else decoder.setMediaItem(item, position)
         decoder.playWhenReady = play
         decoder.prepare()
         send()

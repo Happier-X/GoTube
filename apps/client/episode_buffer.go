@@ -295,7 +295,7 @@ func (b *episodeBuffer) tickUntil(a *app, cur platformVideoState, buffered int, 
 				b.failed()
 				return
 			}
-			player, err := newPlatformPlayer(a.win, source, stage != nil)
+			player, err := newPlatformPlayer(a.win, source, stage != nil, false)
 			if err != nil {
 				p.release()
 				b.failed()
