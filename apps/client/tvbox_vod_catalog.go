@@ -725,6 +725,12 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 				})
 				ui.Text(d.hit.source.sel.sub.Name + " · " + d.hit.source.page.site.Name).Style(mutedStyle)
 				m.filmInfo(d)
+				emptyFilmActions(d, t.busy, func() {
+					st := *m.state.Peek()
+					openFilm(func(ctx context.Context) (*vodFilm, error) {
+						return m.profile.findPlayableFilm(ctx, st, d)
+					}, false)
+				}, t.a.openLocalSearch)
 				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 					ui.Dynamic(func() {
 						i := route.Get()
@@ -744,7 +750,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 				m.driveRetryPanel(login, driveFile, func(c vodCursor) bool {
 					return c == cursor && detail.Peek() == c.film && route.Peek() == c.route && video.Peek() == nil
 				}, play)
-				if !prefs.DisableAutoSource {
+				if !prefs.DisableAutoSource && d.hasEpisodes() {
 					ui.Text("自动换源已开启。播放失败时可按片名搜索本机其他订阅，匹配同一集继续播放。").Style(mutedStyle)
 				}
 				vodEpisodes(d.detail, t.busy, route, func() {
@@ -896,6 +902,19 @@ func (m *vodManager) vodItems(p *vodPage, query *ui.Signal[string], busy *ui.Sig
 				open(v)
 			}
 		})
+	})
+}
+
+func emptyFilmActions(d *vodFilm, busy *ui.Signal[bool], find func(), manual func(string)) {
+	item := d.hit.item
+	if d.hasEpisodes() || strings.TrimSpace(item.Title) == "" {
+		return
+	}
+	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
+		if knownYear(item.Year) || item.DoubanID > 0 {
+			ui.Button("查找其他片源的分集").Style(touchStyle).Disabled(busy).OnClick(find)
+		}
+		ui.Button("按片名手动选源").Style(touchStyle).Disabled(busy).OnClick(func() { manual(item.Title) })
 	})
 }
 

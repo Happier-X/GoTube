@@ -123,6 +123,31 @@ func TestVODPageWatchFilter(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 }
+func TestEmptyFilmActions(t *testing.T) {
+	for _, year := range []string{"", "2026"} {
+		d := watchFilm()
+		d.hit.item = searchResult{Title: "心诉", Year: year}
+		d.detail.Routes = nil
+		word, tried := "", false
+		tt := newTestUI(t, func() {
+			ui.Column().Children(func() {
+				emptyFilmActions(d, ui.NewSignal(false), func() { tried = true }, func(q string) { word = q })
+			})
+		}, 320, 640)
+		tt.Advance(time.Second)
+		if year == "" && tt.HasText("查找其他片源的分集") {
+			t.Fatal("unverified title")
+		}
+		if year != "" && (tt.Click("查找其他片源的分集") != nil || !tried) {
+			t.Fatal(tt.Texts())
+		}
+		if tt.Click("按片名手动选源") != nil || word != "心诉" {
+			t.Fatal(tt.Texts())
+		}
+		tt.Close()
+	}
+}
+
 func TestVODPagePicker(t *testing.T) {
 	d := watchFilm()
 	c := vodCursor{d, 0, 1}

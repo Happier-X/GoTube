@@ -179,6 +179,68 @@ func TestVODRecoveryPosition(t *testing.T) {
 	}
 }
 
+func TestEmptyFilmSearchesSubscription(t *testing.T) {
+	original := watchFilm()
+	original.hit.item = searchResult{Title: "心诉", ID: "1", Year: "2026"}
+	original.detail.Routes = nil
+	original.alternatives = nil
+	st := tvbox.State{Subscriptions: []tvbox.Subscription{original.hit.source.sel.sub}}
+	p := testVOD(t, func(r *http.Request) string {
+		switch {
+		case r.URL.Host == "lists.example":
+			return `{"sites":[{"key":"backup","name":"备用","type":1,"api":"https://cms.example/backup"}]}`
+		case r.URL.Query().Get("wd") == "心诉":
+			return `{"list":[{"vod_id":"b","vod_name":"心诉","vod_year":"2026"}]}`
+		case r.URL.Query().Get("ids") == "b":
+			return `{"list":[{"vod_id":"b","vod_name":"心诉","vod_play_from":"备用","vod_play_url":"第1集$https://cdn.example/1.mp4#第2集$https://cdn.example/2.mp4"}]}`
+		}
+		t.Error(r.URL)
+		return ""
+	})
+	next, err := p.findPlayableFilm(t.Context(), st, original)
+	if err != nil || next.hit.item.ID != "b" || !next.hasEpisodes() {
+		t.Fatal(next, err)
+	}
+	cursor := vodCursor{next, tvbox.PickDefaultRoute(next.detail.Routes, ""), 1}
+	if cursor.episode().Name != "第2集" || cursor.episode().URL != "https://cdn.example/2.mp4" {
+		t.Fatal(cursor.episode())
+	}
+}
+
+func TestEmptyFilmFindsEpisodes(t *testing.T) {
+	original := watchFilm()
+	original.hit.item = searchResult{Title: "心诉", Year: "2026", ID: "7"}
+	original.detail.Routes = []tvbox.PlayRoute{{Flag: "空线路"}}
+	st := tvbox.State{Subscriptions: []tvbox.Subscription{original.hit.source.sel.sub}}
+	original.alternatives = []vodHit{original.hit}
+	for _, id := range []string{"8", "9", "10"} {
+		h := original.hit
+		h.item.ID = id
+		h.source.page.site.Key = id
+		original.alternatives = append(original.alternatives, h)
+	}
+	p := testVOD(t, func(r *http.Request) string {
+		switch r.URL.Query().Get("ids") {
+		case "8":
+			return `{"list":[{"vod_id":"8","vod_name":"心诉","vod_year":"2025","vod_play_url":"第1集$https://cdn.example/wrong.mp4"}]}`
+		case "9":
+			return `{"list":[{"vod_id":"9","vod_name":"心诉"}]}`
+		case "10":
+			return `{"list":[{"vod_id":"10","vod_name":"心诉","vod_year":"2026","vod_play_from":"正片","vod_play_url":"第1集$https://cdn.example/1.mp4"}]}`
+		}
+		t.Error(r.URL)
+		return ""
+	})
+	next, err := p.findPlayableFilm(t.Context(), st, original)
+	if err != nil || next.hit.item.ID != "10" || !next.hasEpisodes() || original.hasEpisodes() {
+		t.Fatal(next, err)
+	}
+	original.alternatives = original.alternatives[:3]
+	if _, err := p.findPlayableFilm(t.Context(), st, original); err == nil {
+		t.Fatal("accepted empty or unrelated film")
+	}
+}
+
 func TestVODSearchAndSwitch(t *testing.T) {
 	const title = "星河"
 	ctx := t.Context()

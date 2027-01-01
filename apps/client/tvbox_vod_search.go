@@ -40,6 +40,49 @@ type vodFilm struct {
 	legacySiteKey string
 }
 
+func (f *vodFilm) hasEpisodes() bool {
+	return slices.ContainsFunc(f.detail.Routes, func(line tvbox.PlayRoute) bool {
+		return len(line.Episodes) > 0
+	})
+}
+
+// Before the first episode is available there is no episode label to match.
+// Only replace the detail page after verifying the title and year or Douban ID.
+func (p vodProfile) findPlayableFilm(ctx context.Context, st tvbox.State, original *vodFilm) (*vodFilm, error) {
+	hits := activeVODHits(st, original.alternatives)
+	if len(hits) == 0 {
+		result, err := p.search(ctx, st, original.hit.item.Title)
+		if err != nil {
+			return nil, err
+		}
+		for _, group := range result.groups {
+			hits = append(hits, result.hits(group)...)
+		}
+	}
+	tried := 0
+	for _, hit := range hits {
+		if ctx.Err() != nil || tried >= 8 {
+			break
+		}
+		if hit.source.watchKey() == original.hit.source.watchKey() && hit.item.ID == original.hit.item.ID ||
+			!compatibleTitle(original.hit.item, hit.item) {
+			continue
+		}
+		tried++
+		req, cancel := context.WithTimeout(ctx, androidSourceTimeout)
+		next, err := p.film(req, hit)
+		cancel()
+		if err == nil && ctx.Err() == nil && next.hasEpisodes() && sameAndroidTitle(original.hit.item, next.hit.item) {
+			next.alternatives = hits
+			return next, nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("未找到能确认是同一部影片且有分集的片源，请手动选择其他站点")
+}
+
 func vodIdentity(v tvbox.Vod) searchResult {
 	id, err := strconv.ParseInt(v.DoubanID, 10, 64)
 	if err != nil {

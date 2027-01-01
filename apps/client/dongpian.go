@@ -23,10 +23,16 @@ func (a *app) dpSourceAction(title string) {
 }
 
 func (a *app) dpPage() {
-	var initial string
-	if pick := a.vodNav.find(a.router.Query("pick")); pick != nil {
-		initial = pick.query
-	}
+	ui.Dynamic(func() {
+		var initial string
+		if pick := a.vodNav.find(a.router.Query("pick")); pick != nil {
+			initial = pick.query
+		}
+		a.dpPageFor(initial)
+	})
+}
+
+func (a *app) dpPageFor(initial string) {
 	m := a.newVODManager(false)
 	if m == nil {
 		a.backButton()
