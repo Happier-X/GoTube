@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"slices"
 	"time"
 
@@ -107,7 +108,14 @@ func (c vodCursor) continuation(h tvbox.HistoryEntry) (vodCursor, time.Duration)
 		}
 		return c, 0
 	}
-	return c, max(0, h.Position)
+	return c, vodResumePosition(h, runtime.GOOS == "android")
+}
+
+func vodResumePosition(h tvbox.HistoryEntry, mobile bool) time.Duration {
+	if mobile && h.Duration > 0 && h.Position >= h.Duration-15*time.Second {
+		return 0
+	}
+	return max(0, h.Position)
 }
 func (c vodCursor) checkpoint(quality string) tvbox.HistoryEntry {
 	ref := c.film.bookmark()

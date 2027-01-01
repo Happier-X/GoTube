@@ -27,6 +27,9 @@ func (a *app) playHeaderMediaAt(video *libraryPlayback, prefs settings, chrome a
 	source, err := openLiveRelay(life, client, video.media, video.headers)
 	if err != nil {
 		ui.Text("无法启动本机播放中继，请返回目录重试").Style(dangerStyle)
+		if chrome.liveFailed != nil {
+			ui.Current().Post(chrome.liveFailed)
+		}
 		if chrome.recovery != nil {
 			ui.Current().Post(func() { chrome.recovery.fail("无法启动本机播放中继", a.playbackActive()) })
 		}

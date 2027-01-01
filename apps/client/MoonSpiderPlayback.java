@@ -138,7 +138,19 @@ final class MoonSpiderPlayback {
             Object[] result = proxy.apply(params);
             if (result == null || result.length < 3) return null;
             try (InputStream in = controlBody(result[2])) {
-                if (in == null || !(result[0] instanceof Number) || ((Number) result[0]).intValue() != 200) return null;
+                if (!(result[0] instanceof Number)) return null;
+                int status = ((Number) result[0]).intValue();
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    if (result.length < 4 || !(result[3] instanceof Map)) return null;
+                    String location = null;
+                    for (Map.Entry<?,?> entry : ((Map<?,?>) result[3]).entrySet()) {
+                        if (!"Location".equalsIgnoreCase(String.valueOf(entry.getKey()))) continue;
+                        if (location != null || !(entry.getValue() instanceof String)) return null;
+                        location = ((String)entry.getValue()).trim();
+                    }
+                    return location != null && location.startsWith("https://") && location.length() <= 8192 ? location : null;
+                }
+                if (in == null || status != 200) return null;
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[4096];
                 for (int n; (n = in.read(buf)) > 0;) {

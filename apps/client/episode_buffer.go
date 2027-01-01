@@ -279,7 +279,7 @@ func (b *episodeBuffer) tick(a *app, cur platformVideoState, buffered int, speed
 				b.failed()
 				return
 			}
-			player, err := newPlatformPlayer(a.win, media)
+			player, err := newPlatformPlayer(a.win, media, stage != nil)
 			if err != nil {
 				b.failed()
 				return

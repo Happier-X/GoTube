@@ -278,13 +278,13 @@ func (r *vodResolver) checkGrant(ctx context.Context, p vodProfile) error {
 	return nil
 }
 
-func (r *vodResolver) candidate(ctx context.Context, raw, base string) (*libraryPlayback, error) {
+func (r *vodResolver) candidate(ctx context.Context, api *apiClient, raw, base string) (*libraryPlayback, error) {
 	ep, site := r.ep, r.page.site
 	ep.URL, site.Headers = r.reply.stream(raw, r.headers)
 	if r.download {
 		return vodMedia(site, ep, base)
 	}
-	v, err := vodEpisode(ctx, site, ep, base)
+	v, err := api.vodEpisode(ctx, site, ep, base)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +302,7 @@ func (r *vodResolver) selectQuality(ctx context.Context, p vodProfile, raw, base
 			if err := r.checkGrant(ctx, p); err != nil {
 				return nil, err
 			}
-			return r.candidate(ctx, raw, base)
+			return r.candidate(ctx, p.api, raw, base)
 		}
 	}
 	return nil, errVODParse
@@ -357,7 +357,7 @@ func (r *vodResolver) next(ctx context.Context, p vodProfile, base string, seen 
 		if _, share := parseDriveShare(clean); share || seen[key] {
 			continue
 		}
-		if v, err := r.candidate(ctx, raw, base); err == nil && ctx.Err() == nil {
+		if v, err := r.candidate(ctx, p.api, raw, base); err == nil && ctx.Err() == nil {
 			r.markSelected(raw, seen)
 			return v, nil
 		}

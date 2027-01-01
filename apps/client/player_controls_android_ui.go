@@ -37,6 +37,9 @@ func (chrome androidPlayback) playIntent() *ui.Signal[bool] {
 }
 
 type androidPlayback struct {
+	boxProgress        func()
+	liveFailed         func()
+	boxMedia           bool
 	embeddedCaption    func(int64) string
 	quality            *episodeQuality
 	cinema             *cinemaActions

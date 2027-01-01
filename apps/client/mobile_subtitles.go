@@ -109,6 +109,7 @@ type tvSubtitle struct{ label, url string }
 
 func subtitleTracks(tracks []tvbox.SubtitleTrack) []tvSubtitle {
 	var out []tvSubtitle
+	preferred := false
 	seen := map[string]bool{}
 	for _, track := range tracks {
 		if seen[track.URL] || len(track.URL) > 8192 || !cmsMediaURL(track.URL) {
@@ -122,12 +123,44 @@ func subtitleTracks(tracks []tvbox.SubtitleTrack) []tvSubtitle {
 			name = strconv.Itoa(len(out) + 1)
 		}
 		out = append(out, tvSubtitle{truncateRunes(name, 24), track.URL})
+		lang := strings.ToLower(strings.TrimSpace(track.Lang))
+		if !preferred && (lang == "zh" || strings.HasPrefix(lang, "zh-") || strings.HasPrefix(lang, "zh_") || lang == "chi" || lang == "zho" || strings.Contains(name, "中文") || strings.Contains(name, "简体") || strings.Contains(name, "繁體") || strings.Contains(name, "繁体")) {
+			last := out[len(out)-1]
+			copy(out[1:], out)
+			out[0] = last
+			preferred = true
+		}
 		seen[track.URL] = true
 		if len(out) >= 8 {
 			break
 		}
 	}
 	return out
+}
+
+func autoVODSubtitles(c androidPlayback, tracks []tvSubtitle) {
+	if len(tracks) == 0 || c.subtitles == nil || c.subtitles.Peek() != nil {
+		return
+	}
+	view := ui.Current()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ui.OnCleanup(cancel)
+	go func(track tvSubtitle) {
+		client := newCMSHTTP()
+		defer client.CloseIdleConnections()
+		rows := readTVSubtitles(ctx, client, track)
+		view.Post(func() {
+			defer cancel()
+			applyAutoSubtitle(ctx, c, rows)
+		})
+	}(tracks[0])
+}
+
+func applyAutoSubtitle(ctx context.Context, c androidPlayback, rows []subtitleCue) {
+	// A non-nil empty slice records an explicit choice to disable subtitles.
+	if ctx.Err() == nil && c.subtitles.Peek() == nil && len(rows) > 0 {
+		c.subtitles.Set(rows)
+	}
 }
 
 func readTVSubtitles(ctx context.Context, client *http.Client, track tvSubtitle) []subtitleCue {
@@ -357,7 +390,7 @@ func (a *app) subtitlePanel(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int
 				}
 				delay.Set(0)
 				render.setSubtitle(script)
-				cues.Set(parsed)
+				cues.Set(append([]subtitleCue{}, parsed...))
 			}
 		})
 	}
@@ -477,7 +510,7 @@ func (a *app) subtitlePanel(cues *ui.Signal[[]subtitleCue], delay *ui.Signal[int
 		}
 		subtitleTiming(delay)
 		ui.Show(func() bool { return len(cues.Get()) > 0 }, func() { t.subtitleCopyTools(cues, delay) })
-		ui.Button("关闭字幕").Style(touchStyle).Disabled(t.busy).OnClick(func() { render.setSubtitle(""); cues.Set(nil); delay.Set(0); t.status.Set("") })
+		ui.Button("关闭字幕").Style(touchStyle).Disabled(t.busy).OnClick(func() { render.setSubtitle(""); cues.Set([]subtitleCue{}); delay.Set(0); t.status.Set("") })
 	})
 	if runtime.GOOS == "android" {
 		ui.Button("系统投屏").Style(touchStyle).Disabled(t.busy).OnClick(func() { run("castSettings") })

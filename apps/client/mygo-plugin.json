@@ -4,6 +4,7 @@
     "android": {
       "sources": [
         "MoonAndroidPlugin.kt",
+        "MoonBoxView.kt",
         "MoonSubtitleAudio.java",
         "MoonDriveCompanion.kt",
         "MoonDriveFolders.kt",
@@ -43,6 +44,10 @@
         "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"
       ],
       "dependencies": [
+        "androidx.media3:media3-exoplayer:1.5.1",
+        "androidx.media3:media3-exoplayer-hls:1.5.1",
+        "androidx.media3:media3-exoplayer-dash:1.5.1",
+        "androidx.media3:media3-datasource-okhttp:1.5.1",
         "androidx.webkit:webkit:1.14.0",
         "com.squareup.okhttp3:okhttp:4.12.0",
         "org.mozilla:rhino:1.8.1",

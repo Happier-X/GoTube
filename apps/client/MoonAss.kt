@@ -7,7 +7,6 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
-import android.media.MediaPlayer
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -25,7 +24,7 @@ import kotlin.math.roundToInt
  * A single worker owns libass. Only one sample may be outstanding at a time. */
 internal class MoonAss(
     private val view: TextureView,
-    private val player: MediaPlayer,
+    private val player: MoonDecoder,
     private val report: (Boolean) -> Unit
 ) : Drawable() {
     private val parent = view.parent as ViewGroup

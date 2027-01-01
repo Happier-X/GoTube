@@ -3,14 +3,29 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/videoplayer"
 	"github.com/egoist/mygo/ui"
+	"runtime"
+	"sync"
+	"time"
 )
 
 type platformVideoState = videoplayer.State
 
-type platformPlayer struct{ *videoplayer.Player }
+type nativePlayback interface {
+	ui.NativeWebView
+	Play()
+	Pause()
+	Seek(time.Duration)
+	SetRate(float64)
+	OnState(func(platformVideoState))
+	Destroy()
+}
+
+type platformPlayer struct{ nativePlayback }
 
 func (p *platformPlayer) setCaption(string) {}
 
@@ -21,7 +36,16 @@ func configurePlatform() {}
 
 func platformMediaURLProblem(source, site string) string { return mediaURLProblem(source, site) }
 
-func newPlatformPlayer(win *mygo.Window, source string) (*platformPlayer, error) {
+func newPlatformPlayer(win *mygo.Window, source string, tvbox bool) (*platformPlayer, error) {
+	if tvbox && runtime.GOOS == "android" {
+		v, err := mygo.NewPluginView(win, "moonvideo", map[string]string{"source": source})
+		if err != nil {
+			return nil, err
+		}
+		p := &boxPlayer{PluginView: v}
+		p.off = mygo.Native(moonAndroidPlugin).On("boxState", p.receive)
+		return &platformPlayer{p}, nil
+	}
 	player, err := videoplayer.New(win, source, videoplayer.Options{})
 	if err != nil {
 		return nil, err
@@ -29,4 +53,57 @@ func newPlatformPlayer(win *mygo.Window, source string) (*platformPlayer, error)
 	return &platformPlayer{player}, nil
 }
 
-func (p *platformPlayer) view() ui.NativeWebView { return p.Player }
+func (p *platformPlayer) view() ui.NativeWebView { return p.nativePlayback }
+
+// Media3 shares the existing MyGo control surface. Commands must arrive
+// in order, especially a resume seek followed by play or release.
+type boxPlayer struct {
+	*mygo.PluginView
+	mu        sync.Mutex
+	last      chan struct{}
+	listeners []func(platformVideoState)
+	off       func()
+}
+
+func (p *boxPlayer) receive(b []byte) {
+	var s struct {
+		ID, Width, Height     int
+		Ready, Playing, Ended bool
+		Position, Duration    int64
+		Error                 string
+	}
+	if json.Unmarshal(b, &s) != nil || s.ID != p.ID {
+		return
+	}
+	st := platformVideoState{Ready: s.Ready, Playing: s.Playing, Ended: s.Ended, Width: s.Width, Height: s.Height, Position: time.Duration(s.Position) * time.Millisecond, Duration: time.Duration(s.Duration) * time.Millisecond, Error: s.Error}
+	p.mu.Lock()
+	list := append([]func(platformVideoState){}, p.listeners...)
+	p.mu.Unlock()
+	for _, fn := range list {
+		fn(st)
+	}
+}
+
+func (p *boxPlayer) OnState(fn func(platformVideoState)) {
+	p.mu.Lock()
+	p.listeners = append(p.listeners, fn)
+	p.mu.Unlock()
+}
+func (p *boxPlayer) command(op string, value any) {
+	p.mu.Lock()
+	before, done := p.last, make(chan struct{})
+	p.last = done
+	p.mu.Unlock()
+	go func() {
+		defer close(done)
+		if before != nil {
+			<-before
+		}
+		mygo.Native(moonAndroidPlugin).Call(context.Background(), "boxCommand", map[string]any{"id": p.ID, "op": op, "value": value}, nil)
+	}()
+}
+func (p *boxPlayer) Play()                { p.command("play", true) }
+func (p *boxPlayer) Pause()               { p.command("play", false) }
+func (p *boxPlayer) Seek(d time.Duration) { p.command("seek", d.Milliseconds()) }
+func (p *boxPlayer) SetRate(n float64)    { p.command("rate", n) }
+func (p *boxPlayer) Destroy()             { p.off(); p.command("dispose", nil); p.PluginView.Destroy() }

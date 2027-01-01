@@ -646,7 +646,7 @@ object MoonMediaRelay {
 
     private fun isLoopback(host: String) = host == "localhost" || host == "127.0.0.1" || host == "::1" || host.endsWith(".localhost")
 
-    private fun isPublicHostName(host: String): Boolean =
+    internal fun isPublicHostName(host: String): Boolean =
         host.matches(Regex("^[a-z0-9.-]+\\.[a-z]{2,}$")) && !host.endsWith(".local") && !host.endsWith(".internal") && !host.contains("..")
 
     internal fun isPublicAddress(ip: InetAddress): Boolean {

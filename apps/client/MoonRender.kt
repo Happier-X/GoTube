@@ -1,7 +1,6 @@
 package dev.mygo
 
 import android.app.ActivityManager
-import android.media.MediaPlayer
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -15,7 +14,7 @@ import org.json.JSONObject
 internal class MoonRender(
     val key: Int,
     private val view: TextureView,
-    private val player: MediaPlayer
+    private val player: MoonDecoder
 ) : View.OnAttachStateChangeListener {
     private var upscale: MoonUpscale? = null
     private var subtitles: MoonAss? = null
@@ -108,7 +107,7 @@ internal class MoonRender(
 }
 
 private class MoonUpscale(
-    private val view: TextureView, private val player: MediaPlayer,
+    private val view: TextureView, private val player: MoonDecoder,
     private val width: Int, private val height: Int, private val report: (String) -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())

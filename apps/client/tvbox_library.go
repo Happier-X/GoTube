@@ -56,6 +56,7 @@ type libraryPage struct {
 }
 
 type libraryPlayback struct {
+	nextLine             *liveLine
 	private              *libraryAccess
 	danmaku              string
 	title, media, remote string
@@ -164,6 +165,11 @@ func (a *app) libraryBrowserFor(liveOnly bool, hit *vodFileHit) {
 		if t.busy.Peek() {
 			return
 		}
+		if next.line != nil && a.store.loadSettings().DisableAutoSource {
+			line := *next.line
+			line.remaining = nil
+			next.line = &line
+		}
 		t.status.Set("")
 		t.busy.Set(true)
 		ctx, cancel := context.WithTimeout(t.ctx, 20*time.Second)
@@ -250,6 +256,19 @@ func (a *app) libraryBrowserFor(liveOnly bool, hit *vodFileHit) {
 				}
 				a.defaultPlayer(prefs, video, func() { play.Set(nil) }, func() {
 					chrome := libraryChrome(video.title)
+					chrome.boxMedia = video.live
+					if video.live && video.nextLine != nil && !prefs.DisableAutoSource {
+						chrome.liveFailed = func() {
+							if play.Peek() != video || t.busy.Peek() || t.ctx.Err() != nil || !a.playbackActive() {
+								return
+							}
+							next := *page.Peek()
+							next.line = video.nextLine
+							play.Set(nil)
+							load(next, "")
+							t.status.Set("正在切换到 " + next.line.title)
+						}
+					}
 					selected := ui.NewSignal(video.media)
 					if video.private != nil {
 						a.playPrivateLibrary(video, prefs, chrome)

@@ -25,6 +25,12 @@ import java.util.Calendar
 internal class MoonSpiderService : SpiderServiceBase()
 
 class MoonAndroidPlugin : MyGoPlugin {
+    private val videos = HashMap<Long, MoonBoxView>()
+    init {
+        PluginHost.registerView("moonvideo") { context, id, args ->
+            MoonBoxView(context, id, args.getString("source")).also { videos[id] = it }
+        }
+    }
     private val rooms = MoonRoomHost()
 
     // A single default-network observer per Activity, also across sign-ins.
@@ -379,6 +385,14 @@ class MoonAndroidPlugin : MyGoPlugin {
     }
 
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
+        if (method == "boxCommand") {
+            val id = args.getLong("id")
+            val view = videos[id] ?: return reply.failure(PluginFailure("NoView"))
+            val op = args.getString("op")
+            if (op == "dispose") videos.remove(id)
+            view.command(op, args)
+            return reply.success(null)
+        }
         if (method == "mediaRelay") {
             val raw = args.optString("url", "")
             val hdrs = LinkedHashMap<String, String>()
@@ -453,7 +467,7 @@ class MoonAndroidPlugin : MyGoPlugin {
                 val key = args.optInt("key")
                 if (key > bufferKey) runCatching {
                     val activity = PluginHost.activity as ComponentActivity
-                    if (!args.optBoolean("live")) MoonMediaTracks.watchBuffer(activity.window.decorView) { _, percent ->
+                    if (!args.optBoolean("live")) MoonMediaTracks.watchBuffer(activity.window.decorView) { percent ->
                         PluginHost.emit("moonandroid", "videoBuffer", JSONObject().put("key", key).put("percent", percent))
                     }
                     activeRender.get()?.close()

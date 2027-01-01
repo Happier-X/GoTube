@@ -24,6 +24,7 @@ try {
     Get-Content -Path "windows-player/LICENSE", "windows-player/LICENSE-APACHE-2.0" |
         Set-Content -Encoding utf8 -Path (Join-Path $OutputDirectory "HLS.js-LICENSE.txt")
     Copy-Item -LiteralPath "resources/TVBox-NOTICES.txt" -Destination $OutputDirectory -Force
+    Copy-Item -LiteralPath "windows-player/dash.LICENSE.md","windows-player/dash.mediaplayer.min.js.LICENSE.txt" -Destination $OutputDirectory -Force
     Copy-Item -LiteralPath "WINDOWS.md" -Destination $OutputDirectory -Force
     Write-Output $exe
 } finally {

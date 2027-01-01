@@ -166,6 +166,12 @@ public final class ScriptProbe {
         check("pp".equals(calls.toString()));
         check("".equals(MoonSpiderPlayback.resolve("", () -> "", id -> {throw new AssertionError();})));
         String ctrl = "http://127.0.0.1:9979/proxy?type=dwnz&file_id=a%2Bb";
+        String redirect = new JSONObject().put("url", ctrl).toString();
+        for (String target : new String[]{"https://cdn.example/a.mp4", "http://localhost/private"}) {
+            String resolved = MoonSpiderPlayback.controls(redirect, p ->
+                new Object[]{302, "text/plain", "", java.util.Map.of("location", target)});
+            check((target.startsWith("https://") ? target : ctrl).equals(new JSONObject(resolved).getString("url")));
+        }
         String wrapper = "http://127.0.0.1:10079/p/32/null/262144/" +
             java.util.Base64.getUrlEncoder().encodeToString(ctrl.getBytes(StandardCharsets.UTF_8)) + "/01.mp4";
         String link = "https://cdn.example/01.mp4@Headers={\"Referer\":\"https://pan.example/\"}###TS:0";

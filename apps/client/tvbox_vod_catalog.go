@@ -115,12 +115,19 @@ func vodMedia(site tvbox.Site, ep tvbox.Episode, base string) (*libraryPlayback,
 }
 
 func vodEpisode(ctx context.Context, site tvbox.Site, ep tvbox.Episode, base string) (*libraryPlayback, error) {
+	return (&apiClient{}).vodEpisode(ctx, site, ep, base)
+}
+
+func (api *apiClient) vodEpisode(ctx context.Context, site tvbox.Site, ep tvbox.Episode, base string) (*libraryPlayback, error) {
 	video, err := vodMedia(site, ep, base)
 	if err != nil {
 		return nil, err
 	}
-	if runtime.GOOS == "android" && len(video.headers) > 0 {
-		media, err := (&apiClient{}).preparePlayableMedia(ctx, video.media, video.headers)
+	if runtime.GOOS == "android" && (len(video.headers) > 0 || isPlaylist(video.media)) {
+		if api == nil {
+			api = &apiClient{}
+		}
+		media, err := api.preparePlayableMedia(ctx, video.media, video.headers)
 		if err != nil {
 			return nil, errors.New("无法准备播放，请切换线路")
 		}
@@ -383,6 +390,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 			tryExternal = false
 			t.a.defaultPlayer(launchPrefs, v, func() { video.Set(nil) }, func() {
 				chrome := controls
+				autoVODSubtitles(chrome, v.tracks)
 				chrome.title = v.title
 				line := recovery.current
 				playing := cursor.playing(line)
@@ -413,8 +421,20 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 				}
 				loginRetry := newVODDriveRetry(cursor, resume, loginErr)
 				// Always guard progress and seeks, even with automatic switching off.
-				chrome.recovery = controls.vodRecoveryHooks(func(_ string, eligible bool) {
-					if !eligible || !active() || cast.target.Peek().ControlURL != "" || !canSwitch && loginRetry == nil {
+				progressed := false
+				chrome.boxProgress = func() { progressed = true }
+				chrome.recovery = controls.vodRecoveryHooks(func(reason string, eligible bool) {
+					if !eligible || !active() || cast.target.Peek().ControlURL != "" {
+						return
+					}
+					if progressed && !strings.Contains(reason, "解码器") && recovery.refreshAfterDrop(time.Now()) {
+						video.Set(nil)
+						retryAvailable.Set(true)
+						advance(nil)
+						t.status.Set("播放中断，正在重新获取本集地址…")
+						return
+					}
+					if !canSwitch && loginRetry == nil {
 						return
 					}
 					video.Set(nil)
@@ -624,7 +644,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					var at time.Duration
 					if h, ok := m.history(d.bookmark()); ok && !watchFinished(h) {
 						if saved, ok := restoreVOD(d, h); ok && c == saved {
-							at = max(0, h.Position)
+							at = vodResumePosition(h, runtime.GOOS == "android")
 						}
 					}
 					t.a.playLocal(c, at)

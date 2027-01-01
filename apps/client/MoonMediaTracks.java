@@ -4,6 +4,7 @@ import android.graphics.Bitmap;
 import android.media.MediaPlayer;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.TextureView;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -18,10 +19,13 @@ import java.util.List;
 final class MoonMediaTracks {
     private MoonMediaTracks() {}
 
-    private static void collect(View root, List<PlayerView> players) {
+    private static void collect(View root, List<TextureView> players) {
         if (!root.isShown()) return;
         if (root instanceof PlayerView) {
             PlayerView view = (PlayerView) root;
+            if (view.getReady() && view.getWidth() > 8 * view.getResources().getDisplayMetrics().density) players.add(view);
+        } else if (root instanceof MoonBoxView) {
+            MoonBoxView view = (MoonBoxView) root;
             if (view.getReady() && view.getWidth() > 8 * view.getResources().getDisplayMetrics().density) players.add(view);
         } else if (root instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) root;
@@ -29,16 +33,21 @@ final class MoonMediaTracks {
         }
     }
 
-    private static PlayerView current(View decor) {
-        List<PlayerView> players = new ArrayList<>();
+    private static TextureView current(View decor) {
+        List<TextureView> players = new ArrayList<>();
         collect(decor, players);
         if (players.size() != 1) throw new IllegalStateException("No unique active player");
         return players.get(0);
     }
 
+    private static MoonDecoder decoder(TextureView view) {
+        return view instanceof MoonBoxView ? new MoonDecoder(null, (MoonBoxView)view)
+                : new MoonDecoder(((PlayerView)view).getPlayer(), null);
+    }
+
     static MoonRender bindRenderer(View decor, int key) {
-        PlayerView active = current(decor);
-        return new MoonRender(key, active, active.getPlayer());
+        TextureView active = current(decor);
+        return new MoonRender(key, active, decoder(active));
     }
 
     static View activeVideo(View decor) {
@@ -46,14 +55,14 @@ final class MoonMediaTracks {
     }
 
     static int videoAspect(View decor) {
-        MediaPlayer player = current(decor).getPlayer();
+        MoonDecoder player = decoder(current(decor));
         int w = player.getVideoWidth(), h = player.getVideoHeight();
         if (w <= 0 || h <= 0) throw new IllegalStateException("No video size");
         return Math.max(420, Math.min(2380, (int) (w * 1000L / h)));
     }
 
     static Bitmap captureFrame(View decor) {
-        PlayerView view = current(decor);
+        TextureView view = current(decor);
         int width = view.getWidth(), height = view.getHeight();
         if (!view.isAvailable() || height <= 0) throw new IllegalStateException("No frame");
         // Bound the one-shot readback on high-density displays.
@@ -63,18 +72,25 @@ final class MoonMediaTracks {
         return frame;
     }
 
-    static void watchBuffer(View decor, MediaPlayer.OnBufferingUpdateListener listener) {
-        PlayerView view = current(decor);
+    static void watchBuffer(View decor, java.util.function.IntConsumer listener) {
+        TextureView active = current(decor);
+        if (active instanceof MoonBoxView) {
+            ((MoonBoxView)active).setBuffer(listener);
+            return;
+        }
+        PlayerView view = (PlayerView)active;
         // The stock ticker sleeps when paused. Report the decoder position
         // immediately after seek, including while paused.
         view.getPlayer().setOnSeekCompleteListener(player -> {
             if (view.isShown() && view.getReady()) view.send();
         });
-        view.getPlayer().setOnBufferingUpdateListener(listener);
+        view.getPlayer().setOnBufferingUpdateListener((ignored, percent) -> listener.accept(percent));
     }
 
     static JSONObject audioTracks(View decor, JSONObject selection) throws JSONException {
-        MediaPlayer player = current(decor).getPlayer();
+        TextureView active = current(decor);
+        if (active instanceof MoonBoxView) return ((MoonBoxView)active).audioTracks(selection);
+        MediaPlayer player = ((PlayerView)active).getPlayer();
         int generation = System.identityHashCode(player);
         MediaPlayer.TrackInfo[] tracks = player.getTrackInfo();
         int audio = MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO;

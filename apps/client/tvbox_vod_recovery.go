@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
 )
@@ -19,19 +20,56 @@ type vodLine struct {
 // One session per explicit episode selection. Only one request owns it at a
 // time. Don't persist signed URLs, parser responses or temporary relay URLs.
 type vodRecovery struct {
-	preferred    string
-	state        tvbox.State
-	original     vodHit
-	requested    tvbox.Episode
-	movie        bool
-	auto, search bool
-	hits         []vodHit
-	lines        []vodLine
-	resolver     *vodResolver
-	seen         map[string]bool
-	current      vodLine
-	share        driveShare
-	attempts     int
+	refreshes      []time.Time
+	refreshCurrent bool
+	preferred      string
+	state          tvbox.State
+	original       vodHit
+	requested      tvbox.Episode
+	movie          bool
+	auto, search   bool
+	hits           []vodHit
+	lines          []vodLine
+	resolver       *vodResolver
+	seen           map[string]bool
+	current        vodLine
+	share          driveShare
+	attempts       int
+}
+
+// Bound retries by line, not by the signed URL which changes on every refresh.
+func (r *vodRecovery) refreshAfterDrop(now time.Time) bool {
+	for len(r.refreshes) > 0 && now.Sub(r.refreshes[0]) >= 2*time.Minute {
+		r.refreshes = r.refreshes[1:]
+	}
+	if len(r.refreshes) >= 3 || r.refreshCurrent || r.resolver == nil {
+		return false
+	}
+	r.refreshes = append(r.refreshes, now)
+	r.refreshCurrent = true
+	return true
+}
+
+func (r *vodRecovery) reopen(ctx context.Context, p vodProfile, base string) (*libraryPlayback, error) {
+	line := r.current
+	request, cancel := context.WithTimeout(ctx, androidSourceTimeout)
+	defer cancel()
+	fresh, err := p.episodeResolver(request, line.source.sel.cfg, line.source.page, line.detailID, line.flag, line.ep)
+	if err != nil {
+		return nil, err
+	}
+	fresh.preferred = r.resolver.qualityLabel()
+	// Permit the same URL on a reconnect without resetting cross-line history.
+	seen := map[string]bool{}
+	v, err := fresh.next(request, p, base, seen)
+	if err != nil {
+		return nil, err
+	}
+	for k := range seen {
+		r.seen[k] = true
+	}
+	r.resolver = fresh
+	return v, nil
 }
 
 func vodLabel(ep tvbox.Episode) string {
@@ -197,6 +235,13 @@ func (r *vodRecovery) otherSource(ctx context.Context, p vodProfile) bool {
 }
 
 func (r *vodRecovery) next(ctx context.Context, p vodProfile, base string) (*libraryPlayback, error) {
+	if r.refreshCurrent {
+		r.refreshCurrent = false
+		v, err := r.reopen(ctx, p, base)
+		if err == nil || errors.Is(err, errVODPlugin) || errors.Is(err, errVODChanged) || errors.Is(err, spiderIssue("digest")) {
+			return v, err
+		}
+	}
 	var last error
 	// After a player failure prefer the matching transcode over another
 	// quality from the failed original. A resolver still exhausts its own
@@ -225,6 +270,7 @@ func (r *vodRecovery) next(ctx context.Context, p vodProfile, base string) (*lib
 				continue
 			}
 			r.current = line
+			r.refreshes = nil
 			r.resolver.preferred = r.preferred
 		}
 		video, err := r.resolver.next(ctx, p, base, r.seen)

@@ -17,6 +17,41 @@ const livePlaylist tvbox.RemoteKind = "live-playlist"
 type liveLine struct {
 	title, raw string
 	headers    map[string]string
+	remaining  []liveLine
+}
+
+// Rotate only within the selected channel. Never retry aliases of the same URL.
+func liveRotation(ch tvbox.LiveChannel, start int) *liveLine {
+	var first *liveLine
+	seen := map[string]bool{}
+	for off := range ch.URLs {
+		i := (start + off) % len(ch.URLs)
+		raw := ch.URLs[i]
+		if seen[raw] || !cmsMediaURL(raw) {
+			continue
+		}
+		seen[raw] = true
+		name := ch.Name
+		if len(ch.URLs) > 1 {
+			name = fmt.Sprintf("%s · 线路 %d", name, i+1)
+		}
+		line := liveLine{title: name, raw: raw, headers: ch.Headers}
+		if first == nil {
+			first = &line
+		} else {
+			first.remaining = append(first.remaining, line)
+		}
+	}
+	return first
+}
+
+func (line liveLine) next() *liveLine {
+	if len(line.remaining) == 0 {
+		return nil
+	}
+	next := line.remaining[0]
+	next.remaining = line.remaining[1:]
+	return &next
 }
 
 // A subscription may name depots on other hosts. Scope each configuration
@@ -183,6 +218,19 @@ func publicLiveGroups(groups []tvbox.LiveGroup) ([]tvbox.LiveGroup, error) {
 }
 
 func (line liveLine) play(ctx context.Context) (*libraryPlayback, error) {
+	for current := &line; current != nil; current = current.next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if video, err := current.open(ctx); err == nil {
+			video.nextLine = current.next()
+			return video, nil
+		}
+	}
+	return nil, errCMS
+}
+
+func (line liveLine) open(ctx context.Context) (*libraryPlayback, error) {
 	if !cmsMediaURL(line.raw) {
 		return nil, errCMS
 	}
@@ -211,7 +259,7 @@ func liveDirectory(groups []tvbox.LiveGroup, keyword *ui.Signal[string], busy *u
 				if !matchGroup && !strings.Contains(strings.ToLower(ch.Name), q) {
 					continue
 				}
-				for i, raw := range ch.URLs {
+				for i := range ch.URLs {
 					if count >= maxRows {
 						ui.Button("显示更多").Style(touchStyle).OnClick(func() { limit.Set(limit.Peek() + 50) })
 						return
@@ -224,7 +272,11 @@ func liveDirectory(groups []tvbox.LiveGroup, keyword *ui.Signal[string], busy *u
 					if len(ch.URLs) > 1 {
 						name = fmt.Sprintf("%s · 线路 %d", name, i+1)
 					}
-					ui.Button(name).Style(touchStyle).Disabled(busy).OnClick(func() { play(liveLine{name, raw, ch.Headers}) })
+					ui.Button(name).Style(touchStyle).Disabled(busy).OnClick(func() {
+						if first := liveRotation(ch, i); first != nil {
+							play(*first)
+						}
+					})
 					count++
 				}
 			}

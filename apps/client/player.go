@@ -18,6 +18,9 @@ const moonAndroidPlugin = "moonandroid"
 var androidMediaErrorCode = regexp.MustCompile(`^MediaPlayer error (-?[0-9]{1,10}/-?[0-9]{1,10})$`)
 
 func androidPlaybackFailure(err string) string {
+	if strings.HasPrefix(err, "Media3 ERROR_CODE_DECOD") || err == "Media3 first frame timeout" {
+		return "解码器未能输出画面，请切换画质或线路。"
+	}
 	message := "媒体加载或解码失败。请重试，或在「选集 / 换源」中选择无需额外请求头的 HTTPS 片源。"
 	// Native exception text can include a URL or a signed query string.
 	if match := androidMediaErrorCode.FindStringSubmatch(err); match != nil {
@@ -160,9 +163,13 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		}
 	}
 	if player == nil {
-		player, err = newPlatformPlayer(a.win, episode)
+		player, err = newPlatformPlayer(a.win, episode, chrome.vodSkip != nil || chrome.boxMedia)
 	}
 	if err != nil {
+		if live && chrome.liveFailed != nil {
+			ui.Current().Post(chrome.liveFailed)
+			return
+		}
 		if chrome.recovery != nil {
 			// A retry or quality selection can replace this view before
 			// its queued failure reaches the UI thread.
@@ -418,6 +425,9 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			a.win.Update(func() {
 				if !closed && !state.Peek().Ready && problem.Peek() == "" {
 					problem.Set("等待媒体就绪超时，请重试或换源。")
+					if chrome.liveFailed != nil && eligible() {
+						chrome.liveFailed()
+					}
 				}
 			})
 		})
@@ -491,6 +501,10 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		}
 		previous := state.Peek()
 		state.Set(current)
+		if chrome.liveFailed != nil && (current.Error != "" || current.Ended) && active && wantPlay.Peek() {
+			chrome.liveFailed()
+			return
+		}
 
 		if current.Error != "" {
 			startup.Stop()
@@ -607,6 +621,9 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			if seekComplete {
 				stall.reset(time.Now(), current.Position, buffered())
 			} else if eligible() && current.Playing && stall.advance(time.Now(), current.Position) {
+				if chrome.boxProgress != nil {
+					chrome.boxProgress()
+				}
 				chrome.recovery.advanced()
 				chrome.recovery.quiet()
 			}

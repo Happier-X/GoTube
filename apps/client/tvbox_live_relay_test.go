@@ -16,7 +16,7 @@ func TestLiveRelay(t *testing.T) {
 	const origin = "http://mygo.localhost"
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	v, err := (liveLine{"频道", "https://stream.example/base/a.m3u8", map[string]string{"User-Agent": "Player", "Referer": "https://list.example/", "Origin": "https://list.example", "Authorization": "bad", "Cookie": "bad"}}).play(ctx)
+	v, err := (liveLine{title: "频道", raw: "https://stream.example/base/a.m3u8", headers: map[string]string{"User-Agent": "Player", "Referer": "https://list.example/", "Origin": "https://list.example", "Authorization": "bad", "Cookie": "bad"}}).play(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
