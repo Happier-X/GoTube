@@ -7,6 +7,7 @@ import java.net.UnknownHostException;
 import java.util.List;
 
 import okhttp3.Dns;
+import okhttp3.Call;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -15,6 +16,28 @@ import okhttp3.Response;
 /** Separate from the pinned companion connection. No cookies, tokens or proxies. */
 final class CompanionMedia {
     static final OkHttpClient HTTP = transport(Dns.SYSTEM);
+
+    // A separate TLS pool for the pinned companion only. Public subtitles
+    // still use the ordinary public-only client, without pairing credentials.
+    static Call.Factory relay(CompanionClient paired, String stream) throws Exception {
+        String prefix = stream.substring(0, stream.lastIndexOf('/') + 1);
+        paired.relayAuthorization(prefix, stream);
+        CompanionClient.Identity identity = new CompanionClient.Identity(paired.pin);
+        OkHttpClient host = new OkHttpClient.Builder().proxy(Proxy.NO_PROXY)
+                .sslSocketFactory(identity.context().getSocketFactory(), identity)
+                .hostnameVerifier((name, session) -> name.equals(paired.endpoint.split(":")[0])
+                        && paired.pin.equals(identity.seen))
+                .followRedirects(false).followSslRedirects(false)
+                .addInterceptor(chain -> {
+                    Request req = chain.request();
+                    if (!req.method().equals("GET")) throw new IOException("Invalid relay method");
+                    String auth = paired.relayAuthorization(prefix, req.url().toString());
+                    Request.Builder get = new Request.Builder().url(req.url()).header("Authorization", auth);
+                    if (req.header("Range") != null) get.header("Range", req.header("Range"));
+                    return chain.proceed(get.build());
+                }).build();
+        return request -> (request.url().toString().startsWith(prefix) ? host : HTTP).newCall(request);
+    }
 
     static OkHttpClient transport(Dns resolver) {
         return new OkHttpClient.Builder()

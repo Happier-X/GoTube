@@ -14,8 +14,8 @@ function Invoke-SpiderTool {
     & $Tool @args
     if ($LASTEXITCODE) { throw "$Tool failed with $LASTEXITCODE" }
 }
-Invoke-SpiderTool "$env:JAVA_HOME/bin/javac.exe" -encoding UTF-8 --release 8 -cp "$plat;$kotlinClasses;$javaClasses" -d "$out/classes" "$PSScriptRoot/Probe.java" "$PSScriptRoot/Example.java" "$PSScriptRoot/Init.java"
-Invoke-SpiderTool "$tools/d8.bat" --lib $plat --min-api 29 --classpath $kotlinClasses --output "$out/assets/fixture.jar" "$out/classes/com/github/catvod/spider/Example.class" "$out/classes/com/github/catvod/spider/Init.class"
+Invoke-SpiderTool "$env:JAVA_HOME/bin/javac.exe" -encoding UTF-8 --release 8 -cp "$plat;$kotlinClasses;$javaClasses" -d "$out/classes" "$PSScriptRoot/Probe.java" "$PSScriptRoot/Example.java" "$PSScriptRoot/Init.java" "$PSScriptRoot/Proxy.java"
+Invoke-SpiderTool "$tools/d8.bat" --lib $plat --min-api 29 --classpath $kotlinClasses --output "$out/assets/fixture.jar" "$out/classes/com/github/catvod/spider/Example.class" "$out/classes/com/github/catvod/spider/Init.class" "$out/classes/com/github/catvod/spider/Proxy.class"
 New-Item -Force -ItemType Directory -Path "$out/data/assets" | Out-Null
 [IO.File]::WriteAllText("$out/data/assets/fixture.txt", "1")
 foreach ($suffix in 'guard','so') {

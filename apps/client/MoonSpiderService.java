@@ -189,8 +189,7 @@ abstract class SpiderServiceBase extends Service {
         if (pin == null) {
             if (data.length < 4) throw new Failure("download");
             if (limit == JAR_LIMIT) {
-                if (data[0] != 'P' || data[1] != 'K' || data[2] != 3 || data[3] != 4)
-                    throw new Failure("archive");
+                if (MoonSpiderArchive.start(data) < 0) throw new Failure("archive");
             } else {
                 String start = new String(data, java.nio.charset.StandardCharsets.UTF_8).trim();
                 if (start.isEmpty() || start.startsWith("<") || start.indexOf(0) >= 0)
@@ -537,13 +536,16 @@ abstract class SpiderServiceBase extends Service {
         boolean hasGuard = false, hasNative = false;
         int left = 24 << 20, count = 0;
         Set<String> names = new HashSet<>();
-        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(jar))) {
+        int start = MoonSpiderArchive.start(jar);
+        if (start < 0) throw new Failure("archive");
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(jar, start, jar.length - start))) {
             for (ZipEntry entry; (entry = zip.getNextEntry()) != null; ) {
                 if (++count > 512) throw new IOException();
                 byte[] content = read(zip, left);
                 left -= content.length;
                 String path = entry.getName();
-                if (!names.add(path) || path.startsWith("/") || path.contains("../")) throw new IOException();
+                if (!names.add(path) || path.startsWith("/") || path.contains("../") || path.contains("\\") ||
+                        path.equals("..") || path.endsWith("/..")) throw new IOException();
                 if (!path.matches("classes[0-9]*[.]dex")) {
                     if (path.endsWith(".so")) hasNative = true;
                     if (path.startsWith("assets/") && path.endsWith(".guard")) hasGuard = true;
@@ -651,7 +653,8 @@ abstract class SpiderServiceBase extends Service {
                 String reply = MoonSpiderPlayback.resolve(args.optString("detailId"),
                     () -> spider.playerContent(flag, value, Collections.emptyList()),
                     id -> spider.detailContent(Collections.singletonList(id)));
-                return MoonSpiderPlayback.controls(reply, spider::proxy);
+                return MoonSpiderPlayback.controls(reply, params ->
+                    MoonSpiderPlayback.proxy(spider.getClass().getClassLoader(), spider::proxy, params));
             default: throw new IOException();
         }
     }

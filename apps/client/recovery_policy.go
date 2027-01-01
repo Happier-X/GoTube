@@ -24,6 +24,16 @@ type androidPlaybackStall struct {
 	buffered      int
 	started       bool
 	canReport     bool
+	vod, wasReady bool
+}
+
+// Ready can flicker during a rebuffer. Only the first preparation gets a
+// fresh startup window. A later Ready callback is not playback progress.
+func (s *androidPlaybackStall) ready(now time.Time, position time.Duration, buffered int, seeking bool) {
+	if !s.vod || !s.wasReady && !seeking {
+		s.reset(now, position, buffered)
+	}
+	s.wasReady = true
 }
 
 func (s *androidPlaybackStall) reset(now time.Time, position time.Duration, buffered int) {
@@ -59,6 +69,14 @@ func (s *androidPlaybackStall) check(now time.Time, ready, seeking bool, percent
 	elapsed := now.Sub(s.since)
 	limit, reason := 8*time.Second, "播放进度停滞"
 	switch {
+	case s.vod && seeking:
+		limit, reason = androidSeekLimit, "未能定位到播放进度"
+	case s.vod && s.wasReady && s.started && !ready:
+		reason = "重新缓冲超时"
+	case s.vod && (ready || s.wasReady) && !s.started:
+		// MyDouyin dramaLineWait. The platform players expose the media
+		// clock, but no first-picture callback.
+		limit, reason = 5*time.Second, "媒体就绪后未能起播"
 	case !ready:
 		limit, reason = 9*time.Second, "等待媒体就绪超时"
 	case seeking:
@@ -548,6 +566,20 @@ func androidSeekLanded(position, target time.Duration, resume bool) bool {
 // A deliberate seek, including a restart at zero, takes precedence over
 // the saved position and automatic intro skip when a new player mounts.
 func (c androidPlayback) initialSeek(resume int64, intro, duration time.Duration) (time.Duration, bool) {
+	if c.vodSkip != nil && !c.offline && (c.recovery == nil || c.recovery.pendingSeek == nil) {
+		at := time.Duration(resume) * time.Second
+		if c.quality != nil && c.quality.position > 0 {
+			at = c.quality.position
+		}
+		// tvApplyStart rechecks a saved position against the new cut.
+		if at > 0 && at >= duration-time.Second {
+			at = 0
+		}
+		if at > 0 || duration <= intro+15*time.Second || c.recovery != nil && c.recovery.manualTarget != nil {
+			return at, false
+		}
+		return intro, false
+	}
 	if c.quality != nil && c.quality.position > 0 && (c.recovery == nil || c.recovery.pendingSeek == nil) {
 		// A quality change continues the same viewing session, even if the
 		// viewer has gone back into the intro. Never seek beyond a shorter cut.

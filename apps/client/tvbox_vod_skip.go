@@ -33,6 +33,7 @@ func vodSkipRule(intro, outro string) (tvbox.SkipRule, error) {
 }
 
 type vodPlaybackSkip struct {
+	retry   func()
 	last    videoState
 	hasNext bool
 	seconds int64

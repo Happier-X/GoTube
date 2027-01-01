@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -87,7 +88,7 @@ func TestLiveRelay(t *testing.T) {
 	if len(list) != 6 || list[1] != "#EXT-X-VERSION:4" || list[5] != "blocked" {
 		t.Fatal(list)
 	}
-	init := liveURIAttr.FindStringSubmatch(list[2])
+	init := regexp.MustCompile(`URI="([^"]+)"`).FindStringSubmatch(list[2])
 	if len(init) != 2 || read(init[1], 200, origin) != "init" || read(list[4], 206, origin) != "data" {
 		t.Fatal(list)
 	}

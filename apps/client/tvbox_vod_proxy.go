@@ -73,6 +73,14 @@ func vodHTTP(raw string, media bool) *http.Client {
 	c := newCMSHTTP()
 	direct := c.Transport.(*http.Transport)
 	if media {
+		// Resolve relative playlists from the final URL. Never transfer the
+		// source's headers to another origin through a redirect.
+		c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			if len(via) > 5 || !cmsMediaURL(req.URL.String()) || !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		}
 		c.Timeout = 0
 		direct.ResponseHeaderTimeout = 10 * time.Second
 		direct.TLSHandshakeTimeout = 8 * time.Second

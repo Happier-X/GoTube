@@ -481,6 +481,8 @@ public final class CompanionActivity extends Activity {
         JSONObject episode;
         int index;
         List<JSONObject> choices;
+        List<JSONObject> subtitles;
+        JSONArray visited = new JSONArray();
         long started = SystemClock.elapsedRealtime();
         int resume;
         String quality;
@@ -496,17 +498,56 @@ public final class CompanionActivity extends Activity {
 
         void resolve(boolean manual) {
             episode = series.list.optJSONObject(index);
+            long remaining = 40000 - (SystemClock.elapsedRealtime() - started);
+            if (remaining <= 0) { toast("切换片源超时，请重新选集"); return; }
             JSONObject body = json("site", item.optString("site"), "id", episode.optString("id"),
-                    "flag", episode.optString("flag"));
+                    "flag", episode.optString("flag"), "budgetMS", remaining);
             request(() -> client.post("play", body), response -> {
                 if (paused) return;
                 choices = CompanionClient.streams(response, quality);
+                subtitles = CompanionClient.subtitles(response);
+                if (choices.isEmpty() && response.optBoolean("loginRequired")) {
+                    new AlertDialog.Builder(CompanionActivity.this)
+                            .setTitle(episode.optString("flag") + " · 需要网盘登录")
+                            .setMessage("请在伴侣主机上完成该网盘的登录或扫码授权。完成后可继续播放本集。")
+                            .setPositiveButton("已登录，重试", (dialog, which) -> {
+                                started = SystemClock.elapsedRealtime();
+                                resolve(manual);
+                            }).setNegativeButton("取消", null).show();
+                    return;
+                }
                 if (manual && choices.size() > 1) choose();
                 else attempt();
             });
         }
 
+        void elsewhere(long remaining) {
+            visited.put(item.optString("site"));
+            JSONObject body = json("site", item.optString("site"), "id", episode.optString("id"),
+                    "flag", episode.optString("flag"), "exclude", visited, "budgetMS", remaining);
+            request(() -> client.post("elsewhere", body), data -> {
+                int target = CompanionPlayback.matchedIndex(data, visited);
+                if (target < 0) { toast("未找到其他可用的同集片源"); return; }
+                JSONObject other = data.optJSONObject("item");
+                episodes(other, series.previous, data, data.optString("matchID"));
+                if (paused) return;
+                toast("已切换片源  ·  " + other.optString("source"));
+                int position = resume;
+                if (position == 0 && data.optString("matchID").equals(data.optString("resumeID")))
+                    position = CompanionPlayback.resumeSeconds(data);
+                Playback next = new Playback(new Series(other, series.previous, data), target, position, quality);
+                next.started = started;
+                next.visited = visited;
+                next.resolve(false);
+            });
+        }
+
         void changeLine(boolean manual) {
+            long remaining = 40000 - (SystemClock.elapsedRealtime() - started);
+            if (!manual && lines.isEmpty() && remaining > 0 && visited.length() < 3) {
+                elsewhere(remaining);
+                return;
+            }
             if (lines.isEmpty() || (!manual && SystemClock.elapsedRealtime() - started > 40000)) {
                 toast(manual ? "没有可切换的同集线路" : "播放失败，请尝试其他线路");
                 return;
@@ -542,6 +583,7 @@ public final class CompanionActivity extends Activity {
 
         void choose() {
             if (paused) return;
+            long opened = SystemClock.elapsedRealtime();
             String[] labels = new String[choices.size()];
             for (int i = 0; i < choices.size(); i++) {
                 String name = choices.get(i).optString("name");
@@ -549,17 +591,25 @@ public final class CompanionActivity extends Activity {
             }
             new AlertDialog.Builder(CompanionActivity.this).setTitle("选择画质 · 失败后自动尝试其他地址")
                     .setItems(labels, (dialog, index) -> {
+                        started += SystemClock.elapsedRealtime() - opened;
                         choices.add(0, choices.remove(index));
                         attempt();
                     }).setNegativeButton("取消", null).show();
         }
 
+        JSONObject relayCandidate;
+
         void attempt() {
             if (paused || isFinishing()) return;
+            if (SystemClock.elapsedRealtime() - started >= 40000) {
+                toast("未能在 40 秒内完成播放，请重试");
+                return;
+            }
             if (choices.isEmpty()) { changeLine(false); return; }
             JSONObject row = choices.remove(0);
             quality = row.optString("name");
-            play(row, this);
+            relayCandidate = client.relayAddress(row) == null ? null : row;
+            play(row, this, null);
         }
 
         void failed(CompanionVideo player) {
@@ -569,26 +619,49 @@ public final class CompanionActivity extends Activity {
                 checkpoint();
             }
             releaseVideo(player);
+            if (relayCandidate != null && SystemClock.elapsedRealtime() - started < 40000) {
+                JSONObject row = relayCandidate;
+                relayCandidate = null;
+                String address = client.relayAddress(row);
+                if (address != null) {
+                    toast("正在通过伴侣重试当前画质");
+                    play(row, this, address);
+                    return;
+                }
+            }
             if (!choices.isEmpty()) toast("正在尝试本集其他地址");
             attempt();
         }
     }
 
-    private void play(JSONObject row, Playback playback) {
+    private void play(JSONObject row, Playback playback, String relay) {
+        okhttp3.Call.Factory calls = CompanionMedia.HTTP;
+        if (relay != null) {
+            try { calls = CompanionMedia.relay(client, relay); }
+            catch (Exception unavailable) { playback.attempt(); return; }
+        }
         controls = new MediaController(this);
-        CompanionVideo player = new CompanionVideo(this, controls, CompanionClient.mediaHeaders(row));
+        CompanionVideo player = new CompanionVideo(this, controls, relay == null
+                ? CompanionClient.mediaHeaders(row) : java.util.Collections.emptyMap(), calls);
         video = player;
         playing = playback;
         FrameLayout screen = new FrameLayout(this);
         screen.setBackgroundColor(Color.BLACK);
         screen.addView(player, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        TextView captions = label("", 23);
+        captions.setGravity(Gravity.CENTER);
+        captions.setShadowLayer(5, 2, 2, Color.BLACK);
+        FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        layout.bottomMargin = dp(28);
+        screen.addView(captions, layout);
         column.setVisibility(View.INVISIBLE);
         addContentView(screen, new FrameLayout.LayoutParams(-1, -1));
         player.requestFocus();
         closePlayer = () -> stop(playback, false);
         prepareTimeout = () -> playback.failed(player);
-        ui.postDelayed(prepareTimeout, 30000);
-        player.open(row.optString("url"), () -> {
+        long remaining = 40000 - (SystemClock.elapsedRealtime() - playback.started);
+        ui.postDelayed(prepareTimeout, Math.max(1, Math.min(30000, remaining)));
+        player.open(relay == null ? row.optString("url") : relay, playback.subtitles, captions, () -> {
             if (video != player) return;
             ui.removeCallbacks(prepareTimeout);
             playback.started = 0;

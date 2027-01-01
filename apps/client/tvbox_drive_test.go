@@ -78,6 +78,7 @@ func TestVODDriveRecovery(t *testing.T) {
 	}{
 		{name: "CMS", input: share}, {name: "CMS backup", input: share, backup: true},
 		{name: "T4", input: "id", t4: true}, {name: "T4 mixed", input: "id", t4: true, candidate: true},
+		{name: "T4 mixed parser", input: "id", t4: true, candidate: true, parser: true},
 		{name: "parser", input: "https://page.example/watch", parser: true},
 		{name: "parser backup", input: "https://page.example/watch", parser: true, backup: true},
 	} {
@@ -89,12 +90,21 @@ func TestVODDriveRecovery(t *testing.T) {
 					t.Fatal("share submitted to parser")
 				}
 				if tc.t4 && req.URL.Host == "t4.example" {
+					if tc.parser {
+						return `{"parse":1,"url":["` + share + `",{"name":"HD","url":"https://page.example/watch"}]}`
+					}
 					if tc.candidate {
 						return `{"url":["` + share + `","` + direct + `"]}`
 					}
 					return `{"data":{"jx":1,"url":"` + share + `"}}`
 				}
 				if tc.parser && req.URL.Host == "parse.example" {
+					if tc.t4 {
+						if req.URL.Query().Get("url") != "https://page.example/watch" {
+							t.Fatal("wrong parser input")
+						}
+						return `{"url":"` + direct + `"}`
+					}
 					return `{"data":{"url":"` + share + `"}}`
 				}
 				t.Fatal(req.URL.Host)
@@ -124,7 +134,14 @@ func TestVODDriveRecovery(t *testing.T) {
 			if video != nil || !errors.As(err, &fallback) || fallback.link != "https://pan.quark.cn/s/shareID?pwd=abcd" || strings.Contains(err.Error(), "shareID") || strings.Contains(err.Error(), "abcd") {
 				t.Fatal(err)
 			}
-			if (tc.parser || tc.t4) && calls != 1 || !tc.parser && !tc.t4 && calls != 0 {
+			wantCalls := 0
+			if tc.t4 {
+				wantCalls++
+			}
+			if tc.parser {
+				wantCalls++
+			}
+			if calls != wantCalls {
 				t.Fatal(calls)
 			}
 		})

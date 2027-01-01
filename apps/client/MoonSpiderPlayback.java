@@ -2,8 +2,12 @@ package dev.mygo;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HashMap;
@@ -32,7 +36,8 @@ final class MoonSpiderPlayback {
     // PG's dwnz response is text, not a media stream. Resolve it inside the
     // same isolated playerContent call, never by dialing a plugin-supplied port.
     static String controls(String reply, Function<Map<String,String>, Object[]> proxy) {
-        if (empty(reply) || !reply.contains("127.0.0.1") && !reply.contains("localhost")) return reply;
+        if (empty(reply) || !reply.contains("127.0.0.1") && !reply.contains("localhost") &&
+                !reply.toLowerCase(java.util.Locale.ROOT).contains("proxy:")) return reply;
         try {
             JSONObject root = new JSONObject(reply);
             JSONObject body = root.has("url") ? root : root.optJSONObject("data");
@@ -45,7 +50,7 @@ final class MoonSpiderPlayback {
                 JSONObject row = entry instanceof JSONObject ? (JSONObject) entry : null;
                 Object value = row == null ? entry : row.opt("url");
                 if (!(value instanceof String)) continue;
-                Map<String,String> params = controlParams((String) value, true);
+                Map<String,String> params = controlParams(((String) value).trim(), true);
                 if (params == null) continue;
                 calls++;
                 String target = directLink(proxy, params);
@@ -67,11 +72,16 @@ final class MoonSpiderPlayback {
     }
 
     private static Map<String,String> controlParams(String raw, boolean allowWrapper) {
+        // CatVod also emits proxy://do=... and proxy://?do=... without a port.
+        if (raw.regionMatches(true, 0, "proxy://", 0, 8)) {
+            raw = "http://127.0.0.1/proxy?" + raw.substring(raw.startsWith("?", 8) ? 9 : 8);
+        }
         if (raw.length() > 16384 || !raw.startsWith("http://")) return null;
         try {
             // The CatVod ABI uses -1 until a provider assigns a proxy port.
             URI uri = URI.create(raw.replace("127.0.0.1:-1/", "127.0.0.1/"));
-            if (uri.getUserInfo() != null || !("127.0.0.1".equals(uri.getHost()) || "localhost".equals(uri.getHost()))) return null;
+            if (uri.getUserInfo() != null || uri.getRawFragment() != null ||
+                    !("127.0.0.1".equals(uri.getHost()) || "localhost".equals(uri.getHost()))) return null;
             String path = uri.getRawPath(), query = uri.getRawQuery();
             boolean wrapped = allowWrapper && (uri.getPort() == 10078 || uri.getPort() == 10079);
             if (wrapped && path.startsWith("/p/")) {
@@ -85,11 +95,27 @@ final class MoonSpiderPlayback {
             Map<String,String> params = new HashMap<>();
             for (String field : query.split("&")) {
                 String[] pair = field.split("=", 2);
-                if (pair.length == 2) params.put(decode(pair[0]), decode(pair[1]));
+                if (pair.length == 2 && params.put(decode(pair[0]), decode(pair[1])) != null) return null;
             }
             if (wrapped && path.startsWith("/dovi/")) return controlParams(params.getOrDefault("u", ""), false);
             return "dwnz".equalsIgnoreCase(params.get("type")) ? params : null;
         } catch (Exception malformed) { return null; }
+    }
+
+    // LocalSpider.serve (MyDouyin 224818d0): some providers only implement
+    // the JAR's static Proxy. Never consult a different loader or open a port.
+    static Object[] proxy(ClassLoader loader, Function<Map<String,String>,Object[]> instance,
+                          Map<String,String> params) {
+        Object[] result = instance.apply(new HashMap<>(params));
+        if (result != null) return result;
+        try {
+            Class<?> type = loader.loadClass("com.github.catvod.spider.Proxy");
+            if (type.getClassLoader() != loader) return null;
+            Method method = type.getMethod("proxy", Map.class);
+            if (!Modifier.isStatic(method.getModifiers())) return null;
+            Object response = method.invoke(null, params);
+            return response instanceof Object[] ? (Object[]) response : null;
+        } catch (ReflectiveOperationException | LinkageError unsupported) { return null; }
     }
 
     private static String directLink(Function<Map<String,String>, Object[]> proxy, Map<String,String> params) {
@@ -108,5 +134,34 @@ final class MoonSpiderPlayback {
                 return text.startsWith("https://") ? text : null;
             }
         } catch (Exception | LinkageError unsupported) { return null; }
+    }
+}
+
+// Adapted from MyDouyin 224818d0 SpiderJar.unwrap (Apache-2.0, internal/mytv/NOTICE).
+// The digest covers the original download. ZipInputStream only needs the first
+// local header, so neither the pinned bytes nor directory offsets are rewritten.
+final class MoonSpiderArchive {
+    static int start(byte[] raw) {
+        ByteBuffer b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        int end = raw.length - 22;
+        int limit = Math.max(0, end - 65535);
+        while (end >= limit && (b.getInt(end) != 0x06054b50 ||
+                end + 22 + Short.toUnsignedInt(b.getShort(end + 20)) != raw.length)) end--;
+        if (end < limit || b.getInt(end + 4) != 0) return -1;
+        int count = Short.toUnsignedInt(b.getShort(end + 10));
+        int size = b.getInt(end + 12), offset = b.getInt(end + 16);
+        if (count < 1 || count > 512 || count != b.getShort(end + 8) ||
+                size < 46 || size > end || offset < 0 || offset > end - size) return -1;
+        int directory = end - size, shift = directory - offset;
+        int pos = directory, first = directory;
+        for (int i = 0; i < count; i++) {
+            if (pos > end - 46 || b.getInt(pos) != 0x02014b50) return -1;
+            int local = b.getInt(pos + 42);
+            if (local < 0 || local > offset - 30 || b.getInt(local + shift) != 0x04034b50) return -1;
+            first = Math.min(first, local + shift);
+            pos += 46 + Short.toUnsignedInt(b.getShort(pos + 28)) +
+                    Short.toUnsignedInt(b.getShort(pos + 30)) + Short.toUnsignedInt(b.getShort(pos + 32));
+        }
+        return pos == end ? first : -1;
     }
 }

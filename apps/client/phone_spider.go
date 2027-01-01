@@ -924,6 +924,17 @@ func decodePlayback(data []byte) (playbackReply, bool) {
 		reply.labels = make(map[string]string)
 		reply.perStream = make(map[string]map[string]string)
 		reply.urls = labeledPlaybackURLs(root.URL, reply.labels, reply.perStream)
+		// Parsers take a single input. Keep a leading drive page for manual
+		// recovery, without making it hide the actual parser input or passing
+		// its extraction code to the parser. The decoder keeps at most one.
+		if reply.needsParse && len(reply.urls) > 1 {
+			first := reply.urls[0]
+			clean, _ := playbackAddress(first)
+			if _, share := parseDriveShare(clean); share {
+				copy(reply.urls, reply.urls[1:])
+				reply.urls[len(reply.urls)-1] = first
+			}
+		}
 	}
 	return reply, len(reply.urls) > 0
 }

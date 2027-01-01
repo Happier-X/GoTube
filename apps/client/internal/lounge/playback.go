@@ -143,6 +143,7 @@ func linkRoutes(eps []episode, routes []tvbox.PlayRoute) {
 			if counts[match{ep.Route, k}] == 1 {
 				keys[i] = k
 				movies[i] = len(routes[ep.Route-1].Episodes) == 1 && movieLabel.MatchString(k)
+				eps[i].matchKey, eps[i].movie = k, movies[i]
 			}
 		}
 		st, ok := directStream(ep.value, "", nil)

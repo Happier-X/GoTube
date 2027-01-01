@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,66 @@ import (
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestVODDriveRefreshAfterLogin(t *testing.T) {
+	ctx := t.Context()
+	p := testVOD(t, nil)
+	c := newAPIClient("https://site.example", "test")
+	p.api = c
+	c.direct = newDirectCatalog()
+	source := cmsSite{Key: "tb_jar_12345678901234567890", Plugin: &phoneSpider{SiteKey: "box", Spider: "Example", Jar: "https://p.example/j.jar", SHA256: strings.Repeat("a", 64)}}
+	c.installPlanLocked(cmsPlan{Version: 1, Sources: []cmsSite{source}})
+	sel := openVODFixture(t, p, `{"spider":"https://p.example/j.jar","sites":[{"key":"box","type":3,"api":"csp_Example"}]}`)
+	line := "第1集$old1#第2集$old2"
+	c.direct.runSpider = func(ctx context.Context, _ phoneSpider, op, value, flag string) (string, error) {
+		if op == "detail" && value == "7" {
+			return `{"vod_id":"7","vod_name":"剧","vod_play_from":"夸克","vod_play_url":"` + line + `"}`, nil
+		}
+		if op != "play" || flag != "夸克" || ctx.Value(spiderDetailIDKey{}) != "7" {
+			t.Fatal(op, value, flag)
+		}
+		switch value {
+		case "old2":
+			return `{"url":"https://pan.quark.cn/s/test"}`, nil
+		case "new2":
+			return `{"url":"https://cdn.example/two.mp4"}`, nil
+		}
+		t.Fatal(value)
+		return "", errSpider
+	}
+	d, err := p.film(ctx, vodHit{source: vodSource{sel, vodPage{site: sel.cfg.Sites[0]}}, item: searchResult{ID: "7"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := vodCursor{d, 0, 1}
+	resolve := func(v vodCursor) (*libraryPlayback, error) {
+		return newVODPrimary(v.film, v.line().Flag, v.episode()).next(ctx, p, c.base)
+	}
+	_, err = resolve(original)
+	req := newVODDriveRetry(original, 47, err)
+	if req == nil || !req.share {
+		t.Fatal(err)
+	}
+	line = "第2集$new2#第1集$new1"
+	next, err := req.refresh(ctx, p)
+	if err != nil || next.index != 0 || next.episode().URL != "new2" || original.episode().URL != "old2" {
+		t.Fatal(err, next)
+	}
+	if v, err := resolve(next); err != nil || v.media != "https://cdn.example/two.mp4" {
+		t.Fatal(err, v)
+	}
+	line = "第2集$a#第2集$b"
+	if _, err := req.refresh(ctx, p); !errors.Is(err, errVODDriveEpisode) {
+		t.Fatal(err)
+	}
+	changed := *source.Plugin
+	changed.SHA256 = strings.Repeat("b", 64)
+	source.Plugin = &changed
+	c.installPlanLocked(cmsPlan{Version: 1, Sources: []cmsSite{source}})
+	if _, err := req.refresh(ctx, p); !errors.Is(err, errVODChanged) {
+		t.Fatal(err)
+	}
+}
 
 func TestVODDriveLoginTarget(t *testing.T) {
 	c := vodCursor{watchFilm(), 0, 1}

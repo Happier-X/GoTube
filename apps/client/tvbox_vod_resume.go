@@ -7,6 +7,22 @@ import (
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
 )
 
+// MyDouyin 224818d0 tv_player.go (ended, tvSeek) and app.go (seekRunsOut).
+// Some decoders loop the final frames instead of emitting EOF.
+func vodAtEnd(v platformVideoState) bool {
+	return v.Ready && v.Playing && !v.Ended && v.Duration > 2*time.Second && v.Position >= v.Duration-300*time.Millisecond
+}
+
+func vodSeekTarget(v platformVideoState, to time.Duration, playing bool) (time.Duration, bool) {
+	if playing && v.Duration > 2*time.Second && to > v.Position && to >= v.Duration-time.Second {
+		return v.Duration, true
+	}
+	if v.Duration > time.Second {
+		to = min(to, v.Duration-time.Second)
+	}
+	return max(0, to), false
+}
+
 // A cursor belongs to the selected film even when an automatic retry plays
 // a different subscription. Only an exact episode match can move it to another route.
 type vodCursor struct {

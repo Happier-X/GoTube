@@ -41,6 +41,7 @@ type Server struct {
 	stop              context.CancelFunc
 	catalog           *Catalog
 	slots             chan struct{}
+	mediaSlots        chan struct{}
 	mu                sync.Mutex
 	file              string
 	devices           map[string]Device
@@ -89,7 +90,7 @@ func Start(dir, addr string, catalog *Catalog) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{catalog: catalog, slots: make(chan struct{}, 6), Fingerprint: fmt.Sprintf("%X", sha256.Sum256(cert.Certificate[0])),
+	s := &Server{catalog: catalog, slots: make(chan struct{}, 6), mediaSlots: make(chan struct{}, 8), Fingerprint: fmt.Sprintf("%X", sha256.Sum256(cert.Certificate[0])),
 		file: filepath.Join(dir, "devices.json"), devices: map[string]Device{}}
 	if b, err := os.ReadFile(s.file); err == nil {
 		if json.Unmarshal(b, &s.devices) != nil || s.devices == nil {
@@ -117,6 +118,7 @@ func Start(dir, addr string, catalog *Catalog) (*Server, error) {
 func (s *Server) Close() {
 	s.stop()
 	_ = s.http.Close()
+	s.catalog.closeMedia()
 	_ = s.catalog.Watch.Flush()
 }
 
@@ -184,6 +186,9 @@ func (s *Server) Revoke(id string) error {
 		return err
 	}
 	s.catalog.mu.Lock()
+	if session := s.catalog.lists[id]; session != nil {
+		session.stopRelay()
+	}
 	delete(s.catalog.lists, id)
 	s.catalog.mu.Unlock()
 	return nil
@@ -228,7 +233,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fail := func(code int) { w.WriteHeader(code); _, _ = io.WriteString(w, "{}") }
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	ip := net.ParseIP(host)
-	if r.Method != "POST" || r.TLS == nil || r.Header.Get("Origin") != "" || (!ip.IsLoopback() && !ip.IsPrivate()) {
+	if r.TLS == nil || r.Header.Get("Origin") != "" || (!ip.IsLoopback() && !ip.IsPrivate()) {
+		fail(403)
+		return
+	}
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, mediaPath) {
+		s.serveMedia(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
 		fail(403)
 		return
 	}

@@ -45,6 +45,18 @@ public final class CompanionClientTest {
         check(CompanionPlayback.adjacent(list, 1, 1) < 0, "missing episode");
         check(CompanionPlayback.adjacent(list, 2, 1) < 0, "same flag different route");
         check(CompanionPlayback.adjacent(list, 4, 1) < 0, "last episode");
+        org.json.JSONArray visited = new org.json.JSONArray().put("origin");
+        JSONObject other = new JSONObject().put("site", "target").put("id", "film");
+        JSONObject detail = new JSONObject().put("episodes", list).put("item", other).put("matchID", "id3");
+        check(CompanionPlayback.matchedIndex(detail, visited) == 3, "target episode by issued ID");
+        check(CompanionPlayback.matchedIndex(detail, visited.put("target")) == -1, "site loop");
+        check(CompanionPlayback.matchedIndex(detail.put("matchID", "bad"), new org.json.JSONArray()) == -1, "unknown episode");
+        JSONObject sub = new JSONObject().put("url", "https://cdn.example/sub.srt").put("format", "srt");
+        org.json.JSONArray subs = new org.json.JSONArray().put(sub).put(sub)
+                .put(new JSONObject().put("url", "https://tv.local/sub.ass").put("format", "ass"))
+                .put(new JSONObject().put("url", "https://cdn.example/b.vtt").put("format", "vtt").put("headers", new JSONObject()))
+                .put(new JSONObject().put("url", "https://cdn.example/a.zip").put("format", "zip"));
+        check(CompanionClient.subtitles(new JSONObject().put("subtitles", subs)).size() == 1, "public subtitle tracks");
         check(CompanionPlayback.resumeIndex(list, new JSONObject().put("resumeID","id1"), null) == 1, "exact resume");
         check(CompanionPlayback.resumeIndex(list, new JSONObject(), new JSONObject().put("episode","Episode")) == -1, "ambiguous resume");
         check(CompanionPlayback.startSeconds(8, 15, 100) == 8, "progress wins");

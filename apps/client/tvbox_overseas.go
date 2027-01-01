@@ -4,7 +4,7 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -13,19 +13,34 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *app) playVODMedia(v *libraryPlayback, raw string, at int64, p settings, pick func(), chrome androidPlayback, save func(videoState)) {
-	proxy := vodProxyURL(p.VODProxy) != nil
-	if proxy && v.remote != "" {
-		raw = v.remote
+// Use the seekable relay for progressive files on both platforms. Preserve
+// the Android playlist relay (including its ad settings) and selected variants.
+func vodRelaySource(v *libraryPlayback, raw string, proxy bool) string {
+	if raw == v.media && v.remote != "" {
+		if u, err := url.Parse(v.remote); err == nil && (proxy || isDirectVideoFile(u.Path)) {
+			raw = v.remote
+		}
 	}
-	if len(v.headers) == 0 && proxy && mkvCandidate(raw) {
-		a.mkvPlayerWithClient(raw, at, p, pick, chrome, save, func() *http.Client { return vodHTTP(p.VODProxy, true) })
+	if !cmsMediaURL(raw) {
+		return ""
+	}
+	u, _ := url.Parse(raw)
+	if proxy || len(v.headers) > 0 || isDirectVideoFile(u.Path) {
+		return raw
+	}
+	return ""
+}
+
+func (a *app) playVODMedia(v *libraryPlayback, raw string, at int64, p settings, pick func(), chrome androidPlayback, save func(videoState)) {
+	// Keep the preloaded decoder when the URL and its transport still match.
+	if prepared := chrome.prepared; prepared != nil && prepared.media == raw && prepared.player != nil && vodProxyURL(p.VODProxy) == nil && len(v.headers) == 0 {
+		a.playVideoWithSettings(raw, at, p, false, pick, chrome, save)
 		return
 	}
-	if cmsMediaURL(raw) && (proxy || len(v.headers) > 0) {
+	if source := vodRelaySource(v, raw, vodProxyURL(p.VODProxy) != nil); source != "" && platformMediaURLProblem(source, a.api.base) == "" {
 		current := *v
-		current.media = raw
-		a.playHeaderMediaAt(&current, p, chrome, at, save)
+		current.media = source
+		a.playHeaderMediaAt(&current, p, chrome, at, pick, save)
 		return
 	}
 	a.playVideoWithSettings(raw, at, p, false, pick, chrome, save)

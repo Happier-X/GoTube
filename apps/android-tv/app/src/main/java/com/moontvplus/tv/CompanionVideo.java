@@ -4,6 +4,14 @@ import android.content.Context;
 import android.view.KeyEvent;
 import android.view.SurfaceView;
 import android.widget.MediaController;
+import android.widget.TextView;
+import android.net.Uri;
+import androidx.media3.common.C;
+import androidx.media3.common.text.Cue;
+import androidx.media3.common.text.CueGroup;
+import org.json.JSONObject;
+import java.util.ArrayList;
+import java.util.List;
 
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.MediaItem;
@@ -23,10 +31,10 @@ final class CompanionVideo extends SurfaceView implements MediaController.MediaP
     private final MediaController controls;
     private float aspect;
 
-    CompanionVideo(Context context, MediaController controls, Map<String, String> headers) {
+    CompanionVideo(Context context, MediaController controls, Map<String, String> headers, okhttp3.Call.Factory calls) {
         super(context);
         this.controls = controls;
-        OkHttpDataSource.Factory source = new OkHttpDataSource.Factory(CompanionMedia.HTTP)
+        OkHttpDataSource.Factory source = new OkHttpDataSource.Factory(calls)
                 .setDefaultRequestProperties(headers);
         player = new ExoPlayer.Builder(context, new DefaultMediaSourceFactory(source)).build();
         player.setAudioAttributes(AudioAttributes.DEFAULT, true);
@@ -39,9 +47,35 @@ final class CompanionVideo extends SurfaceView implements MediaController.MediaP
         setOnClickListener(view -> controls.show());
     }
 
-    void open(String url, Runnable prepared, Runnable completed, Runnable failed) {
+    private static String subtitleMime(String format) {
+        switch (format) {
+            case "srt": return MimeTypes.APPLICATION_SUBRIP;
+            case "ssa": case "ass": return MimeTypes.TEXT_SSA;
+            default: return MimeTypes.TEXT_VTT;
+        }
+    }
+
+    void open(String url, List<JSONObject> tracks, TextView captions, Runnable prepared, Runnable completed, Runnable failed) {
+        List<MediaItem.SubtitleConfiguration> configs = new ArrayList<>();
+        for (JSONObject track : tracks) {
+            configs.add(new MediaItem.SubtitleConfiguration.Builder(Uri.parse(track.optString("url")))
+                    .setMimeType(subtitleMime(track.optString("format")))
+                    .setLabel(track.optString("name")).setLanguage(track.optString("lang"))
+                    .setSelectionFlags(configs.isEmpty() ? C.SELECTION_FLAG_DEFAULT : 0).build());
+        }
+        MediaItem.Builder media = new MediaItem.Builder().setUri(url).setSubtitleConfigurations(configs);
         player.addListener(new Player.Listener() {
             boolean ready, triedHls;
+
+            @Override public void onCues(CueGroup group) {
+                StringBuilder text = new StringBuilder();
+                for (Cue cue : group.cues) {
+                    if (cue.text == null) continue;
+                    if (text.length() > 0) text.append('\n');
+                    text.append(cue.text);
+                }
+                captions.setText(text);
+            }
 
             @Override public void onVideoSizeChanged(VideoSize size) {
                 if (size.width > 0 && size.height > 0) {
@@ -61,13 +95,19 @@ final class CompanionVideo extends SurfaceView implements MediaController.MediaP
                 // A signed playlist URL may have no .m3u8 suffix.
                 if (!ready && !triedHls && error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) {
                     triedHls = true;
-                    player.setMediaItem(new MediaItem.Builder().setUri(url).setMimeType(MimeTypes.APPLICATION_M3U8).build());
+                    player.setMediaItem(media.setMimeType(MimeTypes.APPLICATION_M3U8).build());
+                    player.prepare();
+                } else if (!configs.isEmpty()) {
+                    // A broken sidecar must not force a site switch.
+                    configs.clear();
+                    captions.setText("");
+                    player.setMediaItem(media.setSubtitleConfigurations(configs).build(), false);
                     player.prepare();
                 } else failed.run();
             }
         });
         try {
-            player.setMediaItem(MediaItem.fromUri(url));
+            player.setMediaItem(media.build());
             player.prepare();
         } catch (IllegalArgumentException | IllegalStateException | UnsupportedOperationException unsupported) {
             // A source such as DASH may require a module absent from this TV build.

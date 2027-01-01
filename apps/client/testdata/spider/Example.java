@@ -53,6 +53,7 @@ public class Example extends Spider {
         return "detail-" + ids.get(0);
     }
     @Override public String playerContent(String flag, String id, List<String> vip) {
+        if ("control".equals(id)) return "{\"url\":\"proxy://type=dwnz&id=A%2BB\"}";
         return "play-" + flag + "-" + id;
     }
 }

@@ -80,7 +80,45 @@ public final class ScriptProbe {
         return reply.getJSONArray("list").getJSONObject(0);
     }
     private static void check(boolean ok) { if (!ok) throw new AssertionError(); }
+    private static void archiveProbe() throws Exception {
+        var bytes = new java.io.ByteArrayOutputStream();
+        try (var zip = new java.util.zip.ZipOutputStream(bytes)) {
+            zip.setComment("fixture");
+            for (String name : new String[]{"classes.dex", "assets/a"}) {
+                zip.putNextEntry(new java.util.zip.ZipEntry(name));
+                zip.write(1);
+                zip.closeEntry();
+            }
+        }
+        byte[] jar = bytes.toByteArray();
+        check(MoonSpiderArchive.start(jar) == 0);
+        byte[] wrapped = new byte[13 + jar.length];
+        System.arraycopy(jar, 0, wrapped, 13, jar.length);
+        check(MoonSpiderArchive.start(wrapped) == 13);
+        var b = java.nio.ByteBuffer.wrap(wrapped).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        int end = wrapped.length - 22 - "fixture".length();
+        int directory = end - b.getInt(end + 12);
+        b.putInt(end + 16, directory);
+        for (int pos = directory; pos < end; pos += 46 + b.getShort(pos + 28)) {
+            b.putInt(pos + 42, 13 + b.getInt(pos + 42));
+        }
+        check(MoonSpiderArchive.start(wrapped) == 13);
+        b.putInt(directory + 42, Integer.MAX_VALUE);
+        check(MoonSpiderArchive.start(wrapped) == -1 && MoonSpiderArchive.start(new byte[4]) == -1);
+    }
+
     public static void main(String[] args) throws Exception {
+        archiveProbe();
+        // Compile testdata/spider/Proxy.java alongside this probe for this case.
+        if (args.length > 0 && "static-proxy".equals(args[0])) {
+            String control = new JSONObject().put("url", "proxy://type=dwnz&id=A%2BB").toString();
+            String resolved = MoonSpiderPlayback.controls(control, params ->
+                MoonSpiderPlayback.proxy(ScriptProbe.class.getClassLoader(), copy -> {
+                    copy.clear();
+                    return null;
+                }, params));
+            check("https://cdn.example/video.mp4".equals(new JSONObject(resolved).getString("url")));
+        }
         sessionProbe();
         driveProbe();
         String config = "module.exports={action:function(v){return {type:'menu',option:[{name:'网盘设置',action:v}]}}}";
@@ -119,7 +157,16 @@ public final class ScriptProbe {
         }));
         org.json.JSONArray streams = played.getJSONObject("data").getJSONArray("url");
         check(link.equals(streams.getString(1)) && link.equals(streams.getJSONObject(2).getString("url")));
-        for (String url : new String[]{"https://other.example/proxy?type=dwnz", "http://127.0.0.1:9979/proxy?type=other"}) {
+        for (String prefix : new String[]{"proxy://", "PROXY://?"}) {
+            String original = new JSONObject().put("url", prefix + "type=dwnz&file_id=a%2Bb").toString();
+            String resolved = MoonSpiderPlayback.controls(original, params -> {
+                check("a+b".equals(params.get("file_id")));
+                return new Object[]{200,"text/plain",new java.io.ByteArrayInputStream(link.getBytes(StandardCharsets.UTF_8))};
+            });
+            check(link.equals(new JSONObject(resolved).getString("url")));
+        }
+        for (String url : new String[]{"https://other.example/proxy?type=dwnz", "http://127.0.0.1:9979/proxy?type=other",
+                "proxy://type=other", "proxy://type=other&type=dwnz", "proxy://type=dwnz#x"}) {
             String original = new JSONObject().put("url",url).toString();
             check(original.equals(MoonSpiderPlayback.controls(original, params -> {throw new AssertionError();})));
         }

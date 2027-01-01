@@ -22,7 +22,9 @@ public class Probe extends Instrumentation {
                 byte[] buf = new byte[8192];
                 for (int n; (n = in.read(buf)) != -1;) bytes.write(buf,0,n);
             }
-            byte[] jar = bytes.toByteArray();
+            // Keep the original ZIP offsets and pin the entire prefixed file.
+            byte[] jar = new byte[bytes.size() + 13];
+            System.arraycopy(bytes.toByteArray(), 0, jar, 13, bytes.size());
             StringBuilder pin = new StringBuilder();
             for (byte b : MessageDigest.getInstance("SHA-256").digest(jar))
                 pin.append(String.format("%02x", b & 255));
@@ -41,6 +43,7 @@ public class Probe extends Instrumentation {
                 SpiderServiceBase.run(getTargetContext(),late,(raw,issue) -> expired.complete(issue));
                 if (!"busy".equals(expired.get(5,TimeUnit.SECONDS))) throw new AssertionError("expired task started");
                 check(plugin,"search","film","search-ok");
+                check(plugin,"play","control",new JSONObject().put("url","https://cdn.example/video.mp4").toString());
                 JSONObject deferred = new JSONObject(plugin.toString()).put("devicePin",true).put("sha256","");
                 check(deferred,"search","film","issue:digest");
                 String site = "https://owner.invalid";

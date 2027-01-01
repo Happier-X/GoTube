@@ -8,6 +8,24 @@ import java.util.HashSet;
 
 /** Decisions shared by the remote controls, automatic advance and resume UI. */
 final class CompanionPlayback {
+    static int matchedIndex(JSONObject data, JSONArray visited) {
+        JSONObject item = data.optJSONObject("item");
+        JSONArray rows = data.optJSONArray("episodes");
+        String id = data.optString("matchID");
+        if (item == null || rows == null || id.isEmpty() || item.optString("site").isEmpty()
+                || item.optString("id").isEmpty()) return -1;
+        for (int i = 0; i < visited.length(); i++)
+            if (item.optString("site").equals(visited.optString(i))) return -1;
+        int match = -1;
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null || !id.equals(row.optString("id"))) continue;
+            if (match >= 0) return -1;
+            match = i;
+        }
+        return match;
+    }
+
     static int adjacent(JSONArray list, int index, int direction) {
         JSONObject from = list.optJSONObject(index);
         JSONObject to = list.optJSONObject(index + direction);

@@ -174,6 +174,7 @@ func (c *androidPlayback) vodRecoveryHooks(fail func(string, bool)) *androidReco
 	h := &androidRecoveryHooks{warm: func() {}, quiet: func() {}, watch: func(time.Time) {}, fail: fail}
 	if old := c.recovery; old != nil {
 		h.pendingSeek, h.manualTarget, h.manualDuration = old.pendingSeek, old.manualTarget, old.manualDuration
+		h.rate = old.rate
 	}
 	c.recovery = h
 	return h
@@ -215,6 +216,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 		}
 	})
 	var cursor vodCursor
+	retryAvailable := ui.NewSignal(false)
 	view := ui.Current()
 	advance := func(start func() *vodRecovery) {
 		base := t.a.api.base
@@ -237,6 +239,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 			return func() {
 				if ctx.Err() == nil && requested == cursor {
 					recovery = session
+					retryAvailable.Set(false)
 					t.status.Set("")
 					video.Set(v)
 				}
@@ -245,12 +248,17 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 	}
 	var handoff *preparedEpisode
 	ui.OnCleanup(func() { handoff.release(); controls.prepared.release() })
-	play := func(c vodCursor, at time.Duration) {
+	startEpisode := func(c vodCursor, at time.Duration, sameEpisode bool) {
 		if t.busy.Peek() {
 			return
 		}
+		old := controls
+		if sameEpisode {
+			at = old.vodRetryPosition()
+		}
 		cursor = c
-		tryExternal = cast.target.Peek().ControlURL == ""
+		retryAvailable.Set(true)
+		tryExternal = !sameEpisode && cast.target.Peek().ControlURL == ""
 		detail.Set(c.film)
 		video.Set(nil)
 		route.Set(c.route)
@@ -259,7 +267,12 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 		controls = libraryChrome(ep.Name)
 		comments = newVODComments(&controls, prefs)
 		controls.quality = &episodeQuality{play: ui.NewSignal(true), position: at}
-		sleep.changeEpisode()
+		if sameEpisode {
+			controls.recovery = old.recovery
+			controls.quality.play.Set(old.quality.play.Peek())
+		} else {
+			sleep.changeEpisode()
+		}
 		login.Set(nil)
 		st, auto := *m.state.Peek(), !prefs.DisableAutoSource
 		if p := handoff; p != nil {
@@ -267,6 +280,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 			if p.vod.cursor == c && at == 0 {
 				controls.prepared = p
 				recovery = p.vod.activate(st, auto)
+				retryAvailable.Set(false)
 				t.status.Set("")
 				video.Set(p.vod.video)
 				return
@@ -282,6 +296,8 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 			return session
 		})
 	}
+	play := func(c vodCursor, at time.Duration) { startEpisode(c, at, false) }
+	retry := func() { startEpisode(cursor, 0, true) }
 	openFilm := func(fetch func(context.Context) (*vodFilm, error), continueNow bool) {
 		m.run(25*time.Second, func(ctx context.Context) (func(), error) {
 			d, err := fetch(ctx)
@@ -396,21 +412,29 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					loginErr = recovery.share
 				}
 				loginRetry := newVODDriveRetry(cursor, resume, loginErr)
-				if canSwitch || loginRetry != nil || controls.recovery != nil {
-					chrome.recovery = controls.vodRecoveryHooks(func(_ string, eligible bool) {
-						if !eligible || !active() || cast.target.Peek().ControlURL != "" || !canSwitch && loginRetry == nil {
-							return
-						}
-						video.Set(nil)
-						if !canSwitch {
-							loginRetry.at = chrome.vodRetryPosition()
-							login.Set(loginRetry)
-							t.status.Set("本集播放失败，可登录网盘后重试")
-							return
-						}
-						advance(nil)
-						t.status.Set("播放失败，正在尝试其他地址或同集片源…")
-					})
+				// Always guard progress and seeks, even with automatic switching off.
+				chrome.recovery = controls.vodRecoveryHooks(func(_ string, eligible bool) {
+					if !eligible || !active() || cast.target.Peek().ControlURL != "" || !canSwitch && loginRetry == nil {
+						return
+					}
+					video.Set(nil)
+					if !canSwitch {
+						loginRetry.at = chrome.vodRetryPosition()
+						login.Set(loginRetry)
+						t.status.Set("本集播放失败，可登录网盘后重试")
+						return
+					}
+					retryAvailable.Set(true)
+					advance(nil)
+					t.status.Set("播放失败，正在尝试其他地址或同集片源…")
+				})
+				if chrome.recovery.rate == nil {
+					chrome.recovery.rate = ui.NewSignal(prefs.speedIndex())
+				}
+				chrome.vodSkip.retry = func() {
+					if active() && cast.target.Peek().ControlURL == "" {
+						retry()
+					}
 				}
 				ai := t.a.newVODAI(aiOptions, chrome.subtitles)
 				save := func(state videoState) {
@@ -451,7 +475,12 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 						})
 					}
 				}
-				picker := m.playerPicker(playing, line, &chrome, play)
+				picker := m.playerPicker(playing, line, &chrome, func(target vodCursor, at time.Duration) {
+					// Only the picker's verified same-episode choices change routes.
+					if active() {
+						startEpisode(target, at, target.film != playing.film || target.route != playing.route)
+					}
+				})
 				selected := ui.NewSignal(v.media)
 				castSource := selected
 				if len(v.headers) > 0 {
@@ -555,6 +584,9 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 		vodScroll(func() {
 			m.feedback()
 			if d != nil {
+				ui.Show(func() bool { return retryAvailable.Get() && !t.busy.Get() && login.Get() == nil }, func() {
+					ui.Button("重试本集").Style(touchStyle).OnClick(retry)
+				})
 				ui.Text(d.hit.source.sel.sub.Name + " · " + d.hit.source.page.site.Name).Style(mutedStyle)
 				m.filmInfo(d)
 				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
@@ -579,12 +611,13 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					ui.Text("自动换源已开启。播放失败时可按片名搜索本机其他订阅，匹配同一集继续播放。").Style(mutedStyle)
 				}
 				vodEpisodes(d.detail, t.busy, route, func() {
+					retryAvailable.Set(false)
 					login.Set(nil)
 					t.status.Set("")
 					recovery = nil
 				}, func(home driveShare) {
 					ui.Show(func() bool { return login.Get() == nil }, func() {
-						t.a.driveTargetButtons(home, false, func() bool { return !t.busy.Peek() && detail.Peek() == d }, driveFile)
+						m.driveRoutePanel(detail, route, driveFile, home)
 					})
 				}, func(flag string, ep tvbox.Episode) {
 					c := vodCursor{d, route.Peek(), ep.Index}
@@ -747,11 +780,17 @@ func vodEpisodes(d *tvbox.VodDetail, busy *ui.Signal[bool], route *ui.Signal[int
 	ui.Dynamic(func() {
 		r := d.Routes[route.Get()]
 		if len(r.Episodes) == 0 {
-			ui.Text("该线路暂无分集，请尝试其他线路。").Style(mutedStyle)
+			ui.Text("该线路暂无分集。").Style(mutedStyle)
 		}
 		if home, ok := driveHomeForLine(r.Flag); ok {
 			ui.Text("可登录网盘官网查看文件，登录状态仅用于官网。").Style(mutedStyle)
 			login(home)
+		} else if len(r.Episodes) == 0 && tvbox.NetdiskLine(r.Flag) {
+			// Some drives only have the subscription's own configuration center.
+			login(driveShare{})
+		}
+		if len(r.Episodes) == 0 {
+			return
 		}
 		item := localEpisodeData(d.Vod, r)
 		choose := func(i int) {

@@ -123,6 +123,10 @@ func (a *app) playResolvedMedia(episode string, position int64, prefs settings, 
 	ui.Dynamic(func() {
 		attempt.Get()
 		a.mountVideo(episode, resume, prefs, live, rate, openPicker, chrome, func() {
+			if chrome.vodSkip != nil && chrome.vodSkip.retry != nil {
+				chrome.vodSkip.retry()
+				return
+			}
 			attempt.Set(attempt.Peek() + 1)
 		}, func(current videoState) {
 			if current.Ready && !current.Live && current.DurationMS > 0 {
@@ -199,7 +203,8 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	var rateDirty = rate.Peek() != 0
 	firstPlay, outroHandled := true, false
 	var confirmingResume bool
-	stall := androidPlaybackStall{since: time.Now(), buffered: -1}
+	vod := chrome.vodSkip != nil && !chrome.offline && !live
+	stall := androidPlaybackStall{since: time.Now(), buffered: -1, vod: vod}
 	buffered := func() int {
 		if chrome.buffered != nil {
 			return chrome.buffered.Peek()
@@ -464,6 +469,19 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 		}
 		// Do this before publishing Ended: it stops the seek watchdog and can
 		// trigger auto-next even if a later progress callback is discarded.
+		if vod && current.Error == "" {
+			// Discard late ticks from an already finished decoder until replay.
+			if state.Peek().Ended && !wantPlay.Peek() && seekDeadline.IsZero() {
+				return
+			}
+			if current.Ended && (!active || !a.playbackActive() || !wantPlay.Peek() || chrome.picking != nil && chrome.picking.Peek()) {
+				return
+			}
+			if !firstPlay && seekDeadline.IsZero() && eligible() && vodAtEnd(current) {
+				current.Ended, current.Playing = true, false
+				player.Pause()
+			}
+		}
 		if chrome.guardSeek() && current.Error == "" && current.Ended && !seekDeadline.IsZero() {
 			var matches bool
 			current, matches = resolveAndroidSeekEnd(current, seekTarget, durationAtSeek)
@@ -506,7 +524,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 				attachBuffer = nil
 			}
 			if chrome.recovery != nil {
-				stall.reset(time.Now(), current.Position, buffered())
+				stall.ready(time.Now(), current.Position, buffered(), !seekDeadline.IsZero())
 			}
 			if chrome.recovery == nil {
 				startup.Stop()
@@ -534,7 +552,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			firstPlay = false
 			if !live && current.Duration > 0 {
 				intro := time.Duration(prefs.IntroSeconds) * time.Second
-				if chrome.vodSkip != nil && (resume > 0 || current.Duration <= intro+15*time.Second) {
+				if chrome.vodSkip != nil && !vod && (resume > 0 || current.Duration <= intro+15*time.Second) {
 					intro = 0
 				}
 				to, manual := chrome.initialSeek(resume, intro, current.Duration)
@@ -546,7 +564,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 				}
 			}
 		}
-		if firstPlay {
+		if firstPlay && !(vod && current.Ended) {
 			return
 		}
 
@@ -622,6 +640,18 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	userSeek := func(to time.Duration) {
 		interrupt()
 		confirmingResume = false
+		if vod {
+			cur := state.Peek()
+			var finish bool
+			to, finish = vodSeekTarget(cur, to, active && wantPlay.Peek())
+			if finish {
+				seekDeadline = time.Time{}
+				cur.Position, cur.Ended, cur.Playing = cur.Duration, true, false
+				player.Pause()
+				receive(cur)
+				return
+			}
+		}
 		if chrome.guardSeek() {
 			firstPlay = false
 			outroHandled = false
@@ -633,6 +663,21 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	}
 	if chrome.guardSeek() {
 		receive, userSeek = watchAndroidScrubEnd(scrubbing, receive, userSeek, applyPlay)
+	}
+	toggle := func() {
+		replay := state.Peek().Ended
+		wantPlay.Set(replay || !wantPlay.Peek())
+		if vod && replay {
+			userSeek(0)
+		}
+		if vod || runtime.GOOS == "android" {
+			interrupt()
+		}
+		applyPlay()
+		if !wantPlay.Peek() {
+			chrome.buffer.drop()
+			checkpoint()
+		}
 	}
 	player.OnState(receive)
 	if prepared.Ready {
@@ -654,15 +699,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 
 	if runtime.GOOS == "android" {
 		a.androidVideoControls(player.view(), chrome, live, state, problem, progress, wantPlay, scrubbing, rate, openPicker, retry,
-			func() {
-				wantPlay.Set(state.Peek().Ended || !wantPlay.Peek())
-				interrupt()
-				applyPlay()
-				if !wantPlay.Peek() {
-					chrome.buffer.drop()
-					checkpoint()
-				}
-			},
+			toggle,
 			func(index int) {
 				rate.Set(index)
 				rateDirty = true
@@ -720,10 +757,17 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 	if chrome.vodSkip != nil {
 		player.audioTools()
 	}
+	desktopSeek := seek
+	if vod {
+		desktopSeek = userSeek
+	}
 	seekable := func() bool { return !live && state.Get().Duration > 0 && problem.Get() == "" }
 	ui.Show(seekable, func() {
 		ui.Row().Style(rowStyle, s.Padding(4)).Children(func() {
 			ui.Slider(progress, 0, 1).Label("播放进度").Style(s.Grow(1), s.MinWidth(80)).OnChange(func() {
+				if vod {
+					scrubbing.Set(true)
+				}
 				if seekTimer != nil {
 					seekTimer.Stop()
 				}
@@ -735,8 +779,9 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 						if !closed && revision == seekRevision {
 							seekTimer = nil
 							if problem.Peek() == "" {
-								seek(to)
+								desktopSeek(to)
 							}
+							scrubbing.Set(false)
 						}
 					})
 				})
@@ -757,14 +802,7 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 					return "暂停"
 				}
 				return "播放"
-			}).Style(touchStyle).OnClick(func() {
-				wantPlay.Set(state.Peek().Ended || !wantPlay.Peek())
-				applyPlay()
-				if !wantPlay.Peek() {
-					chrome.buffer.drop()
-					checkpoint()
-				}
-			})
+			}).Style(touchStyle).OnClick(toggle)
 			if !live {
 				ui.Button(func() string { return fmt.Sprintf("%g×", playbackRates[rate.Get()]) }).
 					Label("切换播放倍速").Style(touchStyle).OnClick(func() {
@@ -790,7 +828,8 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 					duration := state.Peek().Duration
 					to := clampVideoPosition(time.Duration(progress.Peek()*float64(duration))+time.Duration(jump)*time.Second, duration)
 					progress.Set(float64(to) / float64(duration))
-					seek(to)
+					desktopSeek(to)
+					scrubbing.Set(false)
 				})
 			}
 		})

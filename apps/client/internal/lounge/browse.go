@@ -138,6 +138,7 @@ func (c *Catalog) browse(ctx context.Context, client *tvbox.Client, src *Source,
 			continue
 		}
 		it := item{Site: src.ID, ID: v.ID, Title: label(v.Title), Source: src.Name}
+		it.identify(v)
 		if !identifier(v.ID) {
 			// A DRPY detail ID may contain a URL or a JSON payload. Permit
 			// playback but never put it in persistent history or favorites.

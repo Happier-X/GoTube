@@ -129,6 +129,20 @@ final class CompanionClient {
         return choices;
     }
 
+    static List<JSONObject> subtitles(JSONObject result) {
+        JSONArray rows = result.optJSONArray("subtitles");
+        List<JSONObject> tracks = new ArrayList<>();
+        HashSet<String> seen = new HashSet<>();
+        for (int i = 0; rows != null && i < rows.length() && tracks.size() < 8; i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null || !videoAddress(row.optString("url")) || row.has("headers")
+                    || !row.optString("format").matches("srt|vtt|webvtt|ssa|ass")
+                    || !seen.add(row.optString("url"))) continue;
+            tracks.add(row);
+        }
+        return tracks;
+    }
+
     private static String fingerprint(X509Certificate cert) throws CertificateException {
         try {
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(cert.getEncoded());
@@ -142,7 +156,7 @@ final class CompanionClient {
         return pin.replaceAll("(.{8})(?!$)", "$1 ");
     }
 
-    private static final class Identity implements X509TrustManager {
+    static final class Identity implements X509TrustManager {
         final String expected;
         String seen;
         Identity(String expected) { this.expected = expected; }
@@ -153,14 +167,29 @@ final class CompanionClient {
         public void checkServerTrusted(X509Certificate[] chain, String type) throws CertificateException {
             if (chain == null || chain.length == 0) throw new CertificateException();
             chain[0].checkValidity();
-            seen = fingerprint(chain[0]);
-            if (!seen.equals(expected)) throw new CertificateException();
+            String actual = fingerprint(chain[0]);
+            seen = actual;
+            if (!actual.equals(expected)) throw new CertificateException();
         }
         SSLContext context() throws Exception {
             SSLContext tls = SSLContext.getInstance("TLS");
             tls.init(null, new TrustManager[]{this}, null);
             return tls;
         }
+    }
+
+    // The server returns a path only. Never take the relay host from a plugin.
+    String relayAddress(JSONObject stream) {
+        String path = stream.optString("relay");
+        if (token == null || token.isEmpty() || !path.matches("/v1/media/[A-Z2-7]{26}/stream([.]m3u8)?")) return null;
+        return "https://" + endpoint + path;
+    }
+
+    String relayAuthorization(String prefix, String url) throws IOException {
+        if (!prefix.startsWith("https://" + endpoint + "/v1/media/") || !url.startsWith(prefix)
+                || !url.substring(prefix.length()).matches("[A-Za-z0-9_.-]{1,12000}")
+                || token == null || token.isEmpty()) throw new IOException("Invalid relay route");
+        return "Bearer " + token;
     }
 
     // First use only reads the peer certificate. Deliberately fail the TLS handshake.
@@ -201,7 +230,7 @@ final class CompanionClient {
                 } catch (Exception e) { return false; }
             });
             conn.setConnectTimeout(6500);
-            conn.setReadTimeout(operation.matches("play|search|detail") ? 95000 : 12000);
+            conn.setReadTimeout(operation.matches("play|search|detail|elsewhere") ? 95000 : 12000);
             conn.setInstanceFollowRedirects(false);
             conn.setUseCaches(false);
             conn.setRequestMethod("POST");
@@ -213,7 +242,7 @@ final class CompanionClient {
             try (OutputStream out = conn.getOutputStream()) { out.write(body); }
             int status = conn.getResponseCode();
             if (status == 401 || status == 403) throw new Rejected();
-            if (status == 422 && operation.equals("play")) return new JSONObject();
+            if (status == 422 && operation.matches("play|elsewhere")) return new JSONObject();
             if (status < 200 || status >= 300) throw new IOException();
             try (InputStream in = conn.getInputStream()) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
