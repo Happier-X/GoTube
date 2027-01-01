@@ -1,7 +1,7 @@
 package mediarelay
 
 // FLV tag layout and Enhanced RTMP handling adapted from
-// build/mytv-audit16/internal/media/flv.go, ADTS from dash_ts.go.
+// MyDouyin b832a7eb internal/media/flv.go, ADTS from dash_ts.go (Apache-2.0).
 import (
 	"bytes"
 	"encoding/binary"
@@ -10,9 +10,9 @@ import (
 )
 
 type flvVideo struct {
-	kind   byte
-	width  int
-	params []byte
+	kind                byte
+	width               int
+	params, config, sps []byte
 }
 
 var flvBadConfig = errors.New("flv: invalid video configuration")
@@ -24,6 +24,7 @@ func flvConfig(kind byte, b []byte) (flvVideo, error) {
 	if len(b) < 7 || len(b) > 256<<10 || b[0] != 1 {
 		return v, flvBadConfig
 	}
+	v.config = bytes.Clone(b)
 	arrays := 2
 	if kind == flvTSStreamHEVC {
 		if len(b) < 23 {
@@ -76,6 +77,9 @@ func flvConfig(kind byte, b []byte) (flvVideo, error) {
 					return v, flvBadConfig
 				}
 				sets |= 1 << i
+			}
+			if kind == flvTSStreamHEVC && (nal[0]>>1)&63 == 33 || kind == flvTSStreamAVC && i == 0 {
+				v.sps = bytes.Clone(nal)
 			}
 			v.params = append(v.params, flvAnnexBStartCode...)
 			v.params = append(v.params, nal...)
@@ -139,7 +143,7 @@ func (s *flvStream) flvVideoTag(b []byte) (flvFrame, error) {
 		if err != nil {
 			return f, err
 		}
-		if s.video.kind != 0 && (s.video.kind != kind || s.video.width != v.width || !bytes.Equal(s.video.params, v.params)) {
+		if s.video.kind != 0 && (s.video.kind != kind || s.video.width != v.width || !bytes.Equal(s.video.params, v.params) || s.live != nil && !bytes.Equal(s.video.config, v.config)) {
 			if err := s.flvBreak(); err != nil {
 				return f, err
 			}
@@ -159,6 +163,11 @@ func (s *flvStream) flvVideoTag(b []byte) (flvFrame, error) {
 	if cts != nil {
 		f.cts = int64(int8(cts[0]))<<16 | int64(cts[1])<<8 | int64(cts[2])
 	}
+	return s.flvNAL(f, body)
+}
+
+func (s *flvStream) flvNAL(f flvFrame, body []byte) (flvFrame, error) {
+	kind := s.video.kind
 	aud := flvH264AUD
 	if kind == flvTSStreamHEVC {
 		aud = flvH265AUD
@@ -166,7 +175,13 @@ func (s *flvStream) flvVideoTag(b []byte) (flvFrame, error) {
 	// Confirm random access from the NAL type, even when FLV flags are wrong.
 	// Reserve room before the sample so keyframes need no second copy.
 	prefix := len(aud) + len(s.video.params)
-	payload := make([]byte, prefix, prefix+len(body))
+	var payload []byte
+	if s.live == nil {
+		payload = make([]byte, prefix, prefix+len(body))
+	} else {
+		f.data = body
+	}
+	haveNAL := false
 	for count := 0; len(body) > 0; count++ {
 		if count >= 4096 || len(body) < s.video.width {
 			return f, errors.New("flv: invalid NAL framing")
@@ -194,10 +209,17 @@ func (s *flvStream) flvVideoTag(b []byte) (flvFrame, error) {
 			}
 			f.key = f.key || t == 5
 		}
+		haveNAL = true
+		if s.live != nil {
+			continue
+		}
 		payload = append(payload, flvAnnexBStartCode...)
 		payload = append(payload, nal...)
 	}
-	if len(payload) == prefix {
+	if !haveNAL {
+		return flvFrame{}, nil
+	}
+	if s.live != nil {
 		return f, nil
 	}
 	if f.key {
@@ -220,10 +242,20 @@ func (s *flvStream) flvAudioTag(b []byte) (flvFrame, error) {
 		if len(b) < 5 || len(b) > 65528 || b[1] != 255 || b[2]&0xe0 != 0xe0 {
 			return f, errors.New("flv: invalid MP3")
 		}
+		if s.live != nil {
+			if err := s.liveMP3(b[1:]); err != nil {
+				return f, err
+			}
+		}
 		s.audio = flvTSStreamMP3
 		f.data = b[1:]
 	case 10:
 		if b[1] == 0 {
+			// FFmpeg may emit an empty sequence header before the real
+			// AudioSpecificConfig when remuxing MPEG-TS. Keep any active track.
+			if len(b) == 2 {
+				return f, nil
+			}
 			if len(b) < 4 {
 				return f, errors.New("flv: short AAC config")
 			}
@@ -234,6 +266,14 @@ func (s *flvStream) flvAudioTag(b []byte) (flvFrame, error) {
 			if profile < 1 || profile > 4 || rate > 12 || ch > 7 {
 				return f, errors.New("flv: unsupported AAC config")
 			}
+			if s.live != nil {
+				if len(b) > 98 {
+					return f, errors.New("flv: oversized AAC config")
+				}
+				if err := s.liveAAC(b[2:]); err != nil {
+					return f, err
+				}
+			}
 			s.adts = [2]byte{(profile-1)<<6 | rate<<2 | ch>>2, ch << 6}
 			s.audio = flvTSStreamAAC
 			return f, nil
@@ -241,6 +281,10 @@ func (s *flvStream) flvAudioTag(b []byte) (flvFrame, error) {
 		n := len(b) + 5
 		if b[1] != 1 || s.audio != flvTSStreamAAC || n <= 7 || n > 8191 {
 			return f, errors.New("flv: invalid AAC packet or missing config")
+		}
+		if s.live != nil {
+			f.data = b[2:]
+			return f, nil
 		}
 		f.data = make([]byte, n)
 		copy(f.data, []byte{255, 241, s.adts[0], s.adts[1] | byte(n>>11), byte(n >> 3), byte(n<<5) | 31, 252})

@@ -14,7 +14,7 @@ import (
 func TestBroadcastWindow(t *testing.T) {
 	b := &broadcast{ready: make(chan struct{})}
 	for i := 0; i < broadcastWindow+2; i++ {
-		if err := b.push([]byte{0x47, byte(i)}, 2600*time.Millisecond, i == 0 || i == 3); err != nil {
+		if err := b.push(broadcastSegment{data: []byte{0x47, byte(i)}, duration: 2600 * time.Millisecond, key: true, discontinuity: i == 0 || i == 3}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -38,7 +38,7 @@ func TestBroadcastWindow(t *testing.T) {
 		t.Fatal(w)
 	}
 	b.finish()
-	if b.push([]byte{1}, time.Second, false) == nil || !strings.HasSuffix(get(broadcastRoot).Body.String(), "#EXT-X-ENDLIST\n") {
+	if b.push(broadcastSegment{data: []byte{1}, duration: time.Second, key: true}) == nil || !strings.HasSuffix(get(broadcastRoot).Body.String(), "#EXT-X-ENDLIST\n") {
 		t.Fatal("closed playlist")
 	}
 }

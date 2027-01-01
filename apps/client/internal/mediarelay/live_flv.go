@@ -17,6 +17,8 @@ const (
 )
 
 type flvStream struct {
+	live                        *flvLive
+	active                      bool
 	ctx                         context.Context
 	emit                        func([]byte, time.Duration, bool) error
 	video                       flvVideo
@@ -30,10 +32,14 @@ type flvStream struct {
 // segmentFLV consumes a complete stream. The caller owns r and must interrupt
 // any blocking Read on cancellation. Only EOF between tags is a clean end.
 func segmentFLV(ctx context.Context, r io.Reader, emit func(data []byte, duration time.Duration, discontinuity bool) error) error {
+	return (&flvStream{ctx: ctx, emit: emit}).readFLV(r)
+}
+
+func (s *flvStream) readFLV(r io.Reader) error {
+	ctx := s.ctx
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s := flvStream{ctx: ctx, emit: emit}
 	s.mux.pcrLag = 63000
 	var h [11]byte
 	read := func(b []byte) error {
@@ -52,6 +58,9 @@ func segmentFLV(ctx context.Context, r io.Reader, emit func(data []byte, duratio
 	offset := binary.BigEndian.Uint32(h[5:9])
 	if string(h[:4]) != "FLV\x01" || offset < 9 || offset > 65536 {
 		return errors.New("flv: invalid header")
+	}
+	if s.live != nil {
+		s.live.expectAudio = h[4]&4 != 0
 	}
 	extra := make([]byte, offset-9+4)
 	if err := read(extra); err != nil {
@@ -73,7 +82,7 @@ func segmentFLV(ctx context.Context, r io.Reader, emit func(data []byte, duratio
 			return ctx.Err()
 		}
 		if err == io.EOF {
-			if len(s.mux.buf) == 0 {
+			if !s.active {
 				return errors.New("flv: ended without a usable keyframe")
 			}
 			return s.flvFlush(s.end)
@@ -117,22 +126,50 @@ func segmentFLV(ctx context.Context, r io.Reader, emit func(data []byte, duratio
 		if !haveOrigin {
 			origin, haveOrigin = raw, true
 		}
+		if s.active && s.live != nil {
+			origin = uint32(s.start)
+		}
 		// Signed differences let adjacent timestamps straddle the 32-bit wrap.
 		elapsed := int64(int32(raw - origin))
-		if elapsed > flvMaxWaitMS {
+		if s.live != nil && s.active && f.video && s.start+elapsed-s.lastVideo > flvMaxWaitMS {
+			if err := s.flvBreak(); err != nil {
+				return err
+			}
+			origin, elapsed = raw, 0
+		}
+		if elapsed > flvMaxWaitMS && (s.live == nil || !s.active || !f.video) {
 			return errors.New("flv: keyframe timeout")
 		}
-		if f.video && len(s.mux.buf) > 0 && s.start+elapsed < s.lastVideo {
+		if f.video && s.active && s.start+elapsed < s.lastVideo {
 			if err := s.flvBreak(); err != nil {
 				return err
 			}
 			origin, elapsed = raw, 0
 		}
 		// Allow one frame of jitter around a two-second GOP.
-		if f.key && (len(s.mux.buf) == 0 || elapsed >= flvTargetMS-50) {
+		cut := f.key && (!s.active || elapsed >= flvTargetMS-50)
+		if s.live != nil && s.active && f.video {
+			if s.start+elapsed == s.lastVideo {
+				continue
+			}
+			cut = f.key || elapsed >= 400
+			// A reordered HEVC stream can lead its first MP3 tag by more
+			// than one fragment. Hold at most one cut until its track is known.
+			if cut && s.live.expectAudio && s.live.config.Rate == 0 && !s.emitted && s.live.pending == 0 {
+				s.live.pending = len(s.live.video)
+				cut = false
+			} else if s.live.pending != 0 {
+				cut = f.key || s.start+elapsed-s.live.video[s.live.pending].DTS >= 400
+			}
+		}
+		if cut {
 			next := int64(raw)
-			if len(s.mux.buf) > 0 {
+			step := int64(40)
+			if s.active {
 				next = s.start + elapsed
+				if s.live != nil {
+					step = min(next-s.lastVideo, 1000)
+				}
 				if err := s.flvFlush(next); err != nil {
 					return err
 				}
@@ -140,45 +177,71 @@ func segmentFLV(ctx context.Context, r io.Reader, emit func(data []byte, duratio
 			origin, elapsed, tags, total = raw, 0, 0, 0
 			s.start = next
 			s.lastVideo = s.start
-			s.step = 40
+			s.step = step
+			s.active = true
 			s.end = s.start + s.step
 			// Reserve PSI until the first audio packet identifies the track.
-			s.mux.buf = make([]byte, 2*flvTSPacketSize)
+			if s.live == nil {
+				s.mux.buf = make([]byte, 2*flvTSPacketSize)
+			}
 		}
-		if len(s.mux.buf) == 0 || elapsed < 0 {
+		if !s.active || elapsed < 0 {
 			continue
 		}
-		// Include the largest PES header, PCR adaptation and packet padding.
-		packets := (len(f.data) + 19 + 8 + 183) / 184
-		if len(s.mux.buf)+packets*flvTSPacketSize > flvMaxSegment {
-			return errors.New("flv: segment too large")
-		}
 		dts := s.start + elapsed
-		ticks := flvTSBasePTS90k + dts*90
 		if f.video {
 			if delta := dts - s.lastVideo; delta > 0 && delta <= 1000 {
 				s.step = delta
 			}
 			s.lastVideo = dts
-			s.end = max(s.end, dts+s.step)
-			s.mux.flvWriteVideoPES(ticks+f.cts*90, ticks, f.key, f.data)
-		} else {
-			if s.segmentAudio != 0 && s.segmentAudio != s.audio {
-				return errors.New("flv: audio codec changed within segment")
+			if s.live != nil {
+				s.end = dts + s.step
+			} else {
+				s.end = max(s.end, dts+s.step)
 			}
-			s.segmentAudio = s.audio
-			s.end = max(s.end, dts+1)
-			s.mux.flvWriteAudioPES(ticks, f.data, false)
 		}
-
+		if s.live != nil {
+			if err := s.addLive(f, dts); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := s.writeFLVTS(f, dts); err != nil {
+			return err
+		}
 	}
 }
 
+func (s *flvStream) writeFLVTS(f flvFrame, dts int64) error {
+	// Include the largest PES header, PCR adaptation and packet padding.
+	packets := (len(f.data) + 19 + 8 + 183) / 184
+	if len(s.mux.buf)+packets*flvTSPacketSize > flvMaxSegment {
+		return errors.New("flv: segment too large")
+	}
+
+	ticks := flvTSBasePTS90k + dts*90
+	if f.video {
+		s.mux.flvWriteVideoPES(ticks+f.cts*90, ticks, f.key, f.data)
+	} else {
+		if s.segmentAudio != 0 && s.segmentAudio != s.audio {
+			return errors.New("flv: audio codec changed within segment")
+		}
+		s.segmentAudio = s.audio
+		s.end = max(s.end, dts+1)
+		s.mux.flvWriteAudioPES(ticks, f.data, false)
+	}
+	return nil
+}
+
 func (s *flvStream) flvBreak() error {
-	if len(s.mux.buf) > 0 {
+	if s.active {
 		if err := s.flvFlush(s.end); err != nil {
 			return err
 		}
+	}
+	if s.live != nil {
+		s.live.init = nil
+		s.live.audioNext = 0
 	}
 	s.disc = s.emitted
 	return nil
@@ -187,6 +250,10 @@ func (s *flvStream) flvBreak() error {
 func (s *flvStream) flvFlush(end int64) error {
 	if err := s.ctx.Err(); err != nil {
 		return err
+	}
+	s.active = false
+	if s.live != nil {
+		return s.flushLive(end)
 	}
 	out := s.mux.buf
 	s.mux.buf = out[: 0 : 2*flvTSPacketSize]

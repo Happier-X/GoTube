@@ -22,6 +22,9 @@ var tsInvalid = errors.New("live TS: invalid transport stream")
 var tsNoKey = errors.New("live TS: no usable keyframe within limit")
 
 type tsSegmenter struct {
+	live                           *tsLiveOutput
+	decodeStart                    int64
+	recovery                       bool
 	ctx                            context.Context
 	emit                           func([]byte, time.Duration, bool) error
 	pat, pmt                       tsTable
@@ -40,10 +43,14 @@ type tsSegmenter struct {
 // blocked read on cancellation. Hold one video PES with its interleaved
 // packets so an Annex B start code can straddle transport packets.
 func segmentTS(ctx context.Context, r io.Reader, emit func(data []byte, duration time.Duration, discontinuity bool) error) error {
-	if r == nil || emit == nil {
+	return readTS(ctx, r, emit, nil)
+}
+
+func readTS(ctx context.Context, r io.Reader, emit func([]byte, time.Duration, bool) error, live *tsLiveOutput) error {
+	if r == nil || (emit == nil && live == nil) {
 		return tsInvalid
 	}
-	s := tsSegmenter{ctx: ctx, emit: emit, step: 3600, deadline: time.Now().Add(tsMaxWait)}
+	s := tsSegmenter{live: live, ctx: ctx, emit: emit, step: 3600, deadline: time.Now().Add(tsMaxWait)}
 	br := bufio.NewReaderSize(r, 32<<10)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -66,9 +73,9 @@ func segmentTS(ctx context.Context, r io.Reader, emit func(data []byte, duration
 			if len(s.segment) == 0 {
 				return tsNoKey
 			}
-			return s.tsFlush(s.last - s.start + s.step)
+			return s.tsFlush(s.last-s.start+s.step, s.clock-s.decodeStart+s.step)
 		}
-		if s.scanned >= tsMaxBytes || time.Now().After(s.deadline) {
+		if s.scanned > tsMaxBytes-tsSize || time.Now().After(s.deadline) {
 			return tsNoKey
 		}
 		s.scanned += tsSize
@@ -215,9 +222,12 @@ func (s *tsSegmenter) tsWriteTable(pid uint16, section []byte) {
 	}
 }
 
-func (s *tsSegmenter) tsFlush(ticks int64) error {
+func (s *tsSegmenter) tsFlush(ticks, decodeTicks int64) error {
 	if err := s.ctx.Err(); err != nil {
 		return err
+	}
+	if len(s.segment) > tsMaxBytes {
+		return tsNoKey
 	}
 	data := s.segment
 	s.segment = nil // ownership passes to emit
@@ -228,7 +238,15 @@ func (s *tsSegmenter) tsFlush(ticks int64) error {
 		}
 		p[3] = p[3]&0xf0 | s.cc[pid]
 	}
-	if err := s.emit(data, time.Duration(ticks)*time.Second/tsHz, s.discontinuity); err != nil {
+	disc := s.discontinuity
+	s.discontinuity = false
+	var err error
+	if s.live != nil {
+		err = s.live.flush(s, data, ticks, decodeTicks, disc)
+	} else {
+		err = s.emit(data, tsDuration(ticks), disc)
+	}
+	if err != nil {
 		return err
 	}
 	return s.ctx.Err()
@@ -267,12 +285,14 @@ func (s *tsSegmenter) tsFrame() error {
 		if delta < -tsHz || delta > 15*tsHz {
 			s.reset = true
 		}
-		if delta > 0 && delta <= tsHz {
+		if s.reset {
+			stamp &= tsWrap - 1
+		} else if delta > 0 && delta <= tsHz {
 			s.step = delta
 		}
 	}
 	if s.reset && len(s.segment) > 0 {
-		if err := s.tsFlush(s.last - s.start + s.step); err != nil {
+		if err := s.tsFlush(s.last-s.start+s.step, s.clock-s.decodeStart+s.step); err != nil {
 			return err
 		}
 		s.discontinuity = true
@@ -291,15 +311,25 @@ func (s *tsSegmenter) tsFrame() error {
 	if elapsed > 15*tsHz {
 		return tsNoKey
 	}
+	s.recovery = false
 	key, insert, extra := s.tsAccessUnit(b[off:])
-	if key && (len(s.segment) == 0 || elapsed >= 2*tsHz-tsHz/10) {
+	cut := int64(2*tsHz - tsHz/10)
+	if s.live != nil && (s.hevc || s.recovery || s.live.remux) {
+		cut = tsHz / 2
+	}
+	if key && (len(s.segment) == 0 || elapsed >= cut) {
 		if len(s.segment) > 0 {
 			s.tsFinishInterleaved()
-			if err := s.tsFlush(elapsed); err != nil {
+			if err := s.tsFlush(elapsed, s.clock-s.decodeStart); err != nil {
 				return err
 			}
 		}
 		s.start, s.last = stamp, stamp
+		s.decodeStart = s.clock
+		if s.live != nil {
+			s.live.remux = s.live.remux || s.hevc || s.recovery
+			s.live.audio, s.live.compatible = tsLiveAudio(s.pmt.section)
+		}
 		s.deadline = time.Now().Add(tsMaxWait)
 		s.scanned = len(s.group)
 		s.tsWriteTable(0, s.pat.section)
@@ -337,6 +367,7 @@ func (s *tsSegmenter) tsFinishInterleaved() {
 // Inspect the first VCL NAL. Cache parameter sets for encoders that only
 // send them at startup. Keep an access unit delimiter before any insertion.
 func (s *tsSegmenter) tsAccessUnit(b []byte) (bool, int, []byte) {
+	var recovery bool
 	var seen [3]bool
 	marker := []byte{0, 0, 1}
 	insert := 0
@@ -364,6 +395,13 @@ func (s *tsSegmenter) tsAccessUnit(b []byte) (bool, int, []byte) {
 			}
 		} else {
 			key, vcl, aud = typ == 5, typ >= 1 && typ <= 5, typ == 9
+			if typ == 6 && len(nal) <= 65536 {
+				recovery = recovery || tsImmediateRecovery(nal[1:])
+			}
+			if recovery && (typ == 1 || typ == 2) {
+				key = true
+				s.recovery = true
+			}
 			if typ == 7 || typ == 8 {
 				param = typ - 6
 			}
