@@ -155,6 +155,38 @@ func (m *vodManager) dpCatalog(back func()) {
 	})
 }
 
+// Hand off only the fixed public homepage, never API credentials or playback tokens.
+func dpWebsite() {
+	view := ui.Current()
+	failed := ui.NewSignal(false)
+	message := ui.NewSignal("")
+	ui.Text("网页观看").Style(titleStyle)
+	ui.Text("无需填写 API 密钥。在浏览器中搜索和播放，登录状态与播放记录由官网管理。").Style(mutedStyle)
+	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
+		ui.Button("打开懂片帝官网").Style(touchStyle).OnClick(func() {
+			view.OpenURLThen(dpOrigin, func(err error) {
+				failed.Set(err != nil)
+				message.Set("")
+			})
+		})
+		ui.Show(failed, func() {
+			ui.Button("复制官网地址").Style(touchStyle).OnClick(func() {
+				view.WriteClipboardThen(dpOrigin, func(err error) {
+					if err != nil {
+						message.Set("复制失败，请手动输入网址")
+						return
+					}
+					message.Set("已复制官网地址")
+				})
+			})
+		})
+	})
+	ui.Show(failed, func() {
+		ui.Text("无法打开浏览器，请访问 " + dpOrigin).Style(mutedStyle)
+		ui.Show(func() bool { return message.Get() != "" }, func() { ui.Text(message).Style(mutedStyle) })
+	})
+}
+
 func (m *vodManager) dpConnect(saved *ui.Signal[bool], load func(string, bool)) {
 	t := m.task
 	key := ui.NewSignal("")
@@ -171,6 +203,8 @@ func (m *vodManager) dpConnect(saved *ui.Signal[bool], load func(string, bool)) 
 		key.Set("")
 		load(value, remember.Peek())
 	}
+	dpWebsite()
+	ui.Text("GoTube 内播放").Style(titleStyle)
 	ui.Text("请使用服务方授权的懂片帝 API 密钥。仅向 www.dongpian.ai 发送请求签名。").Style(mutedStyle)
 	ui.Show(saved, func() {
 		ui.Text("本机已有授权记录。仅本次使用新密钥时，原记录不变。").Style(mutedStyle)

@@ -1,12 +1,44 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestDPWebsite(t *testing.T) {
+	for _, width := range []float32{360, 840, 1280} {
+		tt := newTestUI(t, func() { ui.Column().Style(pageStyle).Children(dpWebsite) }, width, 640)
+		if len(tt.OpenedURLs()) != 0 {
+			t.Fatal("unexpected automatic navigation")
+		}
+		tt.FailOpenURL(errors.New("no browser"))
+		if err := tt.Click("打开懂片帝官网"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if err := tt.Click("复制官网地址"); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+		const home = "https://www.dongpian.ai"
+		if tt.Clipboard() != home || !slices.Equal(tt.OpenedURLs(), []string{home}) {
+			t.Fatal("expected only the public homepage")
+		}
+		tt.FailOpenURL(nil)
+		if err := tt.Click("打开懂片帝官网"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if slices.Contains(tt.Texts(), "复制官网地址") || !slices.Equal(tt.OpenedURLs(), []string{home, home}) {
+			t.Fatal("unexpected retry state", tt.Texts())
+		}
+		tt.Close()
+	}
+}
 
 func TestDPBuiltinEntry(t *testing.T) {
 	m := vodManager{task: mobileTask{busy: ui.NewSignal(false), status: ui.NewSignal("")}}
@@ -24,6 +56,9 @@ func TestDPBuiltinEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Type("fixture")
+	if err := tt.Click("打开懂片帝官网"); err != nil || key != "" || !slices.Equal(tt.OpenedURLs(), []string{dpOrigin}) {
+		t.Fatal("website action submitted credentials or opened an unexpected URL")
+	}
 	if err := tt.Click("验证并加载推荐"); err != nil || key != "fixture" || !remember {
 		t.Fatal(err, tt.Texts())
 	}
