@@ -15,6 +15,14 @@ import (
 
 type platformVideoState = videoplayer.State
 
+func (p *platformPlayer) stagePlayback()                        {}
+func (p *platformPlayer) stageReady(st platformVideoState) bool { return st.Ready }
+func (a *app) watchDesktopPreload()                             {}
+func preloadNetworkAllowed(ctx context.Context) bool {
+	var ok bool
+	return mygo.Native(moonAndroidPlugin).Call(ctx, "videoWifi", nil, &ok) == nil && ok
+}
+
 type nativePlayback interface {
 	ui.NativeWebView
 	Play()

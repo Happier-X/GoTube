@@ -749,8 +749,17 @@ func (a *app) mountVideo(episode string, resume int64, prefs settings, live bool
 			speed = boostRate
 		}
 		skipOutro := chrome.recovery.effectiveOutro(chrome.vodSkip.outro(outro, current.Duration), current.Duration)
-		if chrome.buffer != nil && active && !a.inPip() && !closed && !current.Ended && wantPlay.Peek() && !scrubbing.Peek() && (chrome.picking == nil || !chrome.picking.Peek()) && chrome.buffered != nil {
-			chrome.buffer.tick(a, current, chrome.buffered.Peek(), speed, skipOutro)
+		if chrome.buffer != nil && active && !a.inPip() && !closed && !current.Ended && wantPlay.Peek() && !scrubbing.Peek() && (chrome.picking == nil || !chrome.picking.Peek()) {
+			if chrome.buffered != nil {
+				chrome.buffer.tick(a, current, chrome.buffered.Peek(), speed, skipOutro)
+			} else if runtime.GOOS == "windows" {
+				sample := player.mediaBuffer()
+				until := min(current.Duration, sample.end)
+				if sample.waiting {
+					until = 0
+				}
+				chrome.buffer.tickUntil(a, current, 100, speed, skipOutro, until)
+			}
 		}
 		if chrome.publish != nil {
 			chrome.publish(current.Position, current.Playing && !current.Ended, speed)

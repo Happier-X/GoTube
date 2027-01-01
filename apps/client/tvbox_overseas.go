@@ -40,17 +40,61 @@ func needsVODHLSRelay(v *libraryPlayback, raw string, p settings) bool {
 	return filterVODAds(v, p) && !dashManifest(raw) && (isPlaylist(raw) || strings.Contains(strings.ToLower(raw), ".m3u8"))
 }
 
+func vodPlaybackRelay(v *libraryPlayback, raw string, p settings) string {
+	source := vodRelaySource(v, raw, vodProxyURL(p.VODProxy) != nil)
+	if source == "" && needsVODHLSRelay(v, raw, p) && cmsMediaURL(raw) {
+		source = raw
+	}
+	return source
+}
+
+// A relay's random local URL is part of the staged WebView's document.
+// Its lifetime must outlive the lookup task and follow the prepared player.
+func (p *preparedEpisode) stageSource(prefs settings) (string, error) {
+	if runtime.GOOS != "windows" || p.vod == nil {
+		return p.media, nil
+	}
+	v := p.vod.video
+	if v.live || v.private != nil || prefs.VODProxy != "" || platformMediaURLProblem(p.media, p.client.base) != "" {
+		return "", errCMS
+	}
+	source := vodPlaybackRelay(v, p.media, prefs)
+	if source == "" {
+		return p.media, nil
+	}
+	if platformMediaURLProblem(source, p.client.base) != "" {
+		return "", errCMS
+	}
+	life, stop := context.WithCancel(context.Background())
+	client := playbackHTTP("", true, false)
+	closeRelay := func() { stop(); client.CloseIdleConnections() }
+	local, err := openPlaybackRelay(life, client, source, v.headers, filterVODAds(v, prefs))
+	if err != nil {
+		closeRelay()
+		return "", err
+	}
+	p.relayURL, p.closeRelay = local, closeRelay
+	return local, nil
+}
+
 func (a *app) playVODMedia(v *libraryPlayback, raw string, at int64, p settings, pick func(), chrome androidPlayback, save func(videoState)) {
+	if prepared := chrome.prepared; prepared != nil && prepared.closeRelay != nil {
+		if prepared.vod.video == v && prepared.media == raw && prepared.player != nil && at == 0 && p.VODProxy == "" {
+			ui.OnCleanup(prepared.closeRelay)
+			prepared.closeRelay = nil
+			prepared.media = prepared.relayURL
+			a.playResolvedMedia(prepared.media, at, p, false, pick, chrome, save)
+			return
+		}
+		prepared.release()
+	}
 	filterHLS := needsVODHLSRelay(v, raw, p)
 	// Keep the preloaded decoder when the URL and its transport still match.
 	if prepared := chrome.prepared; !filterHLS && prepared != nil && prepared.media == raw && prepared.player != nil && vodProxyURL(p.VODProxy) == nil && len(v.headers) == 0 {
 		a.playVideoWithSettings(raw, at, p, false, pick, chrome, save)
 		return
 	}
-	source := vodRelaySource(v, raw, vodProxyURL(p.VODProxy) != nil)
-	if source == "" && filterHLS && cmsMediaURL(raw) {
-		source = raw
-	}
+	source := vodPlaybackRelay(v, raw, p)
 	if source != "" && platformMediaURLProblem(source, a.api.base) == "" {
 		current := *v
 		current.media = source

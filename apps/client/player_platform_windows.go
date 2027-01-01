@@ -106,13 +106,15 @@ func (p *platformPlayer) audioTools(rec *vodRecorder) {
 }
 
 type platformPlayer struct {
-	audio  *ui.Signal[[]webAudioTrack]
-	win    *mygo.Window
-	web    *mygo.WebView
-	source string
-	cancel context.CancelFunc
+	audio   *ui.Signal[[]webAudioTrack]
+	win     *mygo.Window
+	web     *mygo.WebView
+	source  string
+	cancel  context.CancelFunc
+	receive func(platformVideoState)
 
 	mu             sync.Mutex
+	staging        bool
 	nextID         uint64
 	pending        []playerCommand
 	caption        string
@@ -207,6 +209,16 @@ func (p *platformPlayer) command(name string, value float64) {
 }
 
 func (p *platformPlayer) OnState(receive func(platformVideoState)) {
+	// A staged WebView keeps its document and polling goroutine on handoff.
+	// Both callbacks run on the UI thread. Discard any in-flight staging
+	// report once playback has taken ownership of the player.
+	p.receive = receive
+	if p.cancel != nil {
+		p.mu.Lock()
+		p.staging = false
+		p.mu.Unlock()
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
 	go func() {
@@ -219,12 +231,15 @@ func (p *platformPlayer) OnState(receive func(platformVideoState)) {
 			case <-ticks.C:
 			case <-p.pictureChanged:
 			}
-			state, tracks, ok := p.poll(ctx)
+			p.mu.Lock()
+			staged := p.staging
+			p.mu.Unlock()
+			state, tracks, ok := p.poll(ctx, staged)
 			if ok {
 				p.win.Update(func() {
-					if ctx.Err() == nil {
+					if ctx.Err() == nil && staged == p.staging {
 						p.audio.Set(tracks)
-						receive(state)
+						p.receive(state)
 					}
 				})
 			}
@@ -232,9 +247,17 @@ func (p *platformPlayer) OnState(receive func(platformVideoState)) {
 	}()
 }
 
-func (p *platformPlayer) poll(ctx context.Context) (platformVideoState, []webAudioTrack, bool) {
+func (p *platformPlayer) poll(ctx context.Context, staging bool) (platformVideoState, []webAudioTrack, bool) {
 	p.mu.Lock()
+	if staging != p.staging {
+		p.mu.Unlock()
+		return platformVideoState{}, nil, false
+	}
 	commands := append([]playerCommand{}, p.pending...)
+	if staging {
+		// bindVolume can enqueue its initial command just before promotion.
+		commands = commands[:0]
+	}
 	caption := p.caption
 	p.mu.Unlock()
 	pic, picture := captionPicture(caption)
@@ -243,10 +266,11 @@ func (p *platformPlayer) poll(ctx context.Context) (platformVideoState, []webAud
 	}
 	payload, err := json.Marshal(struct {
 		Source   string              `json:"source"`
+		Staging  bool                `json:"staging"`
 		Commands []playerCommand     `json:"commands"`
 		Caption  string              `json:"caption"`
 		Picture  *webSubtitlePicture `json:"picture,omitempty"`
-	}{p.source, commands, caption, pictureUpdate(pic, p.shown)})
+	}{p.source, staging, commands, caption, pictureUpdate(pic, p.shown)})
 	if err != nil {
 		return platformVideoState{}, nil, false
 	}
@@ -292,5 +316,8 @@ func (p *platformPlayer) Destroy() {
 	if p.cancel != nil {
 		p.cancel()
 	}
-	p.web.Destroy()
+	p.receive = nil
+	if p.web != nil {
+		p.web.Destroy()
+	}
 }

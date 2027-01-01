@@ -22,9 +22,29 @@ func TestWindowsVODAdPreference(t *testing.T) {
 	first.Close()
 	second := newTestUI(t, panel, 480, 2200)
 	defer second.Close()
-	if !second.HasText("播放去广告 · 关") || filterVODAds(&libraryPlayback{}, a.store.loadSettings()) || second.HasText("下集预缓冲 · 关") {
+	if !second.HasText("播放去广告 · 关") || filterVODAds(&libraryPlayback{}, a.store.loadSettings()) || !second.HasText("下集预缓冲 · 关") {
 		t.Fatal(second.Texts())
 	}
+}
+
+func TestWindowsPreloadPreference(t *testing.T) {
+	a := &app{store: &deviceStore{dir: t.TempDir()}}
+	panel := func() { ui.Column().Children(a.playbackPreferences) }
+	toggle := func(before, after string, want bool) {
+		t.Helper()
+		view := newTestUI(t, panel, 480, 2200)
+		defer view.Close()
+		if err := view.Click(before); err != nil {
+			t.Fatal(err, view.Texts())
+		}
+		view.Advance(50 * time.Millisecond)
+		if !view.HasText(after) || a.store.loadSettings().NextEpisodePreCache != want {
+			t.Fatal(view.Texts())
+		}
+	}
+	const off, on = "下集预缓冲 · 关", "下集预缓冲 · 非计费网络"
+	toggle(off, on, true)
+	toggle(on, off, false)
 }
 
 func TestWindowsVODAdRelay(t *testing.T) {

@@ -10,25 +10,36 @@ function player(source, engine) {
     paused: true, readyState: 1, currentTime: 42, duration: 120, playbackRate: 1,
     addEventListener(name, fn) { events[name] = fn; },
     removeEventListener(name) { delete events[name]; },
-    async play() { this.paused = false; },
+    plays: 0, loads: 0, preload: "metadata",
+    async play() { this.plays++; this.paused = false; },
     pause() { this.paused = true; },
-    load() {}, removeAttribute() {},
+    load() { this.loads++; }, removeAttribute(name) { delete this[name]; },
   };
   let retries = 0;
   class Hls {
     static isSupported() { return true; }
     static ErrorTypes = { MEDIA_ERROR: "media", NETWORK_ERROR: "network" };
     static ErrorDetails = { MANIFEST_INCOMPATIBLE_CODECS_ERROR: "incompatible", FRAG_LOAD_ERROR: "fragLoadError", AUDIO_TRACK_LOAD_TIMEOUT: "audioTrackLoadTimeOut" };
-    static Events = { ERROR: "hlsError", MANIFEST_LOADED: "hlsManifest" };
+    static Events = { ERROR: "hlsError", MANIFEST_LOADED: "hlsManifest", FRAG_BUFFERED: "fragment" };
+    constructor() {
+      events.hls = this;
+      this.config = { maxBufferLength: 30, maxMaxBufferLength: 600, maxBufferSize: 60000000 };
+    }
+    pauseBuffering() { events.stops = (events.stops || 0) + 1; }
+    resumeBuffering() { events.resumes = (events.resumes || 0) + 1; }
     on(name, fn) { events[name] = fn; }
     startLoad(at) { events.restart = at; }
-    destroy() {}
+    destroy() { events.destroyed = (events.destroyed || 0) + 1; }
     recoverMediaError() { retries++; video.currentTime = 0; video.paused = true; }
     loadSource() {}
     attachMedia() {}
   }
   const dash = {
-    initialize() {}, updateSettings() {}, on(name, fn) { events[name] = fn; }, attachSource(s) { this.url = s; },
+    buffer: { bufferTimeDefault: 18, bufferTimeAtTopQuality: 30, bufferTimeAtTopQualityLongForm: 60 },
+    getSettings() { return { streaming: { buffer: this.buffer } }; },
+    updateSettings({ streaming }) { Object.assign(this.buffer, streaming.buffer); },
+    reset() { this.resets = (this.resets || 0) + 1; },
+    initialize() {}, on(name, fn) { events[name] = fn; }, attachSource(s) { this.url = s; },
     addRequestInterceptor(fn) { this.intercept = fn; }, getTracksFor() { return []; },
   };
   const window = {
@@ -41,10 +52,113 @@ function player(source, engine) {
     setTimeout(fn) { events.timeout = fn; },
   });
   let id = 0;
-  const send = (...ops) => JSON.parse(window.moonPlayer({
-    source, commands: ops.map(([name, value]) => ({ name, value, id: ++id })),
+  const poll = (staging, ...ops) => JSON.parse(window.moonPlayer({
+    source, staging, commands: ops.map(([name, value]) => ({ name, value, id: ++id })),
   }));
-  return { window, send, video, events, dash, retries: () => retries };
+  return { window, send: poll.bind(null, false), stage: poll.bind(null, true), video, events, dash, retries: () => retries };
+}
+
+function stageChecks() {
+  for (const ext of ["mp4", "m3u8", "mpd"]) {
+    const url = "https://example.org/next." + ext;
+    const { stage, send, video, events, dash } = player(url);
+    video.currentTime = 0;
+    video.readyState = 0;
+    assert.equal(stage(["play"], ["volume", 0.64]).ready, false);
+    assert.deepEqual([video.volume, video.muted, video.paused, video.plays], [0, true, true, 0]);
+    const loads = video.loads;
+    const engine = events.hls;
+    if (engine) assert.equal(engine.config.maxMaxBufferLength, 8);
+    if (ext === "mpd") assert.deepEqual(Object.values(dash.buffer), [8, 8, 8]);
+    events.click();
+    video.readyState = 3;
+    for (const name of ["loadstart", "loadedmetadata", "canplay", "play", "playing", "volumechange"]) {
+      Object.assign(video, { muted: false, volume: 1, paused: false });
+      events[name]();
+      assert.deepEqual([video.volume, video.muted, video.paused], [0, true, true]);
+    }
+    video.buffered = { length: 2, start: i => [0, 15][i], end: i => [2.125, 30][i] };
+    assert.equal(stage().bufferedPosition, 2125);
+    assert.equal(video.preload, "auto");
+    assert.equal(events.stops, undefined);
+    video.buffered.end = i => [8.125, 30][i];
+    events.fragment?.();
+    events.progress();
+    const state = stage();
+    assert.deepEqual([state.ready, state.playing, state.buffering, state.bufferedPosition], [true, false, false, 8125]);
+    assert.equal(video.plays, 0);
+    if (engine) assert.equal(events.stops, 1);
+    if (ext === "mp4") assert.equal(video.preload, "metadata");
+    assert.equal(send(["rate", 1.5]).playing, true);
+    send();
+    assert.deepEqual([video.volume, video.muted, video.plays, video.playbackRate], [0.64, false, 1, 1.5]);
+    assert.equal(video.loads, loads);
+    assert.equal(video.preload, "auto");
+    events.timeout();
+    assert.equal(video.preload, "auto");
+    if (engine) {
+      assert.equal(engine, events.hls);
+      assert.equal(events.resumes, 1);
+      assert.deepEqual(Object.values(engine.config), [30, 600, 60000000]);
+    }
+    assert.deepEqual(Object.values(dash.buffer), [18, 30, 60]);
+
+    const failed = player(url);
+    failed.stage(["play"]);
+    if (ext === "m3u8") failed.events.hlsError(null, { fatal: true, type: "network" });
+    else if (ext === "mpd") failed.events.dashError({});
+    else {
+      failed.video.error = { code: 2 };
+      failed.events.error();
+    }
+    const report = failed.stage();
+    assert.ok(report.error);
+    assert.equal(report.ready, false);
+    assert.equal(failed.video.src, undefined);
+    assert.ok(failed.video.loads > 0);
+    failed.send(["play"]);
+    failed.events.timeout();
+    failed.events.playing();
+    failed.events.click();
+    failed.events.pagehide();
+    assert.equal(failed.video.plays, 0);
+    if (ext === "m3u8") assert.equal(failed.events.destroyed, 1);
+    if (ext === "mpd") assert.equal(failed.dash.resets, 1);
+  }
+  const p = player("https://example.org/early.m3u8");
+  p.stage(["play"]);
+  p.send(["play"], ["pause"], ["volume", 0]);
+  assert.equal(p.video.plays, 0);
+  assert.equal(p.events.resumes, undefined);
+  assert.equal(p.events.hls.config.maxBufferLength, 30);
+  p.send(["play"]);
+  assert.equal(p.video.muted, true);
+  p.events.hlsError(null, { fatal: true, type: "media" });
+  p.send(["play"]);
+  assert.equal(p.video.plays, 1);
+  p.events.loadedmetadata();
+  assert.equal(p.video.currentTime, 42);
+  assert.equal(p.video.plays, 2);
+
+  const sparse = player("https://example.org/slow.mp4");
+  sparse.video.duration = NaN;
+  sparse.stage(["seek", 55]);
+  sparse.events.timeout();
+  assert.equal(sparse.video.preload, "metadata");
+  sparse.video.duration = 90;
+  sparse.events.durationchange();
+  assert.equal(sparse.video.currentTime, 42);
+  sparse.send(["play"], ["volume", 0.3]);
+  assert.equal(sparse.video.currentTime, 55);
+  assert.equal(sparse.video.volume, 0.3);
+  assert.equal(sparse.video.preload, "auto");
+
+  const broken = player("https://example.org/broken.mpd");
+  broken.stage();
+  broken.dash.updateSettings = () => { throw Error(); };
+  assert.equal(broken.send(["play"]).error, "dash-error");
+  assert.equal(broken.dash.resets, 1);
+  assert.equal(broken.video.plays, 0);
 }
 
 // Exercise the shipped parser and audio controller with an in-memory master.
@@ -68,10 +182,12 @@ video.m3u8`;
       queueMicrotask(() => callbacks.onSuccess({ url: context.url, data }, { parsing: {}, loading: {} }, context, null));
     }
   }
+  let instance;
   class TestHls extends Hls {
     static isSupported() { return true; }
     constructor(options) {
       super({ ...options, loader: MemoryLoader, autoStartLoad: false });
+      instance = this;
     }
     attachMedia() {
       queueMicrotask(() => this.trigger(Hls.Events.LEVEL_SWITCHING, { level: 0 }));
@@ -84,6 +200,19 @@ video.m3u8`;
   assert.equal(p.send(["audio", 1]).audio[1].selected, true);
   assert.equal(p.send(["audio", 99]).audio[1].selected, true);
   p.events.pagehide();
+
+  const next = player("https://example.org/next.m3u8", TestHls);
+  assert.equal(next.stage().error, "");
+  await Promise.resolve();
+  const staged = instance;
+  assert.equal(staged.config.maxBufferLength, 8);
+  next.video.buffered = { length: 1, start: () => 0, end: () => 52 };
+  next.events.progress();
+  assert.equal(next.send(["play"]).playing, true);
+  assert.equal(instance, staged);
+  for (const key of ["maxBufferLength", "maxMaxBufferLength", "maxBufferSize"])
+    assert.equal(staged.config[key], Hls.DefaultConfig[key]);
+  next.events.pagehide();
 
   profile = "hvc1.1.6.L93.B0";
   global.MediaSource.isTypeSupported = type => !type.includes("hvc1");
@@ -132,6 +261,7 @@ function codecChecks() {
 }
 
 async function check() {
+  stageChecks();
   codecChecks();
   {
     const p = player("https://cdn.example/volume.mp4");

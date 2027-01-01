@@ -71,12 +71,14 @@ func (a *app) playbackOptions(phone bool) {
 			}
 		})
 		ui.Text("自动跳过 HLS 点播中可识别的广告片段，下次打开播放时生效。").Style(mutedStyle)
-	}
-	if phone {
+		enabled, hint := "下集预缓冲 · 非计费网络", "仅在非计费网络下预缓冲下一集，包括以太网和 Wi-Fi。"
+		if phone {
+			enabled, hint = "下集预缓冲 · Wi-Fi", "仅在非计费 Wi-Fi 下预缓冲下一集。"
+		}
 		cache := ui.NewSignal(prefs.NextEpisodePreCache)
 		ui.Button(func() string {
 			if cache.Get() {
-				return "下集预缓冲 · Wi-Fi"
+				return enabled
 			}
 			return "下集预缓冲 · 关"
 		}).Style(touchStyle).OnClick(func() {
@@ -85,7 +87,9 @@ func (a *app) playbackOptions(phone bool) {
 				cache.Set(next)
 			}
 		})
-		ui.Text("仅在非计费 Wi-Fi 下预缓冲下一集。").Style(mutedStyle)
+		ui.Text(hint).Style(mutedStyle)
+	}
+	if phone {
 		picturePreferences(prefs.Gestures, save)
 		quick := ui.NewSignal(prefs.quickSeconds())
 		ui.Button(func() string { return fmt.Sprintf("快捷快进 · %d 秒", quick.Get()) }).Style(touchStyle).OnClick(func() {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"time"
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
@@ -25,14 +26,19 @@ func (p vodProfile) stageVOD(ctx context.Context, c vodCursor, quality string) *
 	session := newVODPrimary(c.film, c.line().Flag, c.episode())
 	session.preferred = quality
 	v, err := session.next(ctx, p, p.api.base)
-	if err != nil || ctx.Err() != nil || !supportedPreload(v.media, p.api.base) || mkvCandidate(v.media) {
+	if err != nil || ctx.Err() != nil || mkvCandidate(v.media) {
+		return nil
+	}
+	if !supportedPreload(v.media, p.api.base) && !(runtime.GOOS == "windows" && dashManifest(v.media) && platformMediaURLProblem(v.media, p.api.base) == "") {
 		return nil
 	}
 	return &vodStage{c, v, session}
 }
-func (m *vodManager) nextBuffer(c vodCursor, quality string) *episodeBuffer {
+func (m *vodManager) nextBuffer(c vodCursor, quality string, prefs settings) *episodeBuffer {
 	p := m.profile
 	b := &episodeBuffer{target: c.index, client: p.api, view: ui.Current(), staged: ui.NewSignal[*preparedEpisode](nil), vod: func(ctx context.Context) *vodStage { return p.stageVOD(ctx, c, quality) }}
+	b.prefs = prefs
+	m.task.a.watchDesktopPreload()
 	b.watchNetwork(m.task.a.preloadWifi)
 	ui.OnCleanup(b.drop)
 	return b

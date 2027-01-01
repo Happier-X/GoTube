@@ -2,13 +2,30 @@
 
 const video = document.querySelector("video");
 let playerVolume = 1;
+const stageSeconds = 8;
+let staging = false;
+let stageFull = false;
+let normalBuffer;
+function saveBufferSettings(settings, limits) {
+  normalBuffer = Object.fromEntries(Object.keys(limits).map(key => [key, settings[key]]));
+}
+
 function restoreVolume() {
+  if (staging || disposed) {
+    video.muted = true;
+    video.volume = 0;
+    if (!video.paused) video.pause();
+    return;
+  }
   video.volume = playerVolume;
   video.muted = playerVolume === 0;
 }
-for (const event of ["loadstart", "loadedmetadata", "canplay", "playing"]) {
+for (const event of ["loadstart", "loadedmetadata", "canplay", "play", "playing"]) {
   video.addEventListener(event, restoreVolume);
 }
+video.addEventListener("volumechange", () => {
+  if ((staging || disposed) && (!video.muted || video.volume !== 0)) restoreVolume();
+});
 const startButton = document.querySelector("button");
 let source;
 let hls;
@@ -22,6 +39,7 @@ let nativeHLS = false;
 let disposed = false;
 
 function play() {
+  if (staging || disposed || recoveringHLS || error) return;
   const request = ++playRequest;
   video.play().then(() => {
     if (request === playRequest) startButton.hidden = true;
@@ -32,7 +50,11 @@ function play() {
   });
 }
 
-startButton.addEventListener("click", () => { wantsPlayback = true; play(); });
+startButton.addEventListener("click", () => {
+  if (staging || disposed) return;
+  wantsPlayback = true;
+  play();
+});
 
 function localMediaRoot(url) {
   return url.protocol === "http:" && url.hostname === "127.0.0.1" && url.port &&
@@ -83,11 +105,18 @@ function dashCodecs(manifest) {
 // position, and selection. Never send WebView credentials to an MPD child.
 function startDASH() {
   if (!window.dashjs?.MediaPlayer || !window.MediaSource) {
-    error = "dash-unavailable";
+    fail("dash-unavailable");
     return;
   }
   dash = window.dashjs.MediaPlayer().create();
   dash.initialize(video, null, false);
+  if (staging) {
+    const { buffer } = dash.getSettings().streaming;
+    const limits = { bufferTimeDefault: stageSeconds, bufferTimeAtTopQuality: stageSeconds,
+      bufferTimeAtTopQualityLongForm: stageSeconds };
+    saveBufferSettings(buffer, limits);
+    dash.updateSettings({ streaming: { buffer: limits } });
+  }
   dash.updateSettings({ streaming: {
     text: { defaultEnabled: false },
     lastBitrateCachingInfo: { enabled: false },
@@ -107,39 +136,81 @@ function startDASH() {
     try { rejectedCodec = dashCodecs(event.data); } catch { rejectedCodec = ""; }
   });
   dash.on(events.ERROR, event => {
+    if (disposed || error) return;
     // dash.js 5.0.3: no playable streams / MediaSource type unsupported.
     const incompatible = [32, 35].includes(event?.error?.code);
-    error = (incompatible && rejectedCodec) || "dash-error";
+    fail((incompatible && rejectedCodec) || "dash-error");
   });
   dash.attachSource(source.href);
 }
 
-window.addEventListener("pagehide", () => {
+function release() {
+  if (disposed) return;
   disposed = true;
   wantsPlayback = false;
   ++playRequest;
-  dash?.reset();
-  hls?.destroy();
-}, { once: true });
+  startButton.hidden = true;
+  restoreVolume();
+  try { dash?.reset(); } catch {}
+  try { hls?.destroy(); } catch {}
+  video.removeAttribute("src");
+  video.load();
+}
+window.addEventListener("pagehide", release, { once: true });
+
+function fail(reason) {
+  error ||= reason;
+  if (staging) release();
+}
+
+// Keep the buffered ranges attached. Native preload is a browser hint.
+function limitStage() {
+  if (!staging || disposed || dash || stageFull ||
+      bufferedPosition() < (video.currentTime + stageSeconds) * 1000) return;
+  stageFull = true;
+  if (hls) hls.pauseBuffering();
+  else video.preload = "metadata";
+}
+video.addEventListener("progress", limitStage);
+
+function promote() {
+  video.preload = "auto";
+  if (hls) {
+    Object.assign(hls.config, normalBuffer);
+    if (stageFull) hls.resumeBuffering();
+  } else if (dash) {
+    dash.updateSettings({ streaming: { buffer: normalBuffer } });
+  }
+  staging = false;
+  restoreVolume();
+  applyPendingSeek();
+}
 
 let recoveredHLS = false;
 let recoveringHLS = false;
 let wantsPlayback = false;
 
+function applyPendingSeek() {
+  if (disposed || staging || recoveringHLS || pendingSeek === undefined ||
+      !Number.isFinite(video.duration)) return;
+  video.currentTime = Math.min(video.duration, pendingSeek);
+  pendingSeek = undefined;
+}
+video.addEventListener("durationchange", applyPendingSeek);
+
 function recoverHLS() {
   if (recoveringHLS) return true;
   if (!hls || recoveredHLS || error || !hls.recoverMediaError) return false;
   recoveredHLS = recoveringHLS = true;
+  ++playRequest;
+  if (Number.isFinite(video.duration)) pendingSeek ??= video.currentTime;
   video.defaultPlaybackRate = video.playbackRate;
   const restored = () => {
     if (disposed || error) return;
     recoveringHLS = false;
     restoreVolume();
     video.playbackRate = video.defaultPlaybackRate;
-    if (pendingSeek !== undefined && Number.isFinite(video.duration)) {
-      video.currentTime = Math.min(video.duration, pendingSeek);
-    }
-    pendingSeek = undefined;
+    applyPendingSeek();
     if (wantsPlayback) play();
   };
   video.addEventListener("loadedmetadata", restored, { once: true });
@@ -147,10 +218,10 @@ function recoverHLS() {
     // hls.js reattaches the media element at its saved currentTime.
     hls.recoverMediaError();
     setTimeout(() => {
-      if (recoveringHLS) {
+      if (!disposed && recoveringHLS) {
         video.removeEventListener("loadedmetadata", restored);
         recoveringHLS = false;
-        error = "decode-error";
+        fail("decode-error");
       }
     }, 8000);
     return true;
@@ -168,7 +239,7 @@ function startHLS() {
       video.src = source.href;
       return;
     }
-    error = "hls-unavailable";
+    fail("hls-unavailable");
     return;
   }
   video.removeAttribute("src");
@@ -192,6 +263,13 @@ function startHLS() {
       xhr.withCredentials = false;
     },
   });
+  if (staging) {
+    const limits = { maxBufferLength: stageSeconds, maxMaxBufferLength: stageSeconds,
+      maxBufferSize: 12 * 1024 * 1024 };
+    saveBufferSettings(hls.config, limits);
+    Object.assign(hls.config, limits);
+    hls.on(Hls.Events.FRAG_BUFFERED, limitStage);
+  }
   // One restart after the library exhausts its own segment retries. Wait
   // until its fatal-error handler has stopped loading before restarting.
   let restarted = false;
@@ -204,7 +282,11 @@ function startHLS() {
     const status = data.response?.code;
     const detail = Hls.ErrorDetails;
     if (data.details && data.details === detail.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {
-      error = rejectedCodec || "codecs-unsupported";
+      fail(rejectedCodec || "codecs-unsupported");
+      return;
+    }
+    if (staging) {
+      fail(data.type === Hls.ErrorTypes.MEDIA_ERROR ? "decode-error" : "hls-error");
       return;
     }
     if (!restarted && data.type === Hls.ErrorTypes.NETWORK_ERROR &&
@@ -216,28 +298,30 @@ function startHLS() {
         if (disposed || error || recoveringHLS) return;
         try {
           hls.startLoad(Number.isFinite(video.duration) ? video.currentTime : -1);
-        } catch { error = "hls-error"; }
+        } catch { fail("hls-error"); }
       }, 1000);
       return;
     }
     if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-      if (!recoverHLS()) error = "decode-error";
-    } else error = "hls-error";
+      if (!recoverHLS()) fail("decode-error");
+    } else fail("hls-error");
   });
   hls.loadSource(source.href);
-  hls.attachMedia(video);
+  if (!disposed) hls.attachMedia(video);
 }
 
 video.addEventListener("error", () => {
+  if (disposed || error) return;
   if (video.error?.code === MediaError.MEDIA_ERR_DECODE) {
-    if (!recoverHLS()) error = error || rejectedCodec || "decode-error";
+    if (staging || !recoverHLS()) fail(rejectedCodec || "decode-error");
     return;
   }
-  if (!dash && !hls && !nativeHLS && source && !error && video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
+  if (!dash && !hls && !nativeHLS && source && video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
       !/\.(mp4|mkv|webm|mov|m4v)$/i.test(source.pathname)) {
-    startHLS(); // Some endpoints serve an HLS manifest without a file extension.
+    // Some endpoints serve an HLS manifest without a file extension.
+    try { startHLS(); } catch { fail("hls-error"); }
   } else if (video.error) {
-    error = error || (video.error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED ? "unsupported-source" : "media-error");
+    fail(video.error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED ? "unsupported-source" : "media-error");
   }
 });
 
@@ -337,7 +421,20 @@ function bufferedPosition() {
   return Math.round(t * 1000);
 }
 
-window.moonPlayer = ({ source: address, commands, caption, picture }) => {
+window.moonPlayer = ({ source: address, commands = [], caption, picture, staging: staged = false }) => {
+  // A WebView owns one source. Promotion reuses its engine and command IDs.
+  if (!source && !disposed && staged) {
+    staging = true;
+    video.autoplay = false;
+    video.preload = "auto";
+    startButton.hidden = true;
+    // Sparse native ranges may never reach the contiguous target.
+    setTimeout(() => {
+      if (staging && !disposed && !hls && !dash) video.preload = "metadata";
+    }, 12000);
+  }
+  const promoting = staging && !staged && !disposed;
+  if (staging) restoreVolume();
   // Apply the final volume before attaching media or starting playback.
   for (const { id, name, value } of commands) {
     if (name === "volume" && id > lastCommand && Number.isFinite(value)) {
@@ -348,7 +445,12 @@ window.moonPlayer = ({ source: address, commands, caption, picture }) => {
   if (picture !== undefined) updatePicture(picture);
   const label = document.getElementById("caption");
   if (label.textContent !== caption) label.textContent = caption || "";
-  if (!source && !error) {
+  if (promoting) {
+    try { promote(); } catch {
+      fail(hls ? "hls-error" : "dash-error");
+    }
+  }
+  if (!source && !error && !disposed) {
     try {
       source = new URL(address);
       if ((!localMediaRoot(source) && source.protocol !== "https:") || source.username || source.password) throw new Error();
@@ -360,15 +462,18 @@ window.moonPlayer = ({ source: address, commands, caption, picture }) => {
         video.src = source.href;
       }
     } catch {
-      error = "invalid-url";
+      fail("invalid-url");
     }
   }
 
   for (const { id, name, value } of commands) {
-    if (id <= lastCommand) continue;
+    if (disposed || id <= lastCommand) continue;
     lastCommand = id;
     switch (name) {
-      case "play": wantsPlayback = true; play(); break;
+      case "play":
+        wantsPlayback = true;
+        if (!promoting) play();
+        break;
       case "pause":
         wantsPlayback = false;
         ++playRequest;
@@ -376,22 +481,29 @@ window.moonPlayer = ({ source: address, commands, caption, picture }) => {
         video.pause();
         break;
       case "seek":
-        if (recoveringHLS) pendingSeek = value;
-        else if (Number.isFinite(video.duration)) video.currentTime = value;
+        if (Number.isFinite(value)) {
+          pendingSeek = value;
+          applyPendingSeek();
+        }
         break;
       case "rate": video.defaultPlaybackRate = video.playbackRate = value; break;
       case "audio": audioChoices(value); break;
     }
   }
 
+  if (staging && !disposed) {
+    restoreVolume();
+    limitStage();
+  }
+  if (promoting && wantsPlayback) play();
   if (!video.seeking && !recoveringHLS) position = video.currentTime;
   return JSON.stringify({
-    audio: audioChoices(),
-    buffering: wantsPlayback && !recoveringHLS && !video.paused && !video.ended &&
+    audio: disposed ? [] : audioChoices(),
+    buffering: !staging && wantsPlayback && !recoveringHLS && !video.paused && !video.ended &&
       !video.seeking && video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA,
-    bufferedPosition: bufferedPosition(),
-    ready: video.readyState >= HTMLMediaElement.HAVE_METADATA,
-    playing: !video.paused && !video.ended,
+    bufferedPosition: disposed ? 0 : bufferedPosition(),
+    ready: !disposed && video.readyState >= HTMLMediaElement.HAVE_METADATA,
+    playing: !disposed && !staging && !video.paused && !video.ended,
     ended: video.ended,
     position,
     duration: Number.isFinite(video.duration) ? video.duration : 0,

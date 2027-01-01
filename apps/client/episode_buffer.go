@@ -45,16 +45,18 @@ func (c *apiClient) playbackEpisodeList(ctx context.Context, item searchResult, 
 }
 
 type preparedEpisode struct {
-	vod     *vodStage
-	client  *apiClient
-	detail  searchResult
-	index   int
-	media   string
-	player  *platformPlayer
-	state   platformVideoState
-	expires time.Time
-	readyBy time.Time
-	stop    func()
+	vod        *vodStage
+	client     *apiClient
+	detail     searchResult
+	index      int
+	media      string
+	player     *platformPlayer
+	state      platformVideoState
+	expires    time.Time
+	readyBy    time.Time
+	stop       func()
+	relayURL   string
+	closeRelay func()
 }
 
 func (p *preparedEpisode) release() {
@@ -68,6 +70,10 @@ func (p *preparedEpisode) release() {
 	if p.player != nil {
 		p.player.Destroy()
 		p.player = nil
+	}
+	if p.closeRelay != nil {
+		p.closeRelay()
+		p.closeRelay = nil
 	}
 }
 func (p *preparedEpisode) matches(client *apiClient, item searchResult, index int) bool {
@@ -89,6 +95,7 @@ func (a *app) takePrepared(item searchResult, index int) *preparedEpisode {
 }
 
 type episodeBuffer struct {
+	prefs      settings
 	vod        func(context.Context) *vodStage
 	target     int // -1 when no eligible next episode exists
 	view       *ui.Context
@@ -177,11 +184,6 @@ func (b *episodeBuffer) handoff(a *app, target int) {
 	})
 }
 
-func wifiForVideo(ctx context.Context) bool {
-	var ok bool
-	return mygo.Native(moonAndroidPlugin).Call(ctx, "videoWifi", nil, &ok) == nil && ok
-}
-
 func supportedPreload(raw, site string) bool {
 	if mediaURLProblem(raw, site) != "" {
 		return false
@@ -208,6 +210,10 @@ func preloadWindow(short bool, position, duration time.Duration, buffered int) b
 // Only compete for bandwidth if eight seconds of playback (or the whole
 // remaining episode) are buffered. Never infer spare capacity from -1.
 func preloadBudget(short bool, position, duration time.Duration, buffered int, speed float64, end time.Duration) bool {
+	return preloadBudgetUntil(short, position, duration, buffered, speed, end, duration*time.Duration(buffered)/100)
+}
+
+func preloadBudgetUntil(short bool, position, duration time.Duration, buffered int, speed float64, end, bufferedUntil time.Duration) bool {
 	if buffered < 0 || buffered > 100 || speed <= 0 || end <= position || end > duration ||
 		!preloadWindow(short, position, end, buffered) {
 		return false
@@ -216,13 +222,17 @@ func preloadBudget(short bool, position, duration time.Duration, buffered int, s
 	if remaining > time.Duration(float64(45*time.Second)*speed) {
 		return false
 	}
-	ahead := duration*time.Duration(buffered)/100 - position
+	ahead := bufferedUntil - position
 	return ahead >= min(time.Duration(float64(8*time.Second)*speed), remaining)
 }
 
-// Only one non-playing TextureView. A URL alone does not prepare MyGo's
-// MediaPlayer. Keep its Surface attached and hand that exact player over.
 func (b *episodeBuffer) tick(a *app, cur platformVideoState, buffered int, speed float64, outro time.Duration) {
+	b.tickUntil(a, cur, buffered, speed, outro, cur.Duration*time.Duration(buffered)/100)
+}
+
+// WebView2 reports contiguous buffered time. Rounding to a whole percent
+// can lose more than a minute on a long movie.
+func (b *episodeBuffer) tickUntil(a *app, cur platformVideoState, buffered int, speed float64, outro, bufferedUntil time.Duration) {
 	if b == nil || b.target < 0 || cur.Ended {
 		return
 	}
@@ -240,7 +250,7 @@ func (b *episodeBuffer) tick(a *app, cur platformVideoState, buffered int, speed
 	if cur.Position >= end {
 		return
 	}
-	if !preloadBudget(b.current.short, cur.Position, cur.Duration, buffered, speed, end) {
+	if !preloadBudgetUntil(b.current.short, cur.Position, cur.Duration, buffered, speed, end, bufferedUntil) {
 		b.drop()
 		return
 	}
@@ -262,8 +272,8 @@ func (b *episodeBuffer) tick(a *app, cur platformVideoState, buffered int, speed
 		var stage *vodStage
 		if b.vod == nil {
 			d, media = client.preloadMedia(work, item, index)
-		} else if wifiForVideo(work) {
-			if stage = b.vod(work); stage != nil && wifiForVideo(work) {
+		} else if preloadNetworkAllowed(work) {
+			if stage = b.vod(work); stage != nil && preloadNetworkAllowed(work) {
 				media = stage.video.media
 			}
 		}
@@ -279,15 +289,23 @@ func (b *episodeBuffer) tick(a *app, cur platformVideoState, buffered int, speed
 				b.failed()
 				return
 			}
-			player, err := newPlatformPlayer(a.win, media, stage != nil)
+			p := &preparedEpisode{client: client, detail: d, index: index, media: media, vod: stage, expires: time.Now().Add(5 * time.Minute), readyBy: time.Now().Add(12 * time.Second)}
+			source, err := p.stageSource(b.prefs)
 			if err != nil {
 				b.failed()
 				return
 			}
-			p := &preparedEpisode{client: client, detail: d, index: index, media: media, player: player, expires: time.Now().Add(5 * time.Minute), readyBy: time.Now().Add(12 * time.Second)}
-			p.vod = stage
+			player, err := newPlatformPlayer(a.win, source, stage != nil)
+			if err != nil {
+				p.release()
+				b.failed()
+				return
+			}
+			p.player = player
+			player.stagePlayback()
 			player.OnState(func(st platformVideoState) {
 				if p.player != nil {
+					st.Ready = player.stageReady(st)
 					p.state = st
 				}
 			})
@@ -297,7 +315,7 @@ func (b *episodeBuffer) tick(a *app, cur platformVideoState, buffered int, speed
 				if ctx.Err() != nil {
 					return
 				}
-				if time.Now().After(p.expires) || p.state.Playing || p.state.Error != "" || (!p.state.Ready && time.Now().After(p.readyBy)) {
+				if time.Now().After(p.expires) || p.state.Playing || p.state.Ended || p.state.Error != "" || (!p.state.Ready && time.Now().After(p.readyBy)) {
 					b.failed()
 					return
 				}
@@ -314,14 +332,14 @@ func (b *episodeBuffer) failed() {
 }
 
 func (c *apiClient) preloadMedia(ctx context.Context, item searchResult, index int) (searchResult, string) {
-	if wifiForVideo(ctx) {
+	if preloadNetworkAllowed(ctx) {
 		if d, ok := c.preloadDetail(ctx, item, index); ok {
 			// Check the upstream before a local relay can mask an unsupported URL.
 			if !supportedPreload(c.vodURL(&d, index), c.base) {
 				return searchResult{}, ""
 			}
 			media := c.playableVOD(ctx, &d, index)
-			if supportedPreload(media, c.base) && wifiForVideo(ctx) {
+			if supportedPreload(media, c.base) && preloadNetworkAllowed(ctx) {
 				return d, media
 			}
 		}

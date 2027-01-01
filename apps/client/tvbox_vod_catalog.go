@@ -263,6 +263,7 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 			return
 		}
 		old := controls
+		old.prepared.release()
 		if sameEpisode {
 			at = old.vodRetryPosition()
 		}
@@ -386,6 +387,9 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 			return
 		}
 		if v := video.Get(); v != nil {
+			if staged := controls.prepared; staged != nil {
+				ui.OnCleanup(staged.release)
+			}
 			launchPrefs := prefs
 			if !tryExternal {
 				launchPrefs.VODExternal = ""
@@ -413,8 +417,8 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 				autoVODSubtitles(chrome, v.tracks, mkvCandidate(v.media))
 				active := func() bool { return video.Peek() == v && t.ctx.Err() == nil && !t.busy.Peek() }
 				if hasNext {
-					if runtime.GOOS == "android" && prefs.NextEpisodePreCache && prefs.VODProxy == "" {
-						chrome.buffer = m.nextBuffer(next, recorder.entry.Quality)
+					if (runtime.GOOS == "android" || runtime.GOOS == "windows" && prefs.VODExternal == "") && prefs.NextEpisodePreCache && prefs.VODProxy == "" {
+						chrome.buffer = m.nextBuffer(next, recorder.entry.Quality, prefs)
 					}
 					chrome.nextEpisode = func() {
 						if active() {
