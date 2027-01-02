@@ -38,7 +38,7 @@ import okhttp3.Response;
  * By default one Android isolated UID per provider session. Only open a verified read-only file
  * in the child. No site client, account, WebView, cookies or filesystem API is
  * delegated. A provider can ask for a bounded GET to an exact approved host.
- * The device-approved Guard build instead runs with the application's UID.
+ * Only the pinned Guard build can run with the application's UID, unless disabled locally.
  */
 abstract class SpiderServiceBase extends Service {
     // Do not include messages, URLs or rule parameters in logs.
@@ -320,21 +320,24 @@ abstract class SpiderServiceBase extends Service {
     private static final MoonSpiderSessions<Binding> sessions =
             new MoonSpiderSessions<>(3, 90000, new ScheduledThreadPoolExecutor(1));
 
-    // Deliberately independent of server and subscription pins. A new binary
-    // requires a new build and new local consent, including after backup restore.
+    // Server and subscription pins cannot extend the app's built-in allowlist.
     private static final String GUARD_PIN = "0e6ffcca795b979a080f59722604181f4fa806f2647a816b43a0fba9137c1093";
 
-    private static File guardConsent(Context context) {
-        return new File(context.getNoBackupFilesDir(), "guard-approved-" + GUARD_PIN);
+    private static File guardOptOut(Context context) {
+        return new File(context.getNoBackupFilesDir(), "guard-disabled");
     }
 
-    static boolean guardEnabled(Context context) { return guardConsent(context).isFile(); }
+    static boolean guardEnabled(Context context) {
+        File disabled = guardOptOut(context);
+        File dir = disabled.getParentFile();
+        return dir != null && dir.isDirectory() && dir.canExecute() && !disabled.exists();
+    }
 
     static void setGuardEnabled(Context context, boolean enabled) throws IOException {
-        File consent = guardConsent(context);
-        if (enabled) consent.createNewFile();
-        else consent.delete();
-        if (consent.isFile() != enabled) throw new IOException();
+        File disabled = guardOptOut(context);
+        if (enabled) disabled.delete();
+        else disabled.createNewFile();
+        if (guardEnabled(context) != enabled) throw new IOException();
     }
 
     private static boolean approvedGuard(Context context, JSONObject plugin) {

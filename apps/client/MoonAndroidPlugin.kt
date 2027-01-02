@@ -444,7 +444,7 @@ class MoonAndroidPlugin : MyGoPlugin {
                     val enabled = SpiderServiceBase.guardEnabled(activity)
                     android.app.AlertDialog.Builder(activity)
                         .setTitle("饭太硬 Guard 兼容模式 · " + if (enabled) "已开启" else "已关闭")
-                        .setMessage("仅适用于指纹 0e6ffcca…7c1093 的插件版本。开启后，插件在普通独立进程中运行，可联网、读写应用数据，包括登录凭据。本机所有账号共用此设置。仅在信任插件来源时开启。关闭会中断该插件的播放。")
+                        .setMessage("已验证版本默认开启，可联网和读写应用数据，包括登录凭据。本机所有账号共用此设置。关闭后，部分饭太硬线路将无法播放。")
                         .setNegativeButton("取消", null)
                         .setPositiveButton(if (enabled) "关闭" else "信任并开启") { _, _ ->
                             runCatching {
