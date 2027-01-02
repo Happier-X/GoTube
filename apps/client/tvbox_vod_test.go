@@ -268,6 +268,26 @@ func TestVODXMLAndProfiles(t *testing.T) {
 	}
 }
 
+func TestVODWallLocalSearch(t *testing.T) {
+	for _, searchable := range []int{0, 1} {
+		a := &app{router: ui.NewRouter("/browse")}
+		m := &vodManager{task: mobileTask{a: a}}
+		page := &vodPage{site: tvbox.Site{Type: tvbox.SiteSpider, Searchable: searchable}, page: 1,
+			items: []tvbox.Vod{{ID: "msearch:###心诉###cover", Title: "心诉"}}}
+		tt := newTestUI(t, func() {
+			ui.Column().Children(func() {
+				m.vodItems(page, ui.NewSignal(""), ui.NewSignal(false), func(vodPage) {
+					t.Error("searched only the wall")
+				}, func(tvbox.Vod) { t.Error("opened a placeholder as a film") })
+			})
+		}, 390, 844)
+		defer tt.Close()
+		if err := tt.Click("心诉"); err != nil || a.router.Path() != "/search" || a.vodNav.find(a.router.Query("local")).query != "心诉" {
+			t.Fatal(err, a.router.Path(), tt.Texts())
+		}
+	}
+}
+
 func TestVODBrowseUI(t *testing.T) {
 	site := tvbox.Site{Name: "站点", Key: "one", Type: tvbox.SiteCMSJSON, API: "https://cms.example/api", Searchable: 1}
 	page := ui.NewSignal(&vodPage{site: site, page: 1, categories: []tvbox.Category{{ID: "1", Name: "电影", Filters: []tvbox.Filter{{Key: "year", Name: "年份", Options: []tvbox.FilterOption{{Name: "今年", Value: "2026"}}}}}}})

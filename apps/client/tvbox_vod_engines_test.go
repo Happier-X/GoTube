@@ -181,16 +181,16 @@ func TestVODPluginAuthorization(t *testing.T) {
 		case "home":
 			return `{"class":[{"type_id":"a","type_name":"动漫"}]}`, nil
 		case "homeVod":
-			return `[{"vod_id":"7","vod_name":"动画"}]`, nil
+			return `[{"vod_id":"7","vod_name":"动画","vod_play_from":"backup","vod_play_url":"第一集$home"}]`, nil
 		case "category":
 			if flag != "2\n{}" || value != "a" {
 				t.Fatal(value, flag)
 			}
 			return `{"list":[]}`, nil
 		case "detail":
-			return `{"data":{"vod_id":"7","vod_name":"动画","vod_play_from":"foo","vod_play_url":"第一集$ep"}}`, nil
+			return `{"data":{"vod_id":"7","vod_name":"动画","vod_play_from":"foo$$$bar","vod_play_url":"第一集$$ep#第二集$key$part$$$第一集$other"}}`, nil
 		case "play":
-			if value != "ep" || flag != "foo" || ctx.Value(spiderDetailIDKey{}) != "7" {
+			if value != "$ep" || flag != "foo" || ctx.Value(spiderDetailIDKey{}) != "7" {
 				t.Fatal(value, flag)
 			}
 			return `{"url":"https://video.example/page","parse":1}`, nil
@@ -212,6 +212,9 @@ func TestVODPluginAuthorization(t *testing.T) {
 	if err != nil || len(home.items) != 1 || len(home.categories) != 1 {
 		t.Fatal(home, err)
 	}
+	if routes := home.inline["7"]; len(routes) != 1 || len(routes[0].Episodes) != 1 || routes[0].Episodes[0].URL != "home" {
+		t.Error("lost home episodes", routes)
+	}
 	reader, err := p.reader(ctx, home)
 	if err != nil {
 		t.Fatal(err)
@@ -220,7 +223,7 @@ func TestVODPluginAuthorization(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, err := reader.Detail(ctx, site, "7")
-	if err != nil || len(d.Routes) != 1 {
+	if err != nil || len(d.Routes) != 2 || len(d.Routes[0].Episodes) != 2 || d.Routes[0].Episodes[1].URL != "key$part" {
 		t.Fatal(d, err)
 	}
 	r := d.Routes[0]

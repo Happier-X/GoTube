@@ -933,7 +933,7 @@ func (c *Client) Home(ctx context.Context, site Site) (*HomeResult, error) {
 		r, err = c.spiderResult(ctx, site, "homeContent", map[string]string{"filter": "true"})
 		if err == nil && len(r.items) == 0 {
 			if rec, err2 := c.spiderResult(ctx, site, "homeVideoContent", nil); err2 == nil {
-				r.items = rec.items
+				r.items, r.routes = rec.items, rec.routes
 			}
 		}
 	case SiteCMSJSON, SiteCMSXML:
@@ -966,7 +966,7 @@ func (c *Client) Home(ctx context.Context, site Site) (*HomeResult, error) {
 	for i := range cats {
 		cats[i].Filters = r.filters[cats[i].ID]
 	}
-	return &HomeResult{Categories: cats, Items: r.items}, nil
+	return &HomeResult{Categories: cats, Items: r.items, routes: r.routes}, nil
 }
 
 // ---------------------------------------------------------------- Category
@@ -2052,7 +2052,11 @@ func parseJSONCatalog(site Site, data []byte, managed bool) (*result, error) {
 			Class:  string(v.Class), DoubanID: string(v.DoubanID),
 			Folder: strings.EqualFold(tag, "folder"),
 		})
-		r.routes = append(r.routes, splitRoutes(string(v.PlayFrom), string(v.PlayURL), site.Type == SiteSpider, managed))
+		routes := splitRoutes(string(v.PlayFrom), string(v.PlayURL), site.Type == SiteSpider, managed)
+		if site.Type == SiteSpider && strings.TrimSpace(string(v.PlayURL)) != "" && !hasEpisodes(routes) {
+			r.items[len(r.items)-1].UnparsedEpisodes = true
+		}
+		r.routes = append(r.routes, routes)
 	}
 	return r, nil
 }
@@ -2198,10 +2202,9 @@ func splitEpisodes(s string, managed bool) []Episode {
 			continue
 		}
 		name, u := "", raw
+		// Only the first separator belongs to the label. The player may
+		// require further dollar signs as part of the opaque episode ID.
 		if label, link, ok := strings.Cut(raw, "$"); ok {
-			if !managed {
-				link, _, _ = strings.Cut(link, "$")
-			}
 			name, u = strings.TrimSpace(label), strings.TrimSpace(link)
 		}
 		if u == "" {

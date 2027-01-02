@@ -75,6 +75,7 @@ func (p vodProfile) browse(ctx context.Context, sel *vodSelection, q vodPage) (*
 			q.homeIssue = vodRequestError(err, errors.New("首页不可用，可尝试搜索影片")).Error()
 		} else {
 			q.categories, q.items = home.Categories, home.Items
+			q.inline = home.InlineRoutes()
 		}
 	} else {
 		var result *tvbox.PageResult
@@ -898,7 +899,7 @@ func (m *vodManager) vodItems(p *vodPage, query *ui.Signal[string], busy *ui.Sig
 		ui.Text("暂无影片，可切换分类或搜索").Style(mutedStyle)
 	}
 	items := slices.DeleteFunc(slices.Clone(p.items), func(v tvbox.Vod) bool {
-		return v.Title == "" || v.Action != "" || len(v.ID) > 8192 || v.SearchOnly() && !p.site.CanSearch()
+		return v.Title == "" || v.Action != "" || len(v.ID) > 8192 || v.SearchOnly() && (v.Folder || len(v.Title) > 1024)
 	})
 	localGrid(items, func(v tvbox.Vod) {
 		m.localCard(v.Title, strings.Join(compactPlaybackMeta(v.Year, v.Remarks), " · "), v.CoverURL, func() {
@@ -916,10 +917,7 @@ func (m *vodManager) vodItems(p *vodPage, query *ui.Signal[string], busy *ui.Sig
 				q.category = v.ID
 				load(q)
 			case v.SearchOnly():
-				if p.site.CanSearch() {
-					query.Set(v.Title)
-					search(v.Title)
-				}
+				m.task.a.openLocalSearch(v.Title)
 			default:
 				open(v)
 			}
@@ -941,8 +939,14 @@ func emptyFilmActions(d *vodFilm, busy *ui.Signal[bool], find func(), manual fun
 }
 
 func vodEpisodes(d *tvbox.VodDetail, busy *ui.Signal[bool], route *ui.Signal[int], changed func(), login func(driveShare), play func(string, tvbox.Episode)) {
+	if d.Vod.UnparsedEpisodes {
+		ui.Text("插件返回了播放列表，但未能解析出分集。").Style(mutedStyle)
+		if len(d.Routes) == 0 {
+			return
+		}
+	}
 	if len(d.Routes) == 0 {
-		ui.Text("此影片暂无可用线路").Style(mutedStyle)
+		ui.Text("当前站点的影片详情没有提供播放线路。").Style(mutedStyle)
 		return
 	}
 	ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Overflow(s.ScrollX)).Children(func() {

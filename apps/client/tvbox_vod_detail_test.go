@@ -54,6 +54,7 @@ func TestLocalSpiderInlineRoutes(t *testing.T) {
 	for _, tc := range []struct{ name, list, detail, flag string }{
 		{"search playlist", row, summary, "正片"},
 		{"ambiguous", row + "," + summary, summary, ""},
+		{"unreadable", summary, `{"vod_id":"7","vod_name":"心诉","vod_play_url":"第4集$"}`, ""},
 		{"drive", row, `{"vod_id":"7","vod_name":"心诉","vod_play_from":"夸克原画"}`, "夸克原画"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,6 +81,9 @@ func TestLocalSpiderInlineRoutes(t *testing.T) {
 				t.Fatal(err)
 			}
 			d.UseInlineRoutes(page.InlineRoutes())
+			if d.Vod.UnparsedEpisodes != (tc.name == "unreadable") {
+				t.Fatal("wrong diagnosis for empty playlist")
+			}
 			if tc.flag == "" {
 				if len(d.Routes) != 0 {
 					t.Fatal(d.Routes)

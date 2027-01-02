@@ -249,6 +249,8 @@ type Category struct {
 
 // Vod represents one movie, series, anime, variety show, or netdisk item.
 type Vod struct {
+	UnparsedEpisodes bool `json:"-"` // Plugin provided playlist text but no episodes could be read.
+
 	Class, DoubanID string // GoTube identity and category filters
 	SiteKey         string
 	SiteName        string
@@ -277,8 +279,13 @@ func (v Vod) SearchOnly() bool {
 
 // HomeResult holds categories, filter definitions, and optional recommended items.
 type HomeResult struct {
+	routes     [][]PlayRoute
 	Categories []Category
 	Items      []Vod
+}
+
+func (h *HomeResult) InlineRoutes() map[string][]PlayRoute {
+	return (&PageResult{Items: h.Items, routes: h.routes}).InlineRoutes()
 }
 
 // PageResult holds one page of category or search VOD items.
@@ -347,6 +354,9 @@ func (p *PageResult) InlineRoutes() map[string][]PlayRoute {
 func (d *VodDetail) UseInlineRoutes(routes map[string][]PlayRoute) {
 	if !d.alias && len(d.Routes) == 0 && !d.Vod.Folder && d.Vod.Action == "" {
 		d.Routes = routes[d.Vod.ID]
+		if hasEpisodes(d.Routes) {
+			d.Vod.UnparsedEpisodes = false
+		}
 	}
 }
 
