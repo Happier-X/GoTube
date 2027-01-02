@@ -52,6 +52,7 @@ type vodPage struct {
 	homeIssue         string
 	categories        []tvbox.Category
 	items             []tvbox.Vod
+	inline            map[string][]tvbox.PlayRoute
 	category, keyword string
 	filters           map[string]string
 	page              int
@@ -59,6 +60,7 @@ type vodPage struct {
 }
 
 func (p vodProfile) browse(ctx context.Context, sel *vodSelection, q vodPage) (*vodPage, error) {
+	q.inline = nil
 	site := q.site
 	reader, err := p.reader(ctx, &q)
 	if err != nil {
@@ -89,6 +91,7 @@ func (p vodProfile) browse(ctx context.Context, sel *vodSelection, q vodPage) (*
 			return nil, vodRequestError(err, errCMS)
 		}
 		q.items, q.more = result.Items, result.HasMore
+		q.inline = result.InlineRoutes()
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -890,6 +893,7 @@ func (m *vodManager) vodItems(p *vodPage, query *ui.Signal[string], busy *ui.Sig
 				// Keep the request, not the posters and results of every visited page.
 				parent := *p
 				parent.items = nil
+				parent.inline = nil
 				q.parent, q.folder = &parent, v.Title
 				q.category = v.ID
 				load(q)

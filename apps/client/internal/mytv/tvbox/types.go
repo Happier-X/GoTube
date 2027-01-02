@@ -309,6 +309,45 @@ type PlayRoute struct {
 type VodDetail struct {
 	Vod    Vod
 	Routes []PlayRoute
+	alias  bool
+}
+
+func hasEpisodes(lines []PlayRoute) bool {
+	for _, line := range lines {
+		if len(line.Episodes) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// InlineRoutes belongs only to this page of this site. Ambiguous IDs are
+// excluded so a summary cannot inherit another search result's episodes.
+func (p *PageResult) InlineRoutes() map[string][]PlayRoute {
+	var out map[string][]PlayRoute
+	seen := make(map[string]bool)
+	for i, v := range p.Items {
+		if seen[v.ID] {
+			delete(out, v.ID)
+			continue
+		}
+		seen[v.ID] = true
+		if v.SearchOnly() || v.Folder || v.Action != "" || i >= len(p.routes) || !hasEpisodes(p.routes[i]) {
+			continue
+		}
+		if out == nil {
+			out = make(map[string][]PlayRoute)
+		}
+		out[v.ID] = p.routes[i]
+	}
+	return out
+}
+
+// Never override fresh detail routes, including locked drive placeholders.
+func (d *VodDetail) UseInlineRoutes(routes map[string][]PlayRoute) {
+	if !d.alias && len(d.Routes) == 0 && !d.Vod.Folder && d.Vod.Action == "" {
+		d.Routes = routes[d.Vod.ID]
+	}
 }
 
 // SearchHit holds one site's results from a concurrent aggregated search.

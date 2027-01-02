@@ -101,7 +101,12 @@ func (p vodProfile) film(ctx context.Context, h vodHit) (*vodFilm, error) {
 	if err != nil {
 		return nil, vodRequestError(err, errors.New("无法读取影片详情，请更换片源"))
 	}
-	h.item = fillIdentity(vodIdentity(d.Vod), h.item)
+	item := fillIdentity(vodIdentity(d.Vod), h.item)
+	if compatibleTitle(item, h.item) {
+		d.UseInlineRoutes(q.inline)
+	}
+	q.inline = nil
+	h.item = item
 	return &vodFilm{hit: h, detail: d}, nil
 }
 
@@ -214,6 +219,7 @@ func (p vodProfile) searchJob(ctx context.Context, j vodSearchJob, word string) 
 		out.err = err
 		return
 	}
+	out.job.source.page.inline = result.InlineRoutes()
 	seen := map[string]bool{}
 	for _, v := range result.Items {
 		if v.SearchOnly() || v.Action != "" || v.Folder || strings.TrimSpace(v.Title) == "" || len(v.Title) > 1024 || len(v.ID) > 8192 || seen[v.ID] {

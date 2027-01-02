@@ -1031,17 +1031,27 @@ func (c *Client) Detail(ctx context.Context, site Site, vodID string) (*VodDetai
 	if len(r.items) == 0 {
 		return nil, fmt.Errorf("tvbox: %s returned no detail for %s", site.Name, vodID)
 	}
-	if c.managed != nil {
-		// GoTube history IDs are scoped to one source. Never let the first
-		// unrelated result inherit the ID that was requested.
-		for i, v := range r.items {
-			if v.ID == vodID {
-				return &VodDetail{Vod: v, Routes: r.routes[i]}, nil
-			}
+	// A detail reply can include recommendations or a summary before the
+	// actual playlist. Match the requested ID before considering aliases.
+	first := -1
+	for i, v := range r.items {
+		if v.ID != vodID {
+			continue
 		}
+		if first < 0 {
+			first = i
+		}
+		if hasEpisodes(r.routes[i]) {
+			return &VodDetail{Vod: v, Routes: r.routes[i]}, nil
+		}
+	}
+	if first >= 0 {
+		return &VodDetail{Vod: r.items[first], Routes: r.routes[first]}, nil
+	}
+	if c.managed != nil || len(r.items) != 1 {
 		return nil, errEnvelope
 	}
-	d := &VodDetail{Vod: r.items[0], Routes: r.routes[0]}
+	d := &VodDetail{Vod: r.items[0], Routes: r.routes[0], alias: true}
 	// A site may answer under another id that it does not accept back, such as
 	// the last segment of the share link asked for (#1411).
 	d.Vod.ID = vodID
