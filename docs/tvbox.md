@@ -300,6 +300,8 @@ java -cp "build/js-check;build/js-check/*" dev.mygo.ScriptProbe
 
 ## 为网页端或不兼容的规则配置独立服务
 
+饭太硬等需要可写缓存和原生库的 Guard 入口可由站长在[专用 Android 运行环境](../apps/tvbox-runtime/android/README.md)中部署。只在服务端绑定已审核的入口。用户登录 GoTube 后使用站点搜索即可，不需要安装其他应用。客户端本机订阅仍在本机运行。
+
 仓库提供 [Python、PHP、Node.js 与 drpy2 服务](../apps/tvbox-runtime/README.md)，兼容以下两种查询格式。绑定后的片源可通过 GoTube 站点在 Android、Windows 和网页端使用。手机无需安装脚本解释器。
 
 在隔离环境中部署并审核相应规则。为每个源准备一个固定接口，限制服务可访问的网络和文件，避免挂载主站配置、密钥或 Docker 套接字。不要将服务管理接口暴露到公网。

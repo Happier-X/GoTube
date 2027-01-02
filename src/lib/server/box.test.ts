@@ -8,7 +8,7 @@ import {
   mergeBox,
   parseBox,
 } from './box-config';
-import { mobileSources } from './search-plan';
+import { mobilePlan, mobileSources } from './search-plan';
 import { publicHttp, readBox } from './box-http';
 import { tvboxPlayPath } from '@/lib/tvbox';
 import {
@@ -63,6 +63,36 @@ const mock = (text: string) =>
     }),
   });
 const config = { SourceConfig: [], LiveConfig: [] } as unknown as AdminConfig;
+it('routes an approved Guard source through the host without publishing the endpoint', async () => {
+  const preview = parseBox(raw.replace('csp_Test', 'csp_TestGuard'), base);
+  const row = preview.rows.find((r) => r.kind === 'jar')!;
+  const keys = [row.key];
+  const approved = approvePhoneRows(preview, keys, {
+    [row.phone!.jar]: { sha256: 'a'.repeat(64), hosts: [] },
+  });
+  const saved = mergeBox(config, base, preview, keys, true, false, approved);
+  const cfg = { ...saved, SiteConfig: {} } as AdminConfig;
+  const site = cfg.SourceConfig[0];
+  const params = new URLSearchParams('plan=2&spider=1');
+  expect(mobileSources([site], cfg).sources).toHaveLength(1);
+  process.env.TVBOX_RUNTIMES = JSON.stringify({
+    [row.key]: 'http://127.0.0.1:9978/test-private/' + row.key,
+  });
+  const plan = mobilePlan([site], cfg, params);
+  expect(plan).toMatchObject({ server: true, sources: [], serverPlugins: keys });
+  expect(JSON.stringify(plan)).not.toContain('test-private');
+  expect(mobilePlan([], cfg, params)).not.toHaveProperty('serverPlugins');
+  const item = { vod_id: '7', vod_name: '心诉' };
+  mock(JSON.stringify({ list: [item] }));
+  expect((await boxPage(site, 'search', '心诉')).list).toEqual([item]);
+  mock(JSON.stringify({ list: [{ ...item, vod_play_from: 'demo', vod_play_url: '第4集$episode4' }] }));
+  expect((await boxDetail(site, '7')).episodes_titles).toEqual(['第4集']);
+  mock(JSON.stringify({ parse: 0, url: 'https://video.example/4.mp4' }));
+  expect((await boxPlay(site, '7', 0)).url).toBe('https://video.example/4.mp4');
+  const calls = (global.fetch as jest.Mock).mock.calls.map(([url]) => new URL(url));
+  expect(calls.map((u) => u.searchParams.get('do'))).toEqual(['search', 'detail', 'player']);
+  expect(calls[2].searchParams.get('id')).toBe('episode4');
+});
 it('restricts first-use plugins to capable phones and preserves the approved rule', () => {
   const preview = parseBox(raw, base);
   const row = preview.rows.find((r) => r.kind === 'jar');

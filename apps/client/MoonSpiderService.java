@@ -371,7 +371,7 @@ abstract class SpiderServiceBase extends Service {
                     if (raw != null && !raw.isEmpty() && raw.length() <= RESPONSE_LIMIT) result.complete(raw);
                     else {
                         String stage = in.readString();
-                        if (!Arrays.asList("archive","class","init","library","native","script","timeout","call","reply").contains(stage)) stage = "reply";
+                        if (!Arrays.asList("archive","class","init","library","native","abi","script","timeout","call","reply").contains(stage)) stage = "reply";
                         result.completeExceptionally(new Failure(deniedRequest.get() ? "denied" : stage));
                     }
                     return true;
@@ -546,6 +546,11 @@ abstract class SpiderServiceBase extends Service {
 
         JarResources(ClassLoader parent) { super(parent); }
 
+        boolean incompatibleAbi() {
+            return MoonGuardLibraries.incompatible(entries, Process.is64Bit()
+                    ? Build.SUPPORTED_64_BIT_ABIS : Build.SUPPORTED_32_BIT_ABIS);
+        }
+
         @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
             // An optional host Init must never shadow a provider's real initializer.
             if (!hostInit && (name.equals(INIT) || name.startsWith(INIT + "$")))
@@ -700,8 +705,10 @@ abstract class SpiderServiceBase extends Service {
             report("init-construct", cause);
             if (failure instanceof ClassNotFoundException || failure instanceof NoSuchMethodException)
                 throw new Failure("class");
-            if (nativeBootFailed && hasGuard && hasNative && name.endsWith("Guard") &&
-                    cause instanceof UnsatisfiedLinkError) throw new Failure("native");
+            if (hasGuard && hasNative && name.endsWith("Guard") && cause instanceof UnsatisfiedLinkError) {
+                if (resources.incompatibleAbi()) throw new Failure("abi");
+                if (nativeBootFailed) throw new Failure("native");
+            }
             throw new Failure(cause instanceof LinkageError ? "library" : "init");
         }
         provider = spider;
@@ -709,6 +716,8 @@ abstract class SpiderServiceBase extends Service {
         try { spider.init(context, plugin.getString("ext")); }
         catch (Throwable failure) {
             report("init-ext", failure);
+            if (hasGuard && hasNative && name.endsWith("Guard") &&
+                    failure instanceof UnsatisfiedLinkError && resources.incompatibleAbi()) throw new Failure("abi");
             throw new Failure(failure instanceof LinkageError ? "library" : "init");
         }
         return dispatch(spider, args);

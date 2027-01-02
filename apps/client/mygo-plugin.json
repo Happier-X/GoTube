@@ -21,6 +21,7 @@
         "MoonDriveStream.kt",
         "MoonMediaRelay.kt",
         "MoonSpiderService.java",
+        "MoonGuardLibraries.java",
         "MoonSpiderPlayback.java",
         "MoonSpiderStream.java",
         "MoonSpiderSessions.java",

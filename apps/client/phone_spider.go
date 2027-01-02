@@ -134,7 +134,9 @@ func (issue spiderIssue) Error() string {
 	case "library":
 		return "插件依赖与当前手机环境不兼容"
 	case "native":
-		return "此片源需要手机不支持的原生组件，请换用其他片源"
+		return "Guard 原生库未能在插件进程中加载"
+	case "abi":
+		return "插件原生库与当前安卓进程的 CPU 架构不匹配"
 	case "init":
 		return "此片源的插件未能启动，请换用其他片源"
 	case "process":
@@ -492,9 +494,9 @@ func (d *directCatalog) invokeSpider(ctx context.Context, p *cmsPlan, s cmsSite,
 	guard := key.engine == "" && strings.HasSuffix(s.Plugin.Spider, "Guard")
 	// Keep a failed shared boot from flooding background searches. Direct
 	// requests can still probe a different provider in the same archive.
-	if current && guard && op == "search" && d.nativeFailures[key] {
+	if failure := d.nativeFailures[key]; current && guard && op == "search" && failure != "" {
 		d.mu.Unlock()
-		return "", spiderIssue("native")
+		return "", failure
 	}
 	d.mu.Unlock()
 	if !current {
@@ -520,11 +522,11 @@ func (d *directCatalog) invokeSpider(ctx context.Context, p *cmsPlan, s cmsSite,
 	d.mu.Lock()
 	// Only a confirmed missing shared native loader applies across Guard
 	// entries. Site-specific init, network and class errors stay independent.
-	if err == spiderIssue("native") && guard && d.plan == p {
+	if issue, ok := err.(spiderIssue); ok && (issue == "native" || issue == "abi") && guard && d.plan == p {
 		if d.nativeFailures == nil {
-			d.nativeFailures = make(map[pluginArtifact]bool)
+			d.nativeFailures = make(pluginFailures)
 		}
-		d.nativeFailures[key] = true
+		d.nativeFailures[key] = issue
 	} else if err == nil && guard && d.plan == p {
 		delete(d.nativeFailures, key)
 	}

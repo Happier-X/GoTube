@@ -53,7 +53,7 @@ type directCatalog struct {
 	phoneJS                   *phoneJSAccess
 	desktop                   bool
 	scripts                   map[string]*managedScript
-	nativeFailures            map[pluginArtifact]bool
+	nativeFailures            pluginFailures
 	runSpider                 spiderRunner
 	spiderSlots               chan struct{}
 	spiderWorkers             int

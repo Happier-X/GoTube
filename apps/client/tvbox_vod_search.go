@@ -124,6 +124,7 @@ type vodSearchResult struct {
 	sources                    map[string]vodSource
 	completed, failed, skipped int
 	missingGrant, nativeFailed int
+	abiFailed                  int
 	partial                    bool
 }
 
@@ -345,6 +346,8 @@ func (p vodProfile) searchStream(ctx context.Context, st tvbox.State, word strin
 				r.missingGrant++
 			case errors.Is(reply.err, spiderIssue("native")):
 				r.nativeFailed++
+			case errors.Is(reply.err, spiderIssue("abi")):
+				r.abiFailed++
 			}
 		} else if reply.job.library.BaseURL != "" {
 			r.files = append(r.files, reply.files...)
@@ -406,6 +409,9 @@ func (r *vodSearchResult) summary() string {
 	}
 	if r.nativeFailed > 0 {
 		summary += fmt.Sprintf(" · %d 个站点的原生组件不可用", r.nativeFailed)
+	}
+	if r.abiFailed > 0 {
+		summary += fmt.Sprintf(" · %d 个站点的原生库与设备架构不匹配", r.abiFailed)
 	}
 	if r.skipped > 0 {
 		summary += fmt.Sprintf(" · 跳过 %d 个站点", r.skipped)

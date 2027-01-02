@@ -281,6 +281,28 @@ func TestNativeGuardFailureDoesNotBlockOtherProviders(t *testing.T) {
 	}
 }
 
+func TestGuardABIFailurePreserved(t *testing.T) {
+	c := newAPIClient("https://site.example", "test")
+	d := newDirectCatalog()
+	c.direct = d
+	a, b := scanSite("a", "a"), scanSite("b", "a")
+	a.Plugin.Spider, b.Plugin.Spider = "FirstGuard", "NextGuard"
+	p := c.installPlanLocked(cmsPlan{Version: 2, Total: 2, Sources: []cmsSite{a, b}})
+	calls := 0
+	d.runSpider = func(context.Context, phoneSpider, string, string, string) (string, error) {
+		calls++
+		return "", spiderIssue("abi")
+	}
+	for _, s := range []cmsSite{a, b} {
+		if _, err := d.invokeSpider(t.Context(), p, s, "search", "电影", ""); err != spiderIssue("abi") {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 || !strings.Contains(spiderIssue("abi").Error(), "架构") {
+		t.Fatal(calls)
+	}
+}
+
 func TestNativeOnlyScanKeepsReason(t *testing.T) {
 	c := newAPIClient("https://site.example", "test")
 	d := newDirectCatalog()
