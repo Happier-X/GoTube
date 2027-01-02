@@ -22,9 +22,11 @@ public class Example extends Spider {
         } catch (IOException e) { throw new AssertionError(e); }
         if (Init.app == null) throw new AssertionError("missing global init");
         if (android.os.Build.VERSION.SDK_INT >= 30) {
-            try (java.io.InputStream in = Init.app.getAssets().open("fixture.guard")) {
-                if (in.read() != '1') throw new AssertionError("wrong Guard asset");
-            } catch (IOException e) { throw new AssertionError("missing Guard asset", e); }
+            for (String path : new String[]{"fixture.guard", "fixture.so"}) {
+                try (java.io.InputStream in = Init.app.getAssets().open(path)) {
+                    if (in.read() != '1' || in.read() != -1) throw new AssertionError("wrong " + path);
+                } catch (IOException e) { throw new AssertionError("missing " + path, e); }
+            }
         }
     }
     @Override public void init(Context context, String ext) {

@@ -585,15 +585,38 @@ abstract class SpiderServiceBase extends Service {
         return error;
     }
 
-    // Each session owns its isolated process. Use the verified read-only
-    // descriptor for AssetManager without extracting any plugin files.
+    // AssetManager expects ZIP offsets relative to byte zero. For wrapped
+    // JARs expose only validated assets, never a writable cache directory.
     @android.annotation.TargetApi(30)
-    private static void attachGuardAssets(Context context, ParcelFileDescriptor fd) {
+    private static android.content.res.loader.ResourcesProvider guardAssetProvider(JarResources resources)
+            throws IOException, android.system.ErrnoException {
+        FileDescriptor memory = android.system.Os.memfd_create("tvbox-assets", android.system.OsConstants.MFD_CLOEXEC);
+        try (ParcelFileDescriptor copy = ParcelFileDescriptor.dup(memory)) {
+            try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(
+                    new ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(memory)))) {
+                zip.setLevel(0);
+                for (Map.Entry<String, byte[]> entry : resources.entries.entrySet()) {
+                    if (!entry.getKey().startsWith("assets/")) continue;
+                    zip.putNextEntry(new ZipEntry(entry.getKey()));
+                    zip.write(entry.getValue());
+                    zip.closeEntry();
+                }
+            }
+            android.system.Os.lseek(memory, 0, android.system.OsConstants.SEEK_SET);
+            return android.content.res.loader.ResourcesProvider.loadFromApk(copy);
+        } finally {
+            android.system.Os.close(memory);
+        }
+    }
+
+    @android.annotation.TargetApi(30)
+    private static void attachGuardAssets(Context context, ParcelFileDescriptor fd, JarResources resources, int start) {
         try {
             android.content.res.loader.ResourcesLoader loader = new android.content.res.loader.ResourcesLoader();
-            loader.addProvider(android.content.res.loader.ResourcesProvider.loadFromApk(fd));
+            loader.addProvider(start == 0 ? android.content.res.loader.ResourcesProvider.loadFromApk(fd)
+                    : guardAssetProvider(resources));
             context.getResources().addLoaders(loader);
-        } catch (IOException | RuntimeException failure) {
+        } catch (IOException | android.system.ErrnoException | RuntimeException failure) {
             // Providers using ClassLoader resources can still start.
             report("assets", failure);
         }
@@ -657,8 +680,8 @@ abstract class SpiderServiceBase extends Service {
         } : null);
         ClassLoader loader = new InMemoryDexClassLoader(dex.toArray(new ByteBuffer[0]), resources);
         Context context = getApplicationContext();
-        if (Build.VERSION.SDK_INT >= 30 && hasGuard && start == 0 && !names.contains("resources.arsc")) {
-            attachGuardAssets(context, fd);
+        if (Build.VERSION.SDK_INT >= 30 && hasGuard && !names.contains("resources.arsc")) {
+            attachGuardAssets(context, fd, resources, start);
         }
         com.github.catvod.spider.Init.init(context);
         Thread thread = Thread.currentThread();
