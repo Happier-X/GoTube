@@ -323,27 +323,16 @@ abstract class SpiderServiceBase extends Service {
     // Server and subscription pins cannot extend the app's built-in allowlist.
     private static final String GUARD_PIN = "0e6ffcca795b979a080f59722604181f4fa806f2647a816b43a0fba9137c1093";
 
-    private static File guardOptOut(Context context) {
-        return new File(context.getNoBackupFilesDir(), "guard-disabled");
+    // Older builds offered an explicit opt-out. Never silently undo it.
+    private static boolean allowsLocalDex(Context context) {
+        File dir = context.getNoBackupFilesDir();
+        return dir != null && dir.isDirectory() && dir.canExecute()
+                && !new File(dir, "guard-disabled").exists();
     }
 
-    static boolean guardEnabled(Context context) {
-        File disabled = guardOptOut(context);
-        File dir = disabled.getParentFile();
-        return dir != null && dir.isDirectory() && dir.canExecute() && !disabled.exists();
-    }
-
-    static void setGuardEnabled(Context context, boolean enabled) throws IOException {
-        File disabled = guardOptOut(context);
-        if (enabled) disabled.delete();
-        else disabled.createNewFile();
-        if (guardEnabled(context) != enabled) throw new IOException();
-    }
-
-    private static boolean approvedGuard(Context context, JSONObject plugin) {
+    private static boolean approvedJar(Context context, JSONObject plugin) {
         return GUARD_PIN.equals(plugin.optString("sha256")) && plugin.optString("engine").isEmpty()
-                && plugin.optString("spider").matches("[A-Za-z_][A-Za-z0-9_]{0,90}Guard")
-                && guardEnabled(context);
+                && allowsLocalDex(context);
     }
 
     private static final class Binding implements ServiceConnection, AutoCloseable {
@@ -421,7 +410,7 @@ abstract class SpiderServiceBase extends Service {
         };
         String session = args.optString("session");
         boolean reuse = !session.isEmpty() && plugin.optString("engine").isEmpty();
-        boolean guard = approvedGuard(ctx, plugin);
+        boolean guard = approvedJar(ctx, plugin);
         String key = (guard ? "guard/" : "isolated/") +
                 (reuse ? session + "/" + plugin.toString() : "once/" + serial.incrementAndGet());
         Binding conn = sessions.acquire(key, end - android.os.SystemClock.elapsedRealtime(),
@@ -514,7 +503,7 @@ abstract class SpiderServiceBase extends Service {
         return new Binder() {
             @Override protected boolean onTransact(int code, Parcel input, Parcel out, int flags) {
                 if (!Process.isIsolated() && (Binder.getCallingUid() != Process.myUid()
-                        || !(SpiderServiceBase.this instanceof MoonGuardService) || !guardEnabled(SpiderServiceBase.this))) return false;
+                        || !(SpiderServiceBase.this instanceof MoonGuardService) || !allowsLocalDex(SpiderServiceBase.this))) return false;
                 if (code == STREAM) {
                     Thread thread = Thread.currentThread();
                     ClassLoader previous = thread.getContextClassLoader();
@@ -736,7 +725,7 @@ abstract class SpiderServiceBase extends Service {
     private String execute(byte[] jar, ParcelFileDescriptor fd, JSONObject args, IBinder callback, ProviderSlot slot) throws Exception {
         JSONObject plugin = args.getJSONObject("plugin");
         boolean guard = !Process.isIsolated();
-        if (guard && (!(this instanceof MoonGuardService) || !approvedGuard(this, plugin))) throw new SecurityException();
+        if (guard && (!(this instanceof MoonGuardService) || !approvedJar(this, plugin))) throw new SecurityException();
         String name = plugin.getString("spider");
         if (!name.matches("[A-Za-z_][A-Za-z0-9_]{0,95}") ||
                 !matches(jar, plugin.getString("sha256"))) throw new SecurityException();
