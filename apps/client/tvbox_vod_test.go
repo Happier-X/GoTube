@@ -268,6 +268,17 @@ func TestVODXMLAndProfiles(t *testing.T) {
 	}
 }
 
+func TestVODGuardSearchWithoutApproval(t *testing.T) {
+	p := testVOD(t, func(*http.Request) string {
+		return `{"spider":"https://cdn.example/a.jar","sites":[{"key":"test","name":"测试","type":3,"api":"csp_ExampleGuard","searchable":1}]}`
+	})
+	state := tvbox.State{Subscriptions: []tvbox.Subscription{{ID: "only", URL: "https://sub.example/tv"}}}
+	r, err := p.search(t.Context(), state, "心诉")
+	if err != nil || r.failed != 1 || r.missingGrant != 1 || !strings.Contains(r.summary(), "未匹配插件授权") {
+		t.Fatal(r, err)
+	}
+}
+
 func TestVODWallLocalSearch(t *testing.T) {
 	for _, searchable := range []int{0, 1} {
 		a := &app{router: ui.NewRouter("/browse")}

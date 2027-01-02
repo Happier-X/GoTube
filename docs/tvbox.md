@@ -296,7 +296,7 @@ java -cp "build/js-check;build/js-check/*" dev.mygo.ScriptProbe
 
 部分 JAR 插件需要先执行详情查询才能播放。首次播放返回空白、`{}` 或 `null` 时，客户端会在当前隔离进程内用原影片 ID 查询一次详情。若详情非空，再用原线路和分集 ID 重试一次。整个过程共用原来的时间和联网次数限制。正常返回播放信息时不会额外查询详情。
 
-手机端参考了 [MyDouyin 的 Android 插件加载](https://github.com/margbug01/MyDouyin/blob/main/tv/android/app/src/main/java/dev/margbug/mydouyin/tv/core/LocalSpider.kt) 和 [调用状态管理](https://github.com/margbug01/MyDouyin/blob/main/internal/tvbox/android_spider.go)。GoTube 在隔离进程中先调用可选的静态 `Init.init(Context/Application)`，再构造爬虫、设置原订阅的 `siteKey` 并调用实例初始化。插件需要原生库、长期持久化状态、额外联网方式时仍可能无法运行。 插件可以通过类加载器读取包内普通资源。缺少全局 Init 的插件可以使用客户端提供的上下文。自动添加订阅时，如果插件包同时带有 assets 下的 .guard 文件和原生库，会跳过以 Guard 结尾的入口，保留可用的普通入口。已导入的插件只有在全局初始化和构造函数都报告缺少原生库时，才会在当前配置中跳过同包的其他 Guard 入口。普通初始化错误只影响当前入口。
+手机端参考了 [MyDouyin 的 Android 插件加载](https://github.com/margbug01/MyDouyin/blob/main/tv/android/app/src/main/java/dev/margbug/mydouyin/tv/core/LocalSpider.kt) 和 [调用状态管理](https://github.com/margbug01/MyDouyin/blob/main/internal/tvbox/android_spider.go)。GoTube 在隔离进程中先调用可选的静态 `Init.init(Context/Application)`，再构造爬虫、设置原订阅的 `siteKey` 并调用实例初始化。插件需要原生库、长期持久化状态、额外联网方式时仍可能无法运行。 插件可以通过类加载器读取包内普通资源。缺少全局 Init 的插件可以使用客户端提供的上下文。快速添加订阅时，确认页会单独标明已识别的 Guard 入口数。管理员确认信任后才会导入。已有订阅可再次添加同一地址，补充之前跳过的入口。Android 11 及以上的隔离进程会尝试通过 AssetManager 提供已校验的 Guard 包内资源，不提取或安装原生库。仍需自行加载原生库的插件可能无法启动。若全局初始化和构造函数都报告缺少原生库，批量搜索将暂时跳过同包的其他 Guard 入口。手动打开其他入口仍可重试，成功后恢复搜索。
 
 ## 为网页端或不兼容的规则配置独立服务
 

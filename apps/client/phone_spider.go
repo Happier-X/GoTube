@@ -490,7 +490,9 @@ func (d *directCatalog) invokeSpider(ctx context.Context, p *cmsPlan, s cmsSite,
 	current := p != nil && d.plan == p
 	failure := scan[key]
 	guard := key.engine == "" && strings.HasSuffix(s.Plugin.Spider, "Guard")
-	if current && guard && d.nativeFailures[key] {
+	// Keep a failed shared boot from flooding background searches. Direct
+	// requests can still probe a different provider in the same archive.
+	if current && guard && op == "search" && d.nativeFailures[key] {
 		d.mu.Unlock()
 		return "", spiderIssue("native")
 	}
@@ -523,6 +525,8 @@ func (d *directCatalog) invokeSpider(ctx context.Context, p *cmsPlan, s cmsSite,
 			d.nativeFailures = make(map[pluginArtifact]bool)
 		}
 		d.nativeFailures[key] = true
+	} else if err == nil && guard && d.plan == p {
+		delete(d.nativeFailures, key)
 	}
 	if scan != nil {
 		switch err {

@@ -123,6 +123,7 @@ type vodSearchResult struct {
 	groups                     []searchGroup
 	sources                    map[string]vodSource
 	completed, failed, skipped int
+	missingGrant, nativeFailed int
 	partial                    bool
 }
 
@@ -339,6 +340,12 @@ func (p vodProfile) searchStream(ctx context.Context, st tvbox.State, word strin
 		}
 		if reply.err != nil {
 			r.failed++
+			switch {
+			case errors.Is(reply.err, errVODPlugin):
+				r.missingGrant++
+			case errors.Is(reply.err, spiderIssue("native")):
+				r.nativeFailed++
+			}
 		} else if reply.job.library.BaseURL != "" {
 			r.files = append(r.files, reply.files...)
 		} else if reply.job.source.sel == nil {
@@ -393,6 +400,12 @@ func (r *vodSearchResult) summary() string {
 	}
 	if r.failed > 0 {
 		summary += fmt.Sprintf(" · %d 项失败", r.failed)
+	}
+	if r.missingGrant > 0 {
+		summary += fmt.Sprintf(" · %d 个站点未匹配插件授权，请联系管理员核对订阅", r.missingGrant)
+	}
+	if r.nativeFailed > 0 {
+		summary += fmt.Sprintf(" · %d 个站点的原生组件不可用", r.nativeFailed)
 	}
 	if r.skipped > 0 {
 		summary += fmt.Sprintf(" · 跳过 %d 个站点", r.skipped)

@@ -110,6 +110,10 @@ export function initialPin(
 ): PluginSelection | undefined {
   if (saved) return savedApproval(group, inspection, saved);
   if (group.every((row) => needsNativeLoader(row, inspection))) return;
+  return verifiedPin(group, inspection);
+}
+
+export function verifiedPin(group: BoxRow[], inspection?: PhoneInspection) {
   if (
     !inspection ||
     !('sha256' in inspection) ||

@@ -491,7 +491,7 @@ abstract class SpiderServiceBase extends Service {
                     JSONObject request = new JSONObject(args);
                     activeBroker = callback;
                     if (provider == null) {
-                        result = execute(read(in, artifactLimit(request.getJSONObject("plugin"))), request, callback);
+                        result = execute(read(in, artifactLimit(request.getJSONObject("plugin"))), fd, request, callback);
                     } else {
                         Thread thread = Thread.currentThread();
                         ClassLoader previous = thread.getContextClassLoader();
@@ -580,7 +580,21 @@ abstract class SpiderServiceBase extends Service {
         return error;
     }
 
-    private String execute(byte[] jar, JSONObject args, IBinder callback) throws Exception {
+    // Each session owns its isolated process. Use the verified read-only
+    // descriptor for AssetManager without extracting any plugin files.
+    @android.annotation.TargetApi(30)
+    private static void attachGuardAssets(Context context, ParcelFileDescriptor fd) {
+        try {
+            android.content.res.loader.ResourcesLoader loader = new android.content.res.loader.ResourcesLoader();
+            loader.addProvider(android.content.res.loader.ResourcesProvider.loadFromApk(fd));
+            context.getResources().addLoaders(loader);
+        } catch (IOException | RuntimeException failure) {
+            // Providers using ClassLoader resources can still start.
+            report("assets", failure);
+        }
+    }
+
+    private String execute(byte[] jar, ParcelFileDescriptor fd, JSONObject args, IBinder callback) throws Exception {
         if (!Process.isIsolated()) throw new SecurityException();
         JSONObject plugin = args.getJSONObject("plugin");
         String name = plugin.getString("spider");
@@ -638,6 +652,9 @@ abstract class SpiderServiceBase extends Service {
         } : null);
         ClassLoader loader = new InMemoryDexClassLoader(dex.toArray(new ByteBuffer[0]), resources);
         Context context = getApplicationContext();
+        if (Build.VERSION.SDK_INT >= 30 && hasGuard && start == 0 && !names.contains("resources.arsc")) {
+            attachGuardAssets(context, fd);
+        }
         com.github.catvod.spider.Init.init(context);
         Thread thread = Thread.currentThread();
         ClassLoader previous = thread.getContextClassLoader();

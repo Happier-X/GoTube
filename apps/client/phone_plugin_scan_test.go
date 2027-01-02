@@ -264,12 +264,19 @@ func TestNativeGuardFailureDoesNotBlockOtherProviders(t *testing.T) {
 	if err := c.hybridSearch(t.Context(), p, "电影", false, false, false, func([]searchResult) {}); err != nil || calls != "ac" {
 		t.Fatal("expected one native probe and one independent provider", calls, err)
 	}
-	if _, err := d.invokeSpider(t.Context(), p, b, "detail", "123", ""); err != spiderIssue("native") || calls != "ac" {
+	if _, err := d.invokeSpider(t.Context(), p, b, "search", "电影", ""); err != spiderIssue("native") || calls != "ac" {
 		t.Fatal(calls, err)
 	}
+	if _, err := d.invokeSpider(t.Context(), p, b, "detail", "123", ""); err != nil || calls != "acb" {
+		t.Fatal("manual detail blocked by sibling", calls, err)
+	}
+	if _, err := d.invokeSpider(t.Context(), p, b, "search", "电影", ""); err != nil || calls != "acbb" {
+		t.Fatal("successful provider remained blocked", calls, err)
+	}
+	_, _ = d.invokeSpider(t.Context(), p, a, "search", "电影", "")
 	b.Plugin.SHA256 = strings.Repeat("f", 64)
 	p = c.installPlanLocked(cmsPlan{Version: 2, Total: 1, Sources: []cmsSite{b}})
-	if _, err := d.invokeSpider(t.Context(), p, b, "detail", "123", ""); err != nil || calls != "acb" {
+	if _, err := d.invokeSpider(t.Context(), p, b, "search", "电影", ""); err != nil || calls != "acbbab" {
 		t.Fatal(calls, err)
 	}
 }

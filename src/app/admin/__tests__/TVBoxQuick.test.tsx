@@ -181,7 +181,7 @@ it('does not import a feed with no usable sources', async () => {
   expect(call).toHaveBeenCalledTimes(1);
 });
 
-it('skips native Guard rows but retains independent rows sharing their archive', async () => {
+it('requires confirmation for verified Guard entries, including a Guard-only feed', async () => {
   const jar = 'https://cdn.example/plugin.jar';
   const guarded = {
     key: 'blocked',
@@ -198,18 +198,29 @@ it('skips native Guard rows but retains independent rows sharing their archive',
     folders: [],
     inspections: { [jar]: { sha256: 'd'.repeat(64), nativeGuard: true } },
   };
-  global.fetch = jest
+  const call = jest
     .fn()
     .mockResolvedValueOnce(
       ok({ ...preview, rows: [guarded, regular, { key: 'cms' }] })
     )
-    .mockResolvedValueOnce(ok({ ...preview, rows: [guarded] }));
+    .mockResolvedValueOnce(ok({ ...preview, rows: [guarded] }))
+    .mockResolvedValueOnce(ok({}));
+  global.fetch = call;
   const signal = new AbortController().signal;
   expect(await prepareSubscription(url, [], signal)).toMatchObject({
-    keys: ['portable', 'cms'],
-    skipped: 1,
+    keys: ['blocked', 'portable', 'cms'],
+    skipped: 0,
+    guardCount: 1,
   });
-  await expect(prepareSubscription(url, [], signal)).rejects.toThrow(
-    '原生组件'
-  );
+  open(call);
+  await screen.findByText(/包含 1 个 Guard 入口/);
+  expect(call).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByText('信任并添加'));
+  await screen.findByText(/已添加 1 个片源/);
+  const payload = JSON.parse(call.mock.calls[2][1].body);
+  expect(payload).toMatchObject({
+    keys: ['blocked'],
+    pins: { [jar]: { sha256: 'd'.repeat(64) } },
+  });
+  expect(payload).not.toHaveProperty('guardCount');
 });

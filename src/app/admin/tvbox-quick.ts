@@ -2,10 +2,10 @@ import type { BoxSubscription, PhoneApproval } from '@/lib/tvbox';
 
 import {
   groupPlugins,
-  initialPin,
   needsNativeLoader,
   readPreview,
   suggestedHosts,
+  verifiedPin,
 } from './tvbox-preview';
 
 export async function prepareSubscription(
@@ -62,22 +62,15 @@ export async function prepareSubscription(
     if (signal.aborted) throw new Error('已取消');
     // Re-entering a saved URL can restore previously missed phone plugins.
     // Existing approvals, update preferences and regular source choices stay intact.
-    const available = snapshot.rows.filter(
-      (row) => !row.phone || !needsNativeLoader(row, inspections[row.phone.jar])
-    );
-    const incompatible = snapshot.rows.length - available.length;
-    if (incompatible)
-      problem =
-        '此订阅的插件依赖手机不支持的原生组件，请选用包含普通点播源的订阅。';
     const candidates = existing
-      ? available.filter(
+      ? snapshot.rows.filter(
           (row) =>
             row.phone && !existing.keys.includes(row.reuse?.key ?? row.key)
         )
-      : available;
+      : snapshot.rows;
     const pins = new Map<string, PhoneApproval>();
     groupPlugins(candidates).forEach((group, jar) => {
-      const pin = initialPin(group, inspections[jar]);
+      const pin = verifiedPin(group, inspections[jar]);
       if (pin) pins.set(jar, pin);
       const result = inspections[jar];
       if (result && 'error' in result && result.retryOnDevice === true)
@@ -97,7 +90,13 @@ export async function prepareSubscription(
         auto: !!url && (existing?.auto ?? true),
         version: snapshot.version,
         pins: Object.fromEntries(pins),
-        skipped: incompatible + candidates.length - keys.length,
+        skipped: candidates.length - keys.length,
+        guardCount: candidates.filter(
+          (row) =>
+            row.phone &&
+            pins.has(row.phone.jar) &&
+            needsNativeLoader(row, inspections[row.phone.jar])
+        ).length,
       };
     }
     if (existing) throw new Error('该订阅已添加，没有可补充的手机片源。');

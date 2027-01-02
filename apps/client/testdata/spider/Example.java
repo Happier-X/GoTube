@@ -21,6 +21,11 @@ public class Example extends Spider {
             if (in == null || in.read() != '1') throw new AssertionError("missing resource");
         } catch (IOException e) { throw new AssertionError(e); }
         if (Init.app == null) throw new AssertionError("missing global init");
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            try (java.io.InputStream in = Init.app.getAssets().open("fixture.guard")) {
+                if (in.read() != '1') throw new AssertionError("wrong Guard asset");
+            } catch (IOException e) { throw new AssertionError("missing Guard asset", e); }
+        }
     }
     @Override public void init(Context context, String ext) {
         super.init(context, ext);

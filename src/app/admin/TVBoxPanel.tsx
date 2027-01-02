@@ -173,7 +173,7 @@ export default function TVBoxPanel({
         setConfirmation(plan);
         return;
       }
-      const { skipped, ...payload } = plan;
+      const { skipped, guardCount, ...payload } = plan;
       setProgress('正在添加订阅…');
       const response = await fetch('/api/admin/tvbox', {
         method: 'POST',
@@ -188,6 +188,9 @@ export default function TVBoxPanel({
         '已添加 ' +
           plan.keys.length +
           ' 个片源' +
+          (guardCount
+            ? '，其中 ' + guardCount + ' 个 Guard 入口需在安卓设备上验证'
+            : '') +
           (skipped
             ? '，另有 ' + skipped + ' 个未导入，可在手动设置中查看原因'
             : '')
@@ -556,6 +559,12 @@ export default function TVBoxPanel({
               此订阅包含手机插件。Android
               手机会按需自动运行这些插件，请仅添加信任的订阅。
             </p>
+            {confirmation.guardCount > 0 && (
+              <p className='text-amber-300'>
+                包含 {confirmation.guardCount} 个 Guard
+                入口。部分入口依赖原生库，可能无法在安卓隔离进程中启动。只添加普通片源请使用手动设置。
+              </p>
+            )}
             {Object.values(confirmation.pins).some((pin) => pin.devicePin) && (
               <p className='text-amber-300'>
                 部分插件将由手机首次使用时下载并信任该版本，后续变更会被拦截。
@@ -564,7 +573,9 @@ export default function TVBoxPanel({
             <details className='text-xs text-zinc-400'>
               <summary className='cursor-pointer'>查看来源和联网范围</summary>
               <p className='mt-2 break-all'>
-                {new URL(confirmation.url).hostname}
+                {confirmation.url
+                  ? new URL(confirmation.url).hostname
+                  : '粘贴的配置'}
               </p>
               <p className='break-all'>
                 插件来源：
