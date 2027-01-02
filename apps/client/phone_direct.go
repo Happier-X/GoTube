@@ -900,7 +900,7 @@ func (c *apiClient) hybridSearch(ctx context.Context, p *cmsPlan, query string, 
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if event.err == spiderIssue("native") {
+			if issue, ok := event.err.(spiderIssue); ok && issue.nativeFailure() {
 				nativeErr = event.err
 			} else if event.err != nil && (lastErr == nil || isSessionFailure(event.err)) {
 				lastErr = event.err

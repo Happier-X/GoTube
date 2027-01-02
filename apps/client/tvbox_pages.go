@@ -381,6 +381,7 @@ func (a *app) subscriptionSearch(query *ui.Signal[string], auto bool) {
 	submitted := ui.NewSignal("")
 	results := ui.NewSignalFunc([]searchResult(nil), nil)
 	files := ui.NewSignalFunc([]vodFileHit(nil), nil)
+	builtinQuery := ui.NewSignal("")
 	searched := ui.NewSignal(false)
 	chosen := ui.NewSignal[*searchGroup](nil)
 	var reply *vodSearchResult
@@ -399,6 +400,7 @@ func (a *app) subscriptionSearch(query *ui.Signal[string], auto bool) {
 		submitted.Set("")
 		results.Set(nil)
 		files.Set(nil)
+		builtinQuery.Set("")
 		searched.Set(false)
 		t.status.Set("")
 		reply = nil
@@ -449,6 +451,9 @@ func (a *app) subscriptionSearch(query *ui.Signal[string], auto bool) {
 					if final {
 						searched.Set(len(res.files) == 0 || len(res.groups) > 0)
 						t.status.Set(res.summary())
+						if res.offerBuiltinSearch() {
+							builtinQuery.Set(word)
+						}
 					} else {
 						t.status.Set(res.progress())
 					}
@@ -477,6 +482,11 @@ func (a *app) subscriptionSearch(query *ui.Signal[string], auto bool) {
 	ui.ScrollView().Style(scrollBodyStyle).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 			shelf.feedback()
+			ui.Dynamic(func() {
+				if word := builtinQuery.Get(); word != "" {
+					ui.Button("在内置 PandaTV 搜索「" + word + "」").Style(touchStyle).OnClick(func() { a.openPanda(word) })
+				}
+			})
 			ui.Show(func() bool { return submitted.Get() == "" }, func() {
 				ui.Text("搜索本机点播订阅和已加入联搜的媒体库。关键词仅保存在本机当前账号下。").Style(mutedStyle)
 				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {

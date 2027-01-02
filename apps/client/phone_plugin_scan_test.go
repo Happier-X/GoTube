@@ -303,7 +303,34 @@ func TestGuardABIFailurePreserved(t *testing.T) {
 	}
 }
 
+func TestGuardSearchFallback(t *testing.T) {
+	for _, issue := range []spiderIssue{"native", "native_cache", "abi"} {
+		if !sourceUnavailable(issue) {
+			t.Fatal(issue)
+		}
+	}
+	r := vodSearchResult{cacheFailed: 2}
+	if !r.offerBuiltinSearch() || !strings.Contains(r.summary(), "2 个站点的 Guard 加载失败") {
+		t.Fatal(r.summary())
+	}
+	for _, result := range []vodSearchResult{
+		{}, {missingGrant: 1}, {failed: 1},
+		{cacheFailed: 1, groups: []searchGroup{{}}},
+		{abiFailed: 1, files: []vodFileHit{{}}},
+	} {
+		if result.offerBuiltinSearch() {
+			t.Fatal(result.summary())
+		}
+	}
+}
+
 func TestNativeOnlyScanKeepsReason(t *testing.T) {
+	for _, issue := range []spiderIssue{"native", "native_cache", "abi"} {
+		t.Run(string(issue), func(t *testing.T) { checkNativeScanReason(t, issue) })
+	}
+}
+
+func checkNativeScanReason(t *testing.T, issue spiderIssue) {
 	c := newAPIClient("https://site.example", "test")
 	d := newDirectCatalog()
 	c.direct = d
@@ -311,9 +338,9 @@ func TestNativeOnlyScanKeepsReason(t *testing.T) {
 	a.Plugin.Spider = "FirstGuard"
 	p := c.installPlanLocked(cmsPlan{Version: 2, Total: 1, Sources: []cmsSite{a}})
 	d.runSpider = func(context.Context, phoneSpider, string, string, string) (string, error) {
-		return "", spiderIssue("native")
+		return "", issue
 	}
-	if err := c.hybridSearch(t.Context(), p, "电影", false, false, false, func([]searchResult) {}); err != spiderIssue("native") || !sourceUnavailable(err) {
+	if err := c.hybridSearch(t.Context(), p, "电影", false, false, false, func([]searchResult) {}); err != issue || !sourceUnavailable(err) {
 		t.Fatal(err)
 	}
 }

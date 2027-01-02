@@ -371,7 +371,7 @@ abstract class SpiderServiceBase extends Service {
                     if (raw != null && !raw.isEmpty() && raw.length() <= RESPONSE_LIMIT) result.complete(raw);
                     else {
                         String stage = in.readString();
-                        if (!Arrays.asList("archive","class","init","library","native","abi","script","timeout","call","reply").contains(stage)) stage = "reply";
+                        if (!Arrays.asList("archive","class","init","library","native","native_cache","abi","script","timeout","call","reply").contains(stage)) stage = "reply";
                         result.completeExceptionally(new Failure(deniedRequest.get() ? "denied" : stage));
                     }
                     return true;
@@ -707,7 +707,16 @@ abstract class SpiderServiceBase extends Service {
                 throw new Failure("class");
             if (hasGuard && hasNative && name.endsWith("Guard") && cause instanceof UnsatisfiedLinkError) {
                 if (resources.incompatibleAbi()) throw new Failure("abi");
-                if (nativeBootFailed) throw new Failure("native");
+                if (nativeBootFailed) {
+                    // Report the cache constraint without assuming it caused the link error.
+                    try {
+                        File cache = context.getCacheDir();
+                        if (cache == null || !cache.canWrite()) throw new Failure("native_cache");
+                    } catch (SecurityException denied) {
+                        throw new Failure("native_cache");
+                    }
+                    throw new Failure("native");
+                }
             }
             throw new Failure(cause instanceof LinkageError ? "library" : "init");
         }

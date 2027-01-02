@@ -144,9 +144,10 @@ func sourceUnavailable(err error) bool {
 	}
 	if issue, ok := errors.AsType[spiderIssue](err); ok {
 		switch issue {
-		case "download", "reply", "init", "class", "library", "native", "archive", "digest", "script", "process", "timeout":
+		case "download", "reply", "init", "class", "library", "archive", "digest", "script", "process", "timeout":
 			return true
 		}
+		return issue.nativeFailure()
 	}
 	return false
 }

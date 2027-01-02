@@ -117,6 +117,10 @@ func (s cmsSite) cacheIdentity() string {
 // exception text, URLs, query, initialization data or episode identifiers.
 type spiderIssue string
 
+func (issue spiderIssue) nativeFailure() bool {
+	return issue == "native" || issue == "native_cache" || issue == "abi"
+}
+
 func (issue spiderIssue) Error() string {
 	switch issue {
 	case "android":
@@ -133,6 +137,8 @@ func (issue spiderIssue) Error() string {
 		return "找不到对应的爬虫类，请检查站点配置"
 	case "library":
 		return "插件依赖与当前手机环境不兼容"
+	case "native_cache":
+		return "Guard 原生库加载失败，插件进程无法写入缓存"
 	case "native":
 		return "Guard 原生库未能在插件进程中加载"
 	case "abi":
@@ -522,7 +528,7 @@ func (d *directCatalog) invokeSpider(ctx context.Context, p *cmsPlan, s cmsSite,
 	d.mu.Lock()
 	// Only a confirmed missing shared native loader applies across Guard
 	// entries. Site-specific init, network and class errors stay independent.
-	if issue, ok := err.(spiderIssue); ok && (issue == "native" || issue == "abi") && guard && d.plan == p {
+	if issue, ok := err.(spiderIssue); ok && issue.nativeFailure() && guard && d.plan == p {
 		if d.nativeFailures == nil {
 			d.nativeFailures = make(pluginFailures)
 		}

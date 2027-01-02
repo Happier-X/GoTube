@@ -124,7 +124,7 @@ type vodSearchResult struct {
 	sources                    map[string]vodSource
 	completed, failed, skipped int
 	missingGrant, nativeFailed int
-	abiFailed                  int
+	abiFailed, cacheFailed     int
 	partial                    bool
 }
 
@@ -346,6 +346,8 @@ func (p vodProfile) searchStream(ctx context.Context, st tvbox.State, word strin
 				r.missingGrant++
 			case errors.Is(reply.err, spiderIssue("native")):
 				r.nativeFailed++
+			case errors.Is(reply.err, spiderIssue("native_cache")):
+				r.cacheFailed++
 			case errors.Is(reply.err, spiderIssue("abi")):
 				r.abiFailed++
 			}
@@ -396,6 +398,10 @@ func (r *vodSearchResult) progress() string {
 	return s
 }
 
+func (r *vodSearchResult) offerBuiltinSearch() bool {
+	return len(r.groups) == 0 && len(r.files) == 0 && (r.nativeFailed > 0 || r.abiFailed > 0 || r.cacheFailed > 0)
+}
+
 func (r *vodSearchResult) summary() string {
 	summary := fmt.Sprintf("%d 部影片 · 已搜索 %d 个站点", len(r.groups), r.completed)
 	if r.libraries > 0 {
@@ -406,6 +412,9 @@ func (r *vodSearchResult) summary() string {
 	}
 	if r.missingGrant > 0 {
 		summary += fmt.Sprintf(" · %d 个站点未匹配插件授权，请联系管理员核对订阅", r.missingGrant)
+	}
+	if r.cacheFailed > 0 {
+		summary += fmt.Sprintf(" · %d 个站点的 Guard 加载失败，插件进程无法写入缓存", r.cacheFailed)
 	}
 	if r.nativeFailed > 0 {
 		summary += fmt.Sprintf(" · %d 个站点的原生组件不可用", r.nativeFailed)
