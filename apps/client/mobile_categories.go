@@ -211,15 +211,15 @@ func (a *app) mobileGroupCards(groups []searchGroup, choose func([]searchResult)
 		}
 		pick := func() { choose(sources) }
 		badges := aggregateBadges(sources, item.Year)
-		if hasBuiltin(sources) {
-			badges.card(item.Title, item.Year, item.Poster, 2.0/3, -1, pick)
-			return
-		}
 		aggregate := searchResult{aggregate: true, Title: item.Title, Poster: item.Poster, Year: item.Year, Remarks: badges.source}
 		play := func() {
 			best, ok := a.api.speeds.watchSource(sources, item)
 			if !ok {
 				pick()
+				return
+			}
+			if best.builtin != nil {
+				a.openSearchChoice(best, sources)
 				return
 			}
 			a.openWatch(best, false)

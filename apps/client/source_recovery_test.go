@@ -2,9 +2,56 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
+
+func TestAndroidPandaRecovery(t *testing.T) {
+	for _, label := range []string{"第4集", "第5集"} {
+		t.Run(label, func(t *testing.T) {
+			h := newRecoveryHarness(t, func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case "/api/search/ws":
+					return updateResponse(404, ""), nil
+				case "/api/search":
+					return updateResponse(200, `{"results":[]}`), nil
+				}
+				return updateResponse(400, `{"error":"无效的API来源"}`), nil
+			})
+			p := testVOD(t, func(req *http.Request) string {
+				if req.URL.Host == "www.ikanpp.com" {
+					return "{}"
+				}
+				return `{"list":[{"vod_id":"7","vod_name":"剧","vod_year":"2026","vod_play_from":"正片","vod_play_url":"第4集$https://cdn.example/4.mp4#第3集$https://cdn.example/3.mp4"}]}`
+			})
+			a := &app{router: ui.NewRouter("/play/360zy.com/1")}
+			h.original.Source, h.original.routeEpisode = "360zy.com", label
+			h.identity = h.original
+			h.tryPanda = func() {
+				if !h.searched || len(h.pending) != 0 {
+					t.Fatal("PandaTV started before server candidates were exhausted")
+				}
+				h.recoverPanda(p, a)
+			}
+			h.start(false)
+			h.until(t, 2*time.Second, func() bool { return h.view.failed || a.vodNav.next > 0 })
+			if label == "第5集" {
+				if !h.view.failed || !strings.Contains(h.view.message, "没有更多可自动尝试的片源。") {
+					t.Fatal(h.view.message, a.router.Path())
+				}
+				return
+			}
+			entry := a.vodNav.find("1")
+			if a.router.Path() != "/play/local/1/vod/start" || entry.cursor.episode().Name != label || entry.at != 76*time.Second {
+				t.Fatal(a.router.Path(), entry, h.view.message)
+			}
+		})
+	}
+}
 
 func TestAndroidSourceCandidates(t *testing.T) {
 	original := searchResult{Source: "original", ID: "1", Title: "Series", Year: "2026", DoubanID: 42}

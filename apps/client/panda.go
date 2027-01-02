@@ -93,6 +93,42 @@ func hasBuiltin(items []searchResult) bool {
 	return slices.ContainsFunc(items, func(v searchResult) bool { return v.builtin != nil })
 }
 
+func pandaHit(item searchResult) vodHit {
+	src := *item.builtin
+	item.builtin = nil
+	return vodHit{src, item}
+}
+
+func (p vodProfile) pandaEpisode(ctx context.Context, anchor searchResult, index int) (vodCursor, bool) {
+	search, stop := context.WithCancel(ctx)
+	defer stop()
+	var cursor vodCursor
+	// Each search update includes the hits from earlier batches.
+	tried := map[string]bool{}
+	p.searchBuiltins(search, anchor.Title, func(items []searchResult) {
+		for _, item := range items {
+			key := detailPath(item.Source, item.ID)
+			if tried[key] || !compatibleTitle(anchor, item) {
+				continue
+			}
+			tried[key] = true
+			film, err := p.film(search, pandaHit(item))
+			if err != nil || !sameAndroidTitle(anchor, film.hit.item) {
+				continue
+			}
+			for i, line := range film.detail.Routes {
+				slot := sourceEpisodeIndex(anchor, localEpisodeData(film.detail.Vod, line), index)
+				if slot >= 0 && slot < len(line.Episodes) {
+					cursor = vodCursor{film, i, slot}
+					stop()
+					return
+				}
+			}
+		}
+	})
+	return cursor, cursor.film != nil
+}
+
 func (a *app) openSearchChoice(item searchResult, items []searchResult) {
 	if item.builtin == nil {
 		if a.mobileConfig != nil {
@@ -102,18 +138,37 @@ func (a *app) openSearchChoice(item searchResult, items []searchResult) {
 		}
 		return
 	}
-	hit := func(v searchResult) vodHit {
-		src := *v.builtin
-		v.builtin = nil
-		return vodHit{src, v}
+	location := a.router.Location()
+	proxy := a.store.loadSettings().VODProxy
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	a.runRequest(ctx, cancel, func(ctx context.Context, client *apiClient) func() {
+		p := vodProfile{http: vodHTTP(proxy, false), api: client}
+		defer p.http.CloseIdleConnections()
+		film, err := p.film(ctx, pandaHit(item))
+		return func() {
+			if a.router.Location() != location {
+				return
+			}
+			if err != nil {
+				a.notice.Set(err.Error())
+				return
+			}
+			a.playPandaChoice(film, items)
+		}
+	})
+}
+
+func (a *app) playPandaChoice(film *vodFilm, items []searchResult) {
+	if !film.hasEpisodes() {
+		a.notice.Set("该源无可用分集")
+		return
 	}
-	var choices []vodHit
 	for _, v := range items {
 		if v.builtin != nil {
-			choices = append(choices, hit(v))
+			film.alternatives = append(film.alternatives, pandaHit(v))
 		}
 	}
-	a.openLocalFilm(hit(item), choices)
+	a.playLocal(vodCursor{film: film, route: tvbox.PickDefaultRoute(film.detail.Routes, "")}, 0)
 }
 
 func (a *app) desktopSearchGroups(groups []searchGroup, selected *ui.Signal[string]) {

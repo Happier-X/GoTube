@@ -90,6 +90,7 @@ type androidRecoverySession struct {
 	active, visible func() bool
 	show            func(androidPlayAttempt)
 	takePrepared    func(searchResult, int) *preparedEpisode
+	tryPanda        func()
 }
 
 func (r *androidRecoverySession) valid(generation uint64) bool {
@@ -326,6 +327,10 @@ func (r *androidRecoverySession) pump() {
 			} else if !r.primaryPending {
 				if !identifiable(r.identity) {
 					r.finishFailure("缺少可核对的影片信息，无法安全换源。")
+				} else if r.tryPanda != nil {
+					try := r.tryPanda
+					r.tryPanda = nil
+					try()
 				} else {
 					r.finishFailure("没有更多可自动尝试的片源。")
 				}
@@ -367,6 +372,25 @@ func (r *androidRecoverySession) pump() {
 			}
 		})
 	}
+}
+
+func (r *androidRecoverySession) recoverPanda(p vodProfile, a *app) {
+	generation, anchor, index := r.generation, r.identity, r.index
+	r.request(r.work, r.cancelWork, func(ctx context.Context, _ *apiClient) func() {
+		defer p.http.CloseIdleConnections()
+		cursor, ok := p.pandaEpisode(ctx, anchor, index)
+		return func() {
+			if !r.valid(generation) || !r.waiting || !r.active() {
+				return
+			}
+			if !ok {
+				r.finishFailure("没有更多可自动尝试的片源。")
+				return
+			}
+			key := a.vodNav.push(vodPageEntry{cursor: cursor, at: time.Duration(r.position) * time.Second})
+			a.router.Replace("/play/local/" + key + "/vod/start")
+		}
+	})
 }
 
 // An accepted URL may still fail in the decoder. Race the remaining
@@ -691,6 +715,11 @@ func (a *app) androidPlayPage(original searchResult, index int, position int64, 
 		active:      a.playbackActive, post: a.win.Update,
 		show:         func(v androidPlayAttempt) { view.Set(v) },
 		takePrepared: a.takePrepared,
+	}
+	if !r.special && !r.original.short && !r.disableAuto {
+		r.tryPanda = func() {
+			r.recoverPanda(vodProfile{http: vodHTTP(prefs.VODProxy, false), api: client}, a)
+		}
 	}
 	if a.resultsClient == client && a.results != nil {
 		r.seed = a.results.Peek()

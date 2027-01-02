@@ -46,24 +46,34 @@ func TestBuiltinDefaultSearch(t *testing.T) {
 			t.Fatal(phone, err, tt.Texts())
 		}
 		tt.Advance(time.Second)
+		if phone {
+			if a.router.Location() != watchPath(station, false) || tt.HasExactText("选择片源") {
+				t.Fatal("mixed card did not start the best source", a.router.Location())
+			}
+			continue
+		}
 		a.builtinResults.Set(items)
 		tt.Advance(time.Second)
-		if err := tt.Click(items[0].SourceName); err != nil {
-			t.Fatal(phone, err, tt.Texts())
+		if !tt.HasText(items[0].SourceName) {
+			t.Fatal(tt.Texts())
 		}
+		film, err := p.film(t.Context(), pandaHit(items[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.playPandaChoice(film, []searchResult{station, items[0]})
 		entry := a.vodNav.find("1")
-		if a.router.Path() != "/detail/local/1/vod" || entry == nil || entry.hit.source.page.site.Key != items[0].builtin.page.site.Key ||
+		if a.router.Path() != "/play/local/1/vod/start" || entry == nil || entry.cursor.film != film ||
 			len(a.results.Peek()) != 1 || hasBuiltin(a.results.Peek()) {
 			t.Fatal("incorrect binding or account result pollution", a.router.Path())
 		}
-		for _, alt := range entry.alternatives {
+		for _, alt := range film.alternatives {
 			if !pandaBuiltin(alt.source.sel.sub) {
 				t.Fatal("account source entered local playback")
 			}
 		}
-		film, err := p.film(t.Context(), entry.hit)
-		if err != nil || !film.hasEpisodes() || film.detail.Routes[0].Episodes[0].URL != "https://cdn.example/4.mp4" {
-			t.Fatal("lost inline episode", err)
+		if entry.cursor.episode().URL != "https://cdn.example/4.mp4" {
+			t.Fatal("lost inline episode")
 		}
 		a.clearResultLists()
 		if len(a.builtinResults.Peek()) != 0 {

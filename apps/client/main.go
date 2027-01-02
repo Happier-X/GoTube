@@ -561,36 +561,14 @@ func (a *app) accountForm() {
 }
 
 func (a *app) searchPageFor(entry *vodPageEntry) {
-	const combined = "站点 + PandaTV"
-	initial := combined
-	var localQuery *ui.Signal[string]
-	if entry != nil {
-		initial = localVOD
-		localQuery = ui.NewSignal(entry.query)
-	}
-	selected := ui.NewSignal(initial)
-	auto := entry != nil
 	ui.Column().Style(pageStyle).Children(func() {
 		a.backButton()
 		a.contentTitle("搜索")
-		sourceTabsWithAction(selected, func() {
-			word := func() string {
-				q := a.query
-				if selected.Peek() == localVOD && localQuery != nil {
-					q = localQuery
-				}
-				return q.Peek()
-			}
-			ui.Button("PandaTV").Style(touchStyle).OnClick(func() { a.openPanda(word()) })
-			ui.Button("懂片帝").Style(touchStyle).OnClick(func() { a.openDPSearch(word()) })
-		}, combined, localVOD)
-		ui.Show(func() bool { return selected.Get() == combined }, a.siteSearch, func() {
-			if localQuery == nil {
-				localQuery = ui.NewSignal(a.query.Peek())
-			}
-			a.subscriptionSearch(localQuery, auto)
-			auto = false
-		})
+		if entry != nil {
+			a.subscriptionSearch(ui.NewSignal(entry.query), true)
+			return
+		}
+		a.siteSearch()
 	})
 }
 
