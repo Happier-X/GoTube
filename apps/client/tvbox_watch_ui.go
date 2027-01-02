@@ -48,7 +48,7 @@ func (m *vodManager) otherLines(ctx context.Context, st tvbox.State, c vodCursor
 	h := c.film.hit
 	hits := c.film.alternatives
 	if len(hits) == 0 {
-		res, err := m.profile.search(ctx, st, h.item.Title)
+		res, err := m.profile.search(ctx, h.searchState(st), h.item.Title)
 		if err != nil {
 			return out
 		}

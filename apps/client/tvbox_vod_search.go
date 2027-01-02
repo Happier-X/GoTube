@@ -51,7 +51,7 @@ func (f *vodFilm) hasEpisodes() bool {
 func (p vodProfile) findPlayableFilm(ctx context.Context, st tvbox.State, original *vodFilm) (*vodFilm, error) {
 	hits := activeVODHits(st, original.alternatives)
 	if len(hits) == 0 {
-		result, err := p.search(ctx, st, original.hit.item.Title)
+		result, err := p.search(ctx, original.hit.searchState(st), original.hit.item.Title)
 		if err != nil {
 			return nil, err
 		}

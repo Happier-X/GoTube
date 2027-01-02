@@ -89,6 +89,9 @@ func (r vodReport) summary() string {
 }
 
 func (p vodProfile) load(ctx context.Context, sub tvbox.Subscription, depot, inline string) (*tvbox.LoadedConfig, error) {
+	if pandaBuiltin(sub) {
+		return pandaConfig(sub), nil
+	}
 	if inline == "" && inlineVODName.MatchString(sub.URL) && sub.ID != "" {
 		var err error
 		inline, err = readVODText(filepath.Join(p.dir, sub.URL))

@@ -10,6 +10,12 @@
 
 Android 播放入口使用 MyGo 官方 `github.com/egoist/mygo/plugins/videoplayer`。官方插件用 Android MediaPlayer 解码，并通过 `ui.WebView(player)` 挂载原生 TextureView。
 
+## PandaTV
+
+手机、平板和 Windows 在「影视片源 → PandaTV」可直接浏览或搜索。默认联合搜索爱看官方和 9 个启用的第三方采集站，也可按组或按站点查询。片源随客户端发布，不写入本机订阅，不需要手动导入。搜索词会发给所选组的站点。
+
+配置取自 [PandaTv](https://github.com/7788dev/PandaTv) 的 play-sources.json v7 和 official-routes.json v3。爱看规则使用 Go 实现，仅保留官方线路。站点拒绝访问时可改选其他片源。许可证见 PANDATV-LICENSE.txt。
+
 ## 懂片帝
 
 部署新版 GoTube 服务端并更新客户端。站长在数据库模式下进入「管理后台 → TVBox 片源 → 懂片帝 · 内置点播」，填写服务方授权的 API 签名密钥，点击「验证并启用」。更换时先验证推荐接口，验证失败保留原配置。「停用并清除」会删除站点授权。

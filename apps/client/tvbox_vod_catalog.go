@@ -96,6 +96,9 @@ func (p vodProfile) browse(ctx context.Context, sel *vodSelection, q vodPage) (*
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if pandaBuiltin(sel.sub) {
+		return &q, nil
+	}
 	st := tvbox.NewStore(p.dir).LoadState()
 	if st.ActiveSubID != sel.sub.ID || st.ActiveDepotURL != sel.cfg.ActiveDepot {
 		return nil, errors.New("当前订阅已变更，请重新打开")
@@ -728,12 +731,21 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 				})
 				ui.Text(d.hit.source.sel.sub.Name + " · " + d.hit.source.page.site.Name).Style(mutedStyle)
 				m.filmInfo(d)
+				if !d.hasEpisodes() {
+					t.a.pandaDetailOptions(d.hit, d.alternatives)
+				}
 				emptyFilmActions(d, t.busy, func() {
 					st := *m.state.Peek()
 					openFilm(func(ctx context.Context) (*vodFilm, error) {
 						return m.profile.findPlayableFilm(ctx, st, d)
 					}, false)
-				}, t.a.openLocalSearch)
+				}, func(title string) {
+					if pandaBuiltin(d.hit.source.sel.sub) {
+						t.a.openPanda(title)
+					} else {
+						t.a.openLocalSearch(title)
+					}
+				})
 				ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 					ui.Dynamic(func() {
 						i := route.Get()
@@ -743,6 +755,9 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 					})
 					m.favoriteButton(d.bookmark())
 					m.followButton(d, route)
+					if !pandaBuiltin(d.hit.source.sel.sub) {
+						ui.Button("在 PandaTV 中查找").Style(touchStyle).OnClick(func() { t.a.openPanda(d.hit.item.Title) })
+					}
 					t.a.dpSourceAction(d.hit.item.Title)
 				})
 				m.resumeButtons(d, t.a.playLocal)
@@ -779,7 +794,10 @@ func (m *vodManager) filmPage(entry *vodPageEntry) {
 				return
 			}
 
-			ui.Show(func() bool { return !t.busy.Get() }, func() { ui.Button("重新加载").Style(touchStyle).OnClick(launch) })
+			ui.Show(func() bool { return !t.busy.Get() }, func() {
+				ui.Button("重新加载").Style(touchStyle).OnClick(launch)
+				t.a.pandaDetailOptions(entry.hit, entry.alternatives)
+			})
 		})
 	})
 }

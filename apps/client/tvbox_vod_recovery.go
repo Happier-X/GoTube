@@ -232,7 +232,7 @@ func (r *vodRecovery) queueSources(hits []vodHit) {
 func (r *vodRecovery) otherSource(ctx context.Context, p vodProfile) bool {
 	if r.search {
 		r.search = false
-		result, err := p.search(ctx, r.state, r.original.item.Title)
+		result, err := p.search(ctx, r.original.searchState(r.state), r.original.item.Title)
 		if err != nil {
 			return false
 		}

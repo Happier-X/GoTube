@@ -410,6 +410,17 @@ func (a *app) signedInRoutes() {
 		case r.Match("/play/{source}/{id}/{index}") || (runtime.GOOS == "android" && r.Match("/play/{source}/{id}")):
 			r.Title("播放")
 			a.playPage(r)
+		case r.Match("/panda"):
+			r.Title("PandaTV")
+			ui.Show(r.Active, func() {
+				ui.Dynamic(func() {
+					var word string
+					if e := a.vodNav.find(r.Query("pick")); e != nil {
+						word = e.query
+					}
+					a.pandaPage(word)
+				})
+			})
 		case r.Match("/dongpian"):
 			r.Title("懂片帝")
 			ui.Show(r.Active, a.dpPage)
@@ -559,13 +570,15 @@ func (a *app) searchPageFor(entry *vodPageEntry) {
 		a.backButton()
 		a.contentTitle("搜索")
 		sourceTabsWithAction(selected, func() {
-			ui.Button("懂片帝").Style(touchStyle).OnClick(func() {
+			word := func() string {
 				q := a.query
 				if selected.Peek() == localVOD && localQuery != nil {
 					q = localQuery
 				}
-				a.openDPSearch(q.Peek())
-			})
+				return q.Peek()
+			}
+			ui.Button("PandaTV").Style(touchStyle).OnClick(func() { a.openPanda(word()) })
+			ui.Button("懂片帝").Style(touchStyle).OnClick(func() { a.openDPSearch(word()) })
 		}, siteVOD, localVOD)
 		ui.Show(func() bool { return selected.Get() == siteVOD }, a.siteSearch, func() {
 			if localQuery == nil {

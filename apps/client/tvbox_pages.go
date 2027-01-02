@@ -72,6 +72,9 @@ func (h vodHit) available(st tvbox.State) bool {
 		return false
 	}
 	want := h.source.sel.sub
+	if pandaBuiltin(want) {
+		return true
+	}
 	return slices.ContainsFunc(st.Subscriptions, func(sub tvbox.Subscription) bool {
 		return sub.ID == want.ID && sub.URL == want.URL && sub.UserAgent == want.UserAgent
 	})
@@ -227,6 +230,7 @@ func localProgress(h tvbox.HistoryEntry) {
 }
 
 func (a *app) vodSettings() {
+	menuAction("PandaTV · 爱看官方与第三方片源", func() { a.openPanda("") })
 	menuAction("懂片帝", func() { a.router.Push("/dongpian") })
 	menuAction("点播订阅与批量导入", func() { a.router.Push("/tvbox-browse?local=1") })
 	menuAction("网盘登录与分享播放", func() { a.router.Push("/drive-companion") })
@@ -265,6 +269,7 @@ func (a *app) sourceBrowser(local bool) {
 	}
 	selected := ui.NewSignal(initial)
 	sourceTabsWithAction(selected, func() {
+		ui.Button("PandaTV").Style(touchStyle).OnClick(func() { a.openPanda("") })
 		ui.Button("懂片帝").Style(touchStyle).OnClick(func() { a.router.Push("/dongpian") })
 	}, siteVOD, localVOD)
 	pending := a.vodNav.find(a.router.Query("pick"))
@@ -358,6 +363,7 @@ func (a *app) localSourceAction(d *searchResult) {
 		return
 	}
 	ui.Button("在本机订阅中查找").Style(touchStyle).OnClick(func() { a.openLocalSearch(d.Title) })
+	ui.Button("在 PandaTV 中查找").Style(touchStyle).OnClick(func() { a.openPanda(d.Title) })
 	a.dpSourceAction(d.Title)
 }
 

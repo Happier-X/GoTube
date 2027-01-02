@@ -94,6 +94,9 @@ func matchesVODPlugin(site tvbox.Site, plugin *phoneSpider) bool {
 // Bind the whole page to one account source. Re-check on every operation so
 // detail and episode IDs cannot cross into a different plugin after refresh.
 func (p vodProfile) reader(ctx context.Context, q *vodPage) (*tvbox.Client, error) {
+	if q.site.Type == tvbox.SiteSpider && q.site.API == pandaIkanAPI && q.site.Key == "ikanpp-official" {
+		return tvbox.NewSpiderReader(ikanReader{p.http}.invoke), nil
+	}
 	if q.site.Type != tvbox.SiteSpider {
 		return p.siteReader(q.site), nil
 	}
@@ -390,7 +393,7 @@ func (r *vodResolver) next(ctx context.Context, p vodProfile, base string, seen 
 
 func vodRequestError(err, fallback error) error {
 	var issue spiderIssue
-	if errors.As(err, &issue) || errors.Is(err, errVODChanged) {
+	if errors.As(err, &issue) || errors.Is(err, errVODChanged) || errors.Is(err, errIkanDenied) || errors.Is(err, errIkan) {
 		return err
 	}
 	return fallback

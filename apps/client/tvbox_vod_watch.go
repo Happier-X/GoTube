@@ -122,6 +122,9 @@ func (p vodProfile) reopen(ctx context.Context, st tvbox.State, ref tvbox.Favori
 	if !watchID(ref.VodID) {
 		return nil, errWatchSource
 	}
+	if builtin, ok := pandaGroup(ref.SubscriptionID); ok {
+		st.Subscriptions = []tvbox.Subscription{builtin}
+	}
 	i := slices.IndexFunc(st.Subscriptions, func(sub tvbox.Subscription) bool { return sub.ID == ref.SubscriptionID })
 	if i < 0 {
 		return nil, errWatchSource
