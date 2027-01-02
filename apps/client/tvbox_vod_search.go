@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	vodSearchSites   = 24
+	vodSearchSites   = 48
 	vodSearchWorkers = 6
 	vodSearchBudget  = 15 * time.Second
 )

@@ -417,7 +417,7 @@ func TestVODRecoveryGuards(t *testing.T) {
 
 func TestVODSearchActiveDepotAndLimits(t *testing.T) {
 	var sites []string
-	for i := range 25 {
+	for i := range vodSearchSites + 1 {
 		sites = append(sites, fmt.Sprintf(`{"key":"s%d","api":"https://cms.example/%d","type":1}`, i, i))
 	}
 	p := testVOD(t, func(r *http.Request) string {
@@ -426,7 +426,7 @@ func TestVODSearchActiveDepotAndLimits(t *testing.T) {
 			return `{"urls":[{"url":"./unused"},{"url":"./chosen"}]}`
 		case "/chosen":
 			return `{"sites":[` + strings.Join(sites, ",") + `]}`
-		case "/unused", "/23":
+		case "/unused", fmt.Sprintf("/%d", vodSearchSites-1):
 			t.Error("ignored active depot or site", r.URL)
 		}
 		if r.URL.Query().Get("wd") != "星河" {
@@ -434,12 +434,12 @@ func TestVODSearchActiveDepotAndLimits(t *testing.T) {
 		}
 		return `{"list":[{"vod_id":"1","vod_name":"星河"}]}`
 	})
-	st := tvbox.State{ActiveSubID: "a", ActiveSiteKey: "s24", ActiveDepotURL: "https://lists.example/chosen", Subscriptions: []tvbox.Subscription{{ID: "a", URL: "https://lists.example/root"}}}
+	st := tvbox.State{ActiveSubID: "a", ActiveSiteKey: fmt.Sprintf("s%d", vodSearchSites), ActiveDepotURL: "https://lists.example/chosen", Subscriptions: []tvbox.Subscription{{ID: "a", URL: "https://lists.example/root"}}}
 	r, err := p.search(t.Context(), st, "星河")
-	if err != nil || r.completed != 24 || r.skipped != 1 || len(r.groups) != 1 || len(r.groups[0].items) != 24 {
+	if err != nil || r.completed != vodSearchSites || r.skipped != 1 || len(r.groups) != 1 || len(r.groups[0].items) != vodSearchSites {
 		t.Fatal(r, err)
 	}
-	if first := r.hits(r.groups[0])[0]; first.source.page.site.Key != "s24" || first.source.sel.cfg.ActiveDepot != st.ActiveDepotURL {
+	if first := r.hits(r.groups[0])[0]; first.source.page.site.Key != st.ActiveSiteKey || first.source.sel.cfg.ActiveDepot != st.ActiveDepotURL {
 		t.Fatal(first)
 	}
 }

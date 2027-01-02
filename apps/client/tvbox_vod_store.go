@@ -44,6 +44,18 @@ func allowedVOD(raw string) bool {
 	return err == nil
 }
 
+// Upgrade only a user-entered address. Never fetch over HTTP, or rewrite
+// embedded provider URLs, plugin descriptors or multi-subscription manifests.
+func vodInputURL(raw string) string {
+	if len(raw) > len("http://") && strings.EqualFold(raw[:len("http://")], "http://") && !strings.ContainsAny(raw, " \t\r\n") {
+		secure := "https://" + raw[len("http://"):]
+		if allowedVOD(secure) {
+			return secure
+		}
+	}
+	return raw
+}
+
 func readVODText(file string) (string, error) {
 	f, err := os.Open(file)
 	if err != nil {
@@ -130,6 +142,7 @@ func (p vodProfile) save(ctx context.Context, st tvbox.State) error {
 
 func (p vodProfile) selectSub(ctx context.Context, sub tvbox.Subscription, depot string) (*vodSelection, error) {
 	sub.Name, sub.URL, sub.UserAgent = strings.TrimSpace(sub.Name), strings.TrimSpace(sub.URL), strings.TrimSpace(sub.UserAgent)
+	sub.URL = vodInputURL(sub.URL)
 	if len(sub.Name) > 256 || len(sub.UserAgent) > 512 || strings.IndexFunc(sub.Name+sub.UserAgent, unicode.IsControl) >= 0 {
 		return nil, errors.New("请检查订阅名称和 User-Agent")
 	}
@@ -207,7 +220,7 @@ func (p vodProfile) importText(ctx context.Context, text, name string) (vodRepor
 	if p.dir == "" {
 		return out, errVODWrite
 	}
-	listed := tvbox.ListSubscriptions(text)
+	listed := tvbox.ListSubscriptions(vodInputURL(text))
 	if len(listed) == 0 && (len(name) > 256 || strings.IndexFunc(name, unicode.IsControl) >= 0) {
 		return out, errors.New("请检查订阅名称")
 	}

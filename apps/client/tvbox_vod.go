@@ -238,7 +238,7 @@ func (m *vodManager) controls() {
 		mode.Set(kind)
 	}
 	ui.Text("本机点播订阅").Style(titleStyle)
-	ui.Text("仅在当前站点和账号下保存。使用免登录、无查询参数的公网 HTTPS 订阅。支持 CMS、T4 和 JSON 解析器。T3、JS、DRPY 需已有插件授权。请勿填写密码或令牌。").Style(mutedStyle)
+	ui.Text("仅在当前站点和账号下保存。使用免登录、无查询参数的公网 HTTPS 订阅。单独粘贴 HTTP 地址会尝试改用 HTTPS。支持 CMS、T4 和 JSON 解析器。T3、JS、DRPY 需已有插件授权。请勿填写密码或令牌。").Style(mutedStyle)
 	ui.Row().Style(rowStyle, s.Wrap(true)).Children(func() {
 		for _, kind := range []string{"添加订阅", "批量导入"} {
 			ui.Button(kind).Style(touchStyle).Disabled(t.busy).OnClick(func() { start(kind, tvbox.Subscription{}) })

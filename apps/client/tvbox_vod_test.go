@@ -34,6 +34,46 @@ func testVOD(t *testing.T, respond func(*http.Request) string) vodProfile {
 
 const vodDoc = `{"sites":[{"key":"one","name":"电影","type":1,"api":"https://cms.example/api.php/provide/vod","header":{"User-Agent":"Player","Cookie":"bad","Authorization":"bad","Host":"other.example"}},{"name":"私有","type":1,"api":"https://127.0.0.1/path"},{"type":3,"api":"https://other.example/main.js"},{"type":4,"api":"https://other.example/t4"}],"spider":"https://plugins.example/bad.jar"}`
 
+func TestVODSingleSubscriptionUpgradeAndLateHit(t *testing.T) {
+	var sites []string
+	for i := 1; i <= 32; i++ {
+		sites = append(sites, fmt.Sprintf(`{"type":1,"key":"s%d","api":"https://cms.example/%d"}`, i, i))
+	}
+	p := testVOD(t, func(r *http.Request) string {
+		switch {
+		case r.URL.Host == "lists.example":
+			return `{"sites":[` + strings.Join(sites, ",") + `]}`
+		case r.URL.Path == "/25" && r.URL.Query().Get("wd") == "心诉":
+			return `{"list":[{"vod_id":"7","vod_name":"心诉","vod_year":"2026"}]}`
+		case r.URL.Path == "/25" && r.URL.Query().Get("ids") == "7":
+			return `{"list":[{"vod_id":"7","vod_name":"心诉","vod_play_url":"第4集$https://cdn.example/4.mp4"}]}`
+		}
+		return `{"list":[]}`
+	})
+	ctx := t.Context()
+	sel, err := p.selectSub(ctx, tvbox.Subscription{URL: "http://lists.example/tv"}, "")
+	if err != nil || sel.sub.URL != "https://lists.example/tv" {
+		t.Fatal(sel, err)
+	}
+	report, err := p.importText(ctx, "http://lists.example/tv", "")
+	if err != nil || report.duplicates != 1 {
+		t.Fatal(report, err)
+	}
+	r, err := p.search(ctx, tvbox.NewStore(p.dir).LoadState(), "心诉")
+	if err != nil || r.completed != 32 || r.skipped != 0 || len(r.groups) != 1 {
+		t.Fatal(r, err)
+	}
+	film, err := p.film(ctx, r.hits(r.groups[0])[0])
+	if err != nil || !film.hasEpisodes() || film.detail.Routes[0].Episodes[0].Name != "第4集" {
+		t.Fatal(film, err)
+	}
+	for _, raw := range []string{"http://127.0.0.1/tv", "http://lists.example/tv?key=x", "http://user@lists.example/tv", "http://lists.example:8000/tv"} {
+		if allowedVOD(vodInputURL(raw)) {
+			t.Fatal(raw)
+		}
+	}
+}
+
 func TestVODBatch(t *testing.T) {
 	var calls atomic.Int32
 	p := testVOD(t, func(r *http.Request) string {
