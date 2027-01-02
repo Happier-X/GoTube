@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -233,6 +234,19 @@ func (a *app) vodSettings() {
 	menuAction("PandaTV · 爱看官方与第三方片源", func() { a.openPanda("") })
 	menuAction("懂片帝", func() { a.router.Push("/dongpian") })
 	menuAction("点播订阅与批量导入", func() { a.router.Push("/tvbox-browse?local=1") })
+	if runtime.GOOS == "android" {
+		menuAction("饭太硬 Guard 兼容模式", func() {
+			d := a.api.direct
+			go func() {
+				var changed bool
+				if mygo.Native(moonAndroidPlugin).Call(context.Background(), "guardSettings", nil, &changed) == nil && changed && d != nil {
+					d.mu.Lock()
+					clear(d.nativeFailures)
+					d.mu.Unlock()
+				}
+			}()
+		})
+	}
 	menuAction("网盘登录与分享播放", func() { a.router.Push("/drive-companion") })
 	menuAction("OpenList / WebDAV 媒体库", func() { a.router.Push("/tvbox-library") })
 	if runtime.GOOS != "android" {

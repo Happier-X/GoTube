@@ -17,6 +17,8 @@ public class Probe extends Instrumentation {
     @Override public void onStart() {
         Bundle data = new Bundle();
         try {
+            checkService("MoonSpiderService", ":spider", true);
+            checkService("MoonGuardService", ":tvbox_dex", false);
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (InputStream in = getContext().getAssets().open("fixture.jar")) {
                 byte[] buf = new byte[8192];
@@ -80,6 +82,15 @@ public class Probe extends Instrumentation {
             finish(0,data);
         }
     }
+    private void checkService(String name, String process, boolean isolated) throws Exception {
+        android.content.Context app = getTargetContext();
+        android.content.ComponentName id = new android.content.ComponentName(app, "dev.mygo." + name);
+        android.content.pm.ServiceInfo service = app.getPackageManager().getServiceInfo(id, 0);
+        if (service.exported || !service.processName.equals(app.getPackageName() + process)
+                || ((service.flags & android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS) != 0) != isolated)
+            throw new AssertionError("Unexpected plugin service permissions: " + name);
+    }
+
     private void hostCheck(File dir) throws Exception {
         byte[] jar;
         try (InputStream in = getContext().getAssets().open("host.jar");

@@ -23,6 +23,15 @@ import org.json.JSONObject
 import java.util.Calendar
 
 internal class MoonSpiderService : SpiderServiceBase()
+internal class MoonGuardService : SpiderServiceBase() {
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!guardEnabled(this)) {
+            stopSelf()
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
+        return START_NOT_STICKY
+    }
+}
 
 class MoonAndroidPlugin : MyGoPlugin {
     private val videos = HashMap<Long, MoonBoxView>()
@@ -423,6 +432,32 @@ class MoonAndroidPlugin : MyGoPlugin {
             }
             "tvBoxSpiderMedia" -> {
                 return reply.success(MoonSpiderStream.active(args.getString("url"), args.optBoolean("revoke")))
+            }
+            "guardSettings" -> {
+                val activity = PluginHost.activity as? ComponentActivity
+                    ?: return reply.failure(PluginFailure("NoActivity", "No activity"))
+                activity.runOnUiThread {
+                    if (activity.isFinishing || activity.isDestroyed) {
+                        reply.success(false)
+                        return@runOnUiThread
+                    }
+                    val enabled = SpiderServiceBase.guardEnabled(activity)
+                    android.app.AlertDialog.Builder(activity)
+                        .setTitle("饭太硬 Guard 兼容模式 · " + if (enabled) "已开启" else "已关闭")
+                        .setMessage("仅适用于指纹 0e6ffcca…7c1093 的插件版本。开启后，插件在普通独立进程中运行，可联网、读写应用数据，包括登录凭据。本机所有账号共用此设置。仅在信任插件来源时开启。关闭会中断该插件的播放。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton(if (enabled) "关闭" else "信任并开启") { _, _ ->
+                            runCatching {
+                                SpiderServiceBase.setGuardEnabled(activity, !enabled)
+                                if (enabled) activity.startService(Intent(activity, MoonGuardService::class.java))
+                            }.onFailure {
+                                android.widget.Toast.makeText(activity, "切换失败，请检查设置并重启应用", android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        .setOnDismissListener { reply.success(SpiderServiceBase.guardEnabled(activity) != enabled) }
+                        .show()
+                }
+                return
             }
             "tvBoxSpider" -> {
                 val app = PluginHost.activity?.applicationContext

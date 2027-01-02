@@ -298,6 +298,14 @@ java -cp "build/js-check;build/js-check/*" dev.mygo.ScriptProbe
 
 手机端参考了 [MyDouyin 的 Android 插件加载](https://github.com/margbug01/MyDouyin/blob/main/tv/android/app/src/main/java/dev/margbug/mydouyin/tv/core/LocalSpider.kt) 和 [调用状态管理](https://github.com/margbug01/MyDouyin/blob/main/internal/tvbox/android_spider.go)。GoTube 在隔离进程中先调用可选的静态 `Init.init(Context/Application)`，再构造爬虫、设置原订阅的 `siteKey` 并调用实例初始化。插件需要原生库、长期持久化状态、额外联网方式时仍可能无法运行。 插件可以通过类加载器读取包内普通资源。缺少全局 Init 的插件可以使用客户端提供的上下文。快速添加订阅时，确认页会单独标明已识别的 Guard 入口数。管理员确认信任后才会导入。已有订阅可再次添加同一地址，补充之前跳过的入口。Android 11 及以上的隔离进程会尝试通过 AssetManager 提供已校验的 Guard 包内资源，不提取或安装原生库。仍需自行加载原生库的插件可能无法启动。若全局初始化和构造函数都报告缺少原生库，批量搜索将暂时跳过同包的其他 Guard 入口。手动打开其他入口仍可重试，成功后恢复搜索。
 
+### Android 饭太硬 Guard 兼容模式
+
+手机和平板打开点播设置中的「饭太硬 Guard 兼容模式」，确认信任后重新搜索。默认关闭。此选项仅改变已获授权的插件如何运行，不会添加订阅或替代站点授权。无需另装应用或部署服务。
+
+**开启前请确认信任插件。** 开启后，这个版本的 Guard 在应用自己的 `:tvbox_dex` 进程内运行，共用应用 UID，可访问网络、缓存和账号凭据。上文对隔离进程的网络和存储限制不适用于此进程。设置在本机所有账号间共享。关闭后会停止兼容进程，已写入的文件不会自动删除。
+
+仅匹配 SHA-256 为 `0e6ffcca795b979a080f59722604181f4fa806f2647a816b43a0fba9137c1093` 的 JAR 中以 `Guard` 结尾的入口。指纹用于确认版本，不能证明代码安全。订阅或管理员不能远程打开该选项。其他版本和其他入口继续走默认路径。插件包含 ARM 原生库，在 MuMu 上测试时需要按 ARM64 安装 GoTube。
+
 ## 为网页端或不兼容的规则配置独立服务
 
 饭太硬等需要可写缓存和原生库的 Guard 入口可由站长在[专用 Android 运行环境](../apps/tvbox-runtime/android/README.md)中部署。只在服务端绑定已审核的入口。用户登录 GoTube 后使用站点搜索即可，不需要安装其他应用。客户端本机订阅仍在本机运行。

@@ -35,9 +35,10 @@ import okhttp3.Request;
 import okhttp3.Response;
 
 /**
- * One Android isolated UID per provider session. Only open a verified read-only file
+ * By default one Android isolated UID per provider session. Only open a verified read-only file
  * in the child. No site client, account, WebView, cookies or filesystem API is
  * delegated. A provider can ask for a bounded GET to an exact approved host.
+ * The device-approved Guard build instead runs with the application's UID.
  */
 abstract class SpiderServiceBase extends Service {
     // Do not include messages, URLs or rule parameters in logs.
@@ -319,6 +320,29 @@ abstract class SpiderServiceBase extends Service {
     private static final MoonSpiderSessions<Binding> sessions =
             new MoonSpiderSessions<>(3, 90000, new ScheduledThreadPoolExecutor(1));
 
+    // Deliberately independent of server and subscription pins. A new binary
+    // requires a new build and new local consent, including after backup restore.
+    private static final String GUARD_PIN = "0e6ffcca795b979a080f59722604181f4fa806f2647a816b43a0fba9137c1093";
+
+    private static File guardConsent(Context context) {
+        return new File(context.getNoBackupFilesDir(), "guard-approved-" + GUARD_PIN);
+    }
+
+    static boolean guardEnabled(Context context) { return guardConsent(context).isFile(); }
+
+    static void setGuardEnabled(Context context, boolean enabled) throws IOException {
+        File consent = guardConsent(context);
+        if (enabled) consent.createNewFile();
+        else consent.delete();
+        if (consent.isFile() != enabled) throw new IOException();
+    }
+
+    private static boolean approvedGuard(Context context, JSONObject plugin) {
+        return GUARD_PIN.equals(plugin.optString("sha256")) && plugin.optString("engine").isEmpty()
+                && plugin.optString("spider").matches("[A-Za-z_][A-Za-z0-9_]{0,90}Guard")
+                && guardEnabled(context);
+    }
+
     private static final class Binding implements ServiceConnection, AutoCloseable {
         final Context context;
         final CompletableFuture<IBinder> ready = new CompletableFuture<>();
@@ -326,7 +350,8 @@ abstract class SpiderServiceBase extends Service {
         volatile boolean dead;
         boolean bound;
 
-        Binding(Context app) { context = app; }
+        final boolean guard;
+        Binding(Context app, boolean guard) { context = app; this.guard = guard; }
         @Override public void onServiceConnected(ComponentName name, IBinder service) {
             ready.complete(service);
         }
@@ -345,9 +370,15 @@ abstract class SpiderServiceBase extends Service {
         }
         IBinder connect(long end) throws Exception {
             if (!bound) {
-                Intent intent = new Intent(context, MoonSpiderService.class);
-                bound = context.bindIsolatedService(intent, Context.BIND_AUTO_CREATE,
-                        "task" + serial.incrementAndGet(), connections, this);
+                if (guard) {
+                    // Android otherwise reuses a single Binder for every site.
+                    Intent intent = new Intent(context, MoonGuardService.class).setAction(UUID.randomUUID().toString());
+                    bound = context.bindService(intent, Context.BIND_AUTO_CREATE, connections, this);
+                } else {
+                    Intent intent = new Intent(context, MoonSpiderService.class);
+                    bound = context.bindIsolatedService(intent, Context.BIND_AUTO_CREATE,
+                            "task" + serial.incrementAndGet(), connections, this);
+                }
                 if (!bound) return null;
             }
             return ready.get(Math.max(1, end - android.os.SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
@@ -387,9 +418,11 @@ abstract class SpiderServiceBase extends Service {
         };
         String session = args.optString("session");
         boolean reuse = !session.isEmpty() && plugin.optString("engine").isEmpty();
-        String key = reuse ? session + "/" + plugin.toString() : "once/" + serial.incrementAndGet();
+        boolean guard = approvedGuard(ctx, plugin);
+        String key = (guard ? "guard/" : "isolated/") +
+                (reuse ? session + "/" + plugin.toString() : "once/" + serial.incrementAndGet());
         Binding conn = sessions.acquire(key, end - android.os.SystemClock.elapsedRealtime(),
-                () -> new Binding(ctx.getApplicationContext()));
+                () -> new Binding(ctx.getApplicationContext(), guard));
         boolean keep = false;
         try {
             conn.pending = result;
@@ -456,9 +489,29 @@ abstract class SpiderServiceBase extends Service {
     }
 
     // The following code only runs under the isolated UID.
+    private static final class ProviderSlot {
+        volatile Spider provider;
+        boolean closed;
+        synchronized void install(Spider current) throws IOException {
+            if (closed) throw new IOException();
+            provider = current;
+        }
+        synchronized void close() {
+            closed = true;
+            Spider old = provider;
+            provider = null;
+            if (old != null) try { old.destroy(); } catch (Throwable ignored) { }
+        }
+    }
+    private final Map<String,ProviderSlot> slots = new HashMap<>();
+
     @Override public IBinder onBind(Intent intent) {
+        ProviderSlot slot = new ProviderSlot();
+        slots.put(intent.getAction(), slot);
         return new Binder() {
             @Override protected boolean onTransact(int code, Parcel input, Parcel out, int flags) {
+                if (!Process.isIsolated() && (Binder.getCallingUid() != Process.myUid()
+                        || !(SpiderServiceBase.this instanceof MoonGuardService) || !guardEnabled(SpiderServiceBase.this))) return false;
                 if (code == STREAM) {
                     Thread thread = Thread.currentThread();
                     ClassLoader previous = thread.getContextClassLoader();
@@ -470,7 +523,7 @@ abstract class SpiderServiceBase extends Service {
                             String key = keys.next();
                             params.put(key, query.getString(key));
                         }
-                        Spider current = provider;
+                        Spider current = slot.provider;
                         ClassLoader loader = current.getClass().getClassLoader();
                         thread.setContextClassLoader(loader);
                         MoonSpiderStream.write(MoonSpiderPlayback.proxy(loader, current::proxy, params), sink);
@@ -490,8 +543,9 @@ abstract class SpiderServiceBase extends Service {
                 try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(fd)) {
                     JSONObject request = new JSONObject(args);
                     activeBroker = callback;
+                    Spider provider = slot.provider;
                     if (provider == null) {
-                        result = execute(read(in, artifactLimit(request.getJSONObject("plugin"))), fd, request, callback);
+                        result = execute(read(in, artifactLimit(request.getJSONObject("plugin"))), fd, request, callback, slot);
                     } else {
                         Thread thread = Thread.currentThread();
                         ClassLoader previous = thread.getContextClassLoader();
@@ -521,16 +575,17 @@ abstract class SpiderServiceBase extends Service {
     }
 
     private volatile IBinder activeBroker;
-    private volatile Spider provider;
+    @Override public boolean onUnbind(Intent intent) {
+        ProviderSlot slot = slots.remove(intent.getAction());
+        if (slot != null) slot.close();
+        return false;
+    }
 
     @Override public void onDestroy() {
-        Spider current = provider;
-        provider = null;
+        for (ProviderSlot slot : slots.values()) slot.close();
+        slots.clear();
         activeBroker = null;
         super.onDestroy();
-        if (current != null) {
-            try { current.destroy(); } catch (Throwable ignored) { }
-        }
     }
 
     private static int artifactLimit(JSONObject plugin) {
@@ -622,9 +677,63 @@ abstract class SpiderServiceBase extends Service {
         }
     }
 
-    private String execute(byte[] jar, ParcelFileDescriptor fd, JSONObject args, IBinder callback) throws Exception {
-        if (!Process.isIsolated()) throw new SecurityException();
+    // JNI registrations belong to a class loader. Reuse it for the lifetime
+    // of :tvbox_dex, even when Android recreates the bound Service.
+    private static ClassLoader guardClasses;
+    private static synchronized ClassLoader loadGuard(Context app, byte[] jar, ParcelFileDescriptor fd,
+                                                       JarResources resources) throws Exception {
+        if (guardClasses != null) return guardClasses;
+        File dir = new File(app.getCodeCacheDir(), "tvbox-guard");
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException();
+        File file = store(dir, new File(dir, GUARD_PIN), jar);
+        if (file.canWrite()) throw new Failure("digest");
+        ClassLoader loader = new dalvik.system.DexClassLoader(file.getPath(), dir.getPath(), null, app.getClassLoader()) {
+            @Override protected synchronized Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (!name.startsWith("java.") && !name.startsWith("javax.") && !name.startsWith("android.")
+                        && !name.startsWith("androidx.") && !name.startsWith("dalvik.") && !name.startsWith("org.json.")
+                        && !name.startsWith("org.xml.") && !name.startsWith("org.xmlpull.") && !name.startsWith("org.w3c.")
+                        && !name.startsWith("org.apache.http.") && !name.startsWith("com.github.catvod.crawler.")
+                        && !name.equals("com.github.catvod.Proxy")) {
+                    Class<?> found = findLoadedClass(name);
+                    if (found != null) return found;
+                    try { return findClass(name); } catch (ClassNotFoundException absent) { /* host fallback */ }
+                }
+                return super.loadClass(name, resolve);
+            }
+        };
+        Thread thread = Thread.currentThread();
+        ClassLoader previous = thread.getContextClassLoader();
+        try {
+            thread.setContextClassLoader(loader);
+            if (Build.VERSION.SDK_INT >= 30) attachGuardAssets(app, fd, resources, 0);
+            com.github.catvod.spider.Init.init(app);
+            Class<?> boot = loader.loadClass(JarResources.INIT);
+            java.lang.reflect.Method init;
+            try { init = boot.getMethod("init", Context.class); }
+            catch (NoSuchMethodException missing) { init = boot.getMethod("init", android.app.Application.class); }
+            init.invoke(null, app);
+            // Do not enter a native spider constructor with a null JNI context or loader.
+            for (String key : new String[]{"context", "get", "loader"}) {
+                java.lang.reflect.Method getter;
+                try { getter = boot.getMethod(key); } catch (NoSuchMethodException absent) { continue; }
+                Class<?> type = getter.getReturnType();
+                if ((Context.class.isAssignableFrom(type) || ClassLoader.class.isAssignableFrom(type))
+                        && java.lang.reflect.Modifier.isStatic(getter.getModifiers()) && getter.invoke(null) == null)
+                    throw new Failure("init");
+            }
+            guardClasses = loader;
+            return loader;
+        } catch (ReflectiveOperationException | LinkageError error) {
+            Throwable cause = unwrap(error);
+            report("guard-boot", cause);
+            throw new Failure(cause instanceof UnsatisfiedLinkError ? "native" : "init");
+        } finally { thread.setContextClassLoader(previous); }
+    }
+
+    private String execute(byte[] jar, ParcelFileDescriptor fd, JSONObject args, IBinder callback, ProviderSlot slot) throws Exception {
         JSONObject plugin = args.getJSONObject("plugin");
+        boolean guard = !Process.isIsolated();
+        if (guard && (!(this instanceof MoonGuardService) || !approvedGuard(this, plugin))) throw new SecurityException();
         String name = plugin.getString("spider");
         if (!name.matches("[A-Za-z_][A-Za-z0-9_]{0,95}") ||
                 !matches(jar, plugin.getString("sha256"))) throw new SecurityException();
@@ -671,6 +780,11 @@ abstract class SpiderServiceBase extends Service {
             }
         } catch (IOException e) { throw new Failure("archive"); }
         if (!names.contains("classes.dex")) throw new Failure("archive");
+        if (guard) {
+            if (!hasNative || !hasGuard || start != 0) throw new Failure("archive");
+            ClassLoader loader = loadGuard(getApplicationContext(), jar, fd, resources);
+            return startProvider(loader, resources, getApplicationContext(), true, true, name, plugin, args, slot);
+        }
         URL.setURLStreamHandlerFactory(protocol -> "https".equals(protocol) ? new URLStreamHandler() {
             @Override protected URLConnection openConnection(URL url) {
                 IBinder broker = activeBroker;
@@ -684,11 +798,16 @@ abstract class SpiderServiceBase extends Service {
             attachGuardAssets(context, fd, resources, start);
         }
         com.github.catvod.spider.Init.init(context);
+        return startProvider(loader, resources, context, hasGuard, hasNative, name, plugin, args, slot);
+    }
+
+    private String startProvider(ClassLoader loader, JarResources resources, Context context, boolean hasGuard,
+                                 boolean hasNative, String name, JSONObject plugin, JSONObject args, ProviderSlot slot) throws Exception {
         Thread thread = Thread.currentThread();
         ClassLoader previous = thread.getContextClassLoader();
         try {
             thread.setContextClassLoader(loader);
-            return invokeProvider(loader, resources, context, hasGuard, hasNative, name, plugin, args);
+            return invokeProvider(loader, resources, context, hasGuard, hasNative, name, plugin, args, slot);
         } finally {
             thread.setContextClassLoader(previous);
         }
@@ -696,7 +815,7 @@ abstract class SpiderServiceBase extends Service {
 
     private String invokeProvider(ClassLoader loader, JarResources resources, Context context,
                                   boolean hasGuard, boolean hasNative, String name,
-                                  JSONObject plugin, JSONObject args) throws Exception {
+                                  JSONObject plugin, JSONObject args, ProviderSlot slot) throws Exception {
         Class<?> boot;
         try {
             boot = loader.loadClass(JarResources.INIT);
@@ -705,7 +824,7 @@ abstract class SpiderServiceBase extends Service {
             boot = com.github.catvod.spider.Init.class;
         }
         boolean nativeBootFailed = false;
-        if (!resources.hostInit) for (Class<?> type : new Class<?>[]{Context.class, android.app.Application.class}) {
+        if (Process.isIsolated() && !resources.hostInit) for (Class<?> type : new Class<?>[]{Context.class, android.app.Application.class}) {
             try {
                 java.lang.reflect.Method m = boot.getMethod("init", type);
                 if (!java.lang.reflect.Modifier.isStatic(m.getModifiers())) continue;
@@ -743,7 +862,7 @@ abstract class SpiderServiceBase extends Service {
             }
             throw new Failure(cause instanceof LinkageError ? "library" : "init");
         }
-        provider = spider;
+        slot.install(spider);
         spider.siteKey = plugin.optString("siteKey");
         try { spider.init(context, plugin.getString("ext")); }
         catch (Throwable failure) {
