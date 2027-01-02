@@ -26,6 +26,40 @@ func openVODFixture(t *testing.T, p vodProfile, doc string) *vodSelection {
 	return sel
 }
 
+func TestAndroidSubscriptionJarWithoutPlan(t *testing.T) {
+	c := newAPIClient("https://site.example", "test")
+	c.direct = newDirectCatalog()
+	c.direct.localJarSession = 1
+	p := vodProfile{api: c}
+	q := vodPage{site: tvbox.Site{Type: tvbox.SiteSpider, Key: "one", API: "csp_Demo", Jar: "https://cdn.example/demo.jar", Ext: "cfg"}}
+	var calls int
+	c.direct.runSpider = func(ctx context.Context, s phoneSpider, op, value, flag string) (string, error) {
+		calls++
+		if !s.localJar || s.SHA256 != "" || s.DevicePin || s.Spider != "Demo" || s.Ext != "cfg" ||
+			ctx.Value(spiderSessionKey{}) != q.grant.Key || op != "search" || value != "心诉" {
+			t.Fatalf("unexpected local request: %+v %s", s, op)
+		}
+		return `{"list":[{"vod_id":"4","vod_name":"心诉"}]}`, nil
+	}
+	r, err := p.reader(t.Context(), &q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits, err := r.Search(t.Context(), q.site, "心诉", 1)
+	if err != nil || len(hits.Items) != 1 || calls != 1 || c.direct.plan != nil {
+		t.Fatal(hits, err, calls)
+	}
+	q.site.Ext = "changed"
+	if _, err := p.reader(t.Context(), &q); !errors.Is(err, errVODChanged) {
+		t.Fatal(err)
+	}
+	q.grant = nil
+	q.site.Jar = "https://127.0.0.1/private.jar"
+	if _, err := p.reader(t.Context(), &q); !errors.Is(err, errVODPlugin) {
+		t.Fatal(err)
+	}
+}
+
 func TestVODParserLimits(t *testing.T) {
 	calls := 0
 	p := testVOD(t, func(r *http.Request) string {

@@ -122,7 +122,7 @@ abstract class SpiderServiceBase extends Service {
             Request req = new Request.Builder().url(raw).get().build();
             okhttp3.HttpUrl url = req.url();
             if (!url.isHttps() || url.port() != 443 || !url.username().isEmpty() ||
-                    !url.password().isEmpty() || !allowed.contains(url.host())) throw new Failure("denied");
+                    !url.password().isEmpty() || (allowed != null && !allowed.contains(url.host()))) throw new Failure("denied");
             okhttp3.Call call = client.newCall(req);
             if (limit != RESPONSE_LIMIT) call.timeout().timeout(18, TimeUnit.SECONDS);
             try (Response res = call.execute()) {
@@ -139,8 +139,13 @@ abstract class SpiderServiceBase extends Service {
         String key = plugin.getString("sha256");
         String site = args.optString("pinSite", "");
         args.remove("pinSite");
-        boolean local = plugin.optBoolean("devicePin");
-        if (local) {
+        boolean subscription = args.optBoolean("subscriptionJar");
+        boolean local = subscription || plugin.optBoolean("devicePin");
+        if (subscription) {
+            if (!key.isEmpty() || !plugin.optString("engine").isEmpty() || plugin.optBoolean("devicePin"))
+                throw new Failure("digest");
+            key = "subscription-" + digest(plugin.getString("jar").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } else if (local) {
             if (!key.isEmpty() || !site.startsWith("https://")) throw new Failure("digest");
             key = "local-" + digest((site + "\n" + plugin.optString("engine", "") + "\n"
                 + plugin.getString("jar")).getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -168,9 +173,15 @@ abstract class SpiderServiceBase extends Service {
     private static File loadArtifact(Context ctx, JSONObject plugin, String localKey) throws Exception {
         String pin = plugin.getString("sha256");
         int limit = artifactLimit(plugin);
-        // Local trust survives cache eviction. Never replace an established digest.
+        // Server grants remain pinned. For a local subscription the digest
+        // identifies cached content only, and is refreshed from its URL.
+        boolean subscription = localKey != null && localKey.startsWith("subscription-");
         android.content.SharedPreferences pins = ctx.getSharedPreferences("tvbox-device-pins", Context.MODE_PRIVATE);
         if (localKey != null) pin = pins.getString(localKey, null);
+        if (subscription) {
+            long age = System.currentTimeMillis() - pins.getLong(localKey + "-time", 0);
+            if (age < 0 || age >= TimeUnit.HOURS.toMillis(1)) pin = null;
+        }
         if (pin != null && !pin.matches("[a-f0-9]{64}")) throw new Failure("digest");
         File folder = new File(ctx.getCacheDir(), "tvbox-pins");
         if (!folder.isDirectory() && !folder.mkdirs() && !folder.isDirectory()) throw new IOException();
@@ -184,6 +195,7 @@ abstract class SpiderServiceBase extends Service {
             }
             if (!file.delete()) throw new IOException();
         }
+        if (subscription) pin = null;
         String url = plugin.getString("jar");
         URI uri = new URI(url);
         if (uri.getQuery() != null || uri.getUserInfo() != null || uri.getFragment() != null) throw new IOException();
@@ -198,7 +210,9 @@ abstract class SpiderServiceBase extends Service {
                     throw new Failure("script");
             }
             pin = digest(data);
-            if (!pins.edit().putString(localKey, pin).commit()) throw new IOException();
+            android.content.SharedPreferences.Editor edit = pins.edit().putString(localKey, pin);
+            if (subscription) edit.putLong(localKey + "-time", System.currentTimeMillis());
+            if (!edit.commit()) throw new IOException();
             file = new File(folder, pin);
         }
         if (!matches(data, pin)) throw new Failure("digest");
@@ -379,10 +393,14 @@ abstract class SpiderServiceBase extends Service {
 
     private static String invoke(Context ctx, JSONObject args, File file, long end) throws Exception {
         JSONObject plugin = args.getJSONObject("plugin");
-        Set<String> allowed = new HashSet<>();
+        boolean subscription = args.optBoolean("subscriptionJar");
+        Set<String> hostsForSite = new HashSet<>();
         JSONArray hosts = plugin.getJSONArray("hosts");
         if (hosts.length() > 12) throw new IOException();
-        for (int i = 0; i < hosts.length(); i++) allowed.add(hosts.getString(i));
+        for (int i = 0; i < hosts.length(); i++) hostsForSite.add(hosts.getString(i));
+        // Local JARs can discover public HTTPS endpoints during a call. Keep
+        // the deadline, DNS/IP checks, response limit and no-redirect policy.
+        Set<String> allowed = subscription ? null : hostsForSite;
         CompletableFuture<String> result = new CompletableFuture<>();
         AtomicInteger remaining = new AtomicInteger(5);
         AtomicBoolean deniedRequest = new AtomicBoolean();
@@ -399,7 +417,8 @@ abstract class SpiderServiceBase extends Service {
                     }
                     return true;
                 }
-                if (code != GET || out == null || remaining.decrementAndGet() < 0) return false;
+                if (code != GET || out == null || android.os.SystemClock.elapsedRealtime() >= end ||
+                        (!subscription && remaining.decrementAndGet() < 0)) return false;
                 try { out.writeByteArray(Network.get(in.readString(), allowed, RESPONSE_LIMIT)); }
                 catch (Exception denied) {
                     if (denied instanceof Failure) deniedRequest.set(true);
@@ -466,7 +485,7 @@ abstract class SpiderServiceBase extends Service {
                 final long deadline = android.os.SystemClock.elapsedRealtime() + 5500;
                 @Override protected boolean onTransact(int code, Parcel in, Parcel out, int flags) {
                     if (code != GET || out == null || android.os.SystemClock.elapsedRealtime() >= deadline ||
-                            remaining.decrementAndGet() < 0) return false;
+                            (allowed != null && remaining.decrementAndGet() < 0)) return false;
                     try { out.writeByteArray(Network.get(in.readString(), allowed, RESPONSE_LIMIT)); }
                     catch (Exception denied) { out.writeByteArray(null); }
                     return true;

@@ -23,6 +23,7 @@ type phoneSpider struct {
 	SHA256    string `json:"sha256"`
 	DevicePin bool   `json:"devicePin,omitempty"`
 	pinSite   string
+	localJar  bool     // Set only by the Android local subscription reader, never by server JSON.
 	Spider    string   `json:"spider"`
 	SiteKey   string   `json:"siteKey"`
 	Ext       string   `json:"ext"`
@@ -398,9 +399,9 @@ func (c *apiClient) watchSpiderMedia(p *cmsPlan, raw string) {
 	until := time.Now().Add(4 * time.Hour)
 	for now := range tick.C {
 		c.direct.mu.Lock()
-		current := c.direct.plan == p
+		current := p == nil || c.direct.plan == p
 		c.direct.mu.Unlock()
-		revoke := !current || !c.spiderEnabled() || !registeredRelay(raw) || !now.Before(until)
+		revoke := !current || !c.directEnabled() || (p != nil && !c.spiderEnabled()) || !registeredRelay(raw) || !now.Before(until)
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		var active bool
 		err := mygo.Native(moonAndroidPlugin).Call(ctx, "tvBoxSpiderMedia", map[string]any{"url": raw, "revoke": revoke}, &active)
@@ -434,7 +435,8 @@ func (d *directCatalog) nativeSpider(ctx context.Context, p phoneSpider, op, val
 	}
 	args := map[string]any{
 		"plugin": p, "op": op, "value": value, "flag": flag, "budget": budget, "pinSite": p.pinSite,
-		"foreground": foregroundSpider(ctx, op),
+		"foreground":      foregroundSpider(ctx, op),
+		"subscriptionJar": p.localJar,
 	}
 	if key, ok := ctx.Value(spiderSessionKey{}).(string); ok && p.Engine == "" {
 		args["session"] = key

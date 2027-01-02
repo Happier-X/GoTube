@@ -51,6 +51,7 @@ type directCatalog struct {
 	engineManager             *engineManager
 	desktopSite               string
 	phoneJS                   *phoneJSAccess
+	localJarSession           uint64
 	desktop                   bool
 	scripts                   map[string]*managedScript
 	nativeFailures            pluginFailures

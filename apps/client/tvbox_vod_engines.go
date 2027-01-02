@@ -91,6 +91,51 @@ func matchesVODPlugin(site tvbox.Site, plugin *phoneSpider) bool {
 	}
 }
 
+// Android subscriptions carry their own JAR descriptor. Keep the instance
+// local to this login and site, independent of server plan refreshes.
+func (c *apiClient) localJarReader(q *vodPage) (*tvbox.Client, error) {
+	s := q.site
+	if !prepareVODSite(&s) || s.Jar == "" || vodEngine(s) != "" || len(s.Jar) > 4096 {
+		return nil, errVODPlugin
+	}
+	d := c.direct
+	plugin := phoneSpider{Jar: s.Jar, Spider: vodClass(s.API), SiteKey: s.Key, Ext: s.Ext, Hosts: []string{}, localJar: true}
+	key := "local/" + phoneKey(d.localJarSession, plugin)
+	if q.grant != nil && q.grant.Key != key {
+		return nil, errVODChanged
+	}
+	q.grant = &cmsSite{Key: key, Plugin: &plugin}
+	return tvbox.NewSpiderReader(func(ctx context.Context, op, value, flag string) (string, error) {
+		if len(value) > 8192 || len(flag) > 512 {
+			return "", errSpider
+		}
+		slots := d.spiderSlots
+		if foregroundSpider(ctx, op) {
+			slots = d.spiderPlayback
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case slots <- struct{}{}:
+		}
+		defer func() { <-slots }()
+		if ctx.Err() != nil || !c.directEnabled() {
+			return "", errVODChanged
+		}
+		ctx = context.WithValue(ctx, spiderSessionKey{}, key)
+		result, err := d.runSpider(ctx, plugin, op, value, flag)
+		if !c.directEnabled() {
+			return "", errVODChanged
+		}
+		if dst, ok := ctx.Value(spiderMediaKey{}).(*string); ok && *dst != "" {
+			if err != nil || ctx.Err() != nil || op != "play" || !c.bindSpiderMedia(nil, *dst) {
+				*dst = ""
+			}
+		}
+		return result, err
+	}), nil
+}
+
 // Bind the whole page to one account source. Re-check on every operation so
 // detail and episode IDs cannot cross into a different plugin after refresh.
 func (p vodProfile) reader(ctx context.Context, q *vodPage) (*tvbox.Client, error) {
@@ -101,6 +146,9 @@ func (p vodProfile) reader(ctx context.Context, q *vodPage) (*tvbox.Client, erro
 		return p.siteReader(q.site), nil
 	}
 	c := p.api
+	if c != nil && c.directEnabled() && c.direct.localJarSession != 0 && vodEngine(q.site) == "" {
+		return c.localJarReader(q)
+	}
 	if c == nil || !c.spiderEnabled() {
 		return nil, errVODPlugin
 	}
@@ -219,7 +267,7 @@ func (p vodProfile) episodeResolver(ctx context.Context, cfg *tvbox.LoadedConfig
 			reply.playURL = site.PlayURL
 		}
 	}
-	if q.grant != nil {
+	if q.grant != nil && (q.grant.Plugin == nil || !q.grant.Plugin.localJar) {
 		// Never pass signed plugin results to a parser injected by a local feed.
 		rules = q.grant.Parses
 	} else {

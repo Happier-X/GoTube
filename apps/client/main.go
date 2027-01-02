@@ -166,6 +166,7 @@ func (a *app) bindSession(client *apiClient) {
 	if runtime.GOOS == "android" {
 		client.playbackSettings = a.store
 		client.direct = newDirectCatalog()
+		client.direct.localJarSession = spiderGeneration.Add(1)
 		client.direct.phoneJS = phoneJSProfile(client.base, vodProfileDir(a.store, client.base, a.username.Peek()))
 	} else if runtime.GOOS == "windows" && strings.HasPrefix(client.base, "https://") {
 		client.direct = newDesktopCatalog()

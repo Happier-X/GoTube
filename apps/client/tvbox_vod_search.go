@@ -156,6 +156,11 @@ func (p vodProfile) searchJob(ctx context.Context, j vodSearchJob, word string) 
 	out.job = j
 	site := j.source.page.site
 	timeout := 8 * time.Second
+	// The first local JAR request includes the download shared by its sites.
+	if site.Type == tvbox.SiteSpider && vodEngine(site) == "" && p.api != nil &&
+		p.api.direct != nil && p.api.direct.localJarSession != 0 {
+		timeout = vodSearchBudget
+	}
 	if site.Timeout > 0 && site.Timeout < 15 {
 		timeout = time.Duration(site.Timeout) * time.Second
 	}
