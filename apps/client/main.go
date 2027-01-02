@@ -77,6 +77,7 @@ type app struct {
 	exactSearch, aggregateSearch *ui.Signal[bool]
 	query, submittedQuery        *ui.Signal[string]
 	results                      *ui.Signal[[]searchResult]
+	builtinResults               *ui.Signal[[]searchResult]
 	searched                     *ui.Signal[bool]
 }
 
@@ -147,6 +148,7 @@ func newApp() *app {
 		query:          ui.NewSignal(initialSearchQuery(saved, runtime.GOOS)),
 		submittedQuery: ui.NewSignal(""),
 		results:        ui.NewSignalFunc[[]searchResult](nil, nil),
+		builtinResults: ui.NewSignalFunc[[]searchResult](nil, nil),
 		searched:       ui.NewSignal(false),
 	}
 	a.exactSearch = ui.NewSignal(saved.ExactSearch)
@@ -558,7 +560,8 @@ func (a *app) accountForm() {
 }
 
 func (a *app) searchPageFor(entry *vodPageEntry) {
-	initial := siteVOD
+	const combined = "站点 + PandaTV"
+	initial := combined
 	var localQuery *ui.Signal[string]
 	if entry != nil {
 		initial = localVOD
@@ -579,8 +582,8 @@ func (a *app) searchPageFor(entry *vodPageEntry) {
 			}
 			ui.Button("PandaTV").Style(touchStyle).OnClick(func() { a.openPanda(word()) })
 			ui.Button("懂片帝").Style(touchStyle).OnClick(func() { a.openDPSearch(word()) })
-		}, siteVOD, localVOD)
-		ui.Show(func() bool { return selected.Get() == siteVOD }, a.siteSearch, func() {
+		}, combined, localVOD)
+		ui.Show(func() bool { return selected.Get() == combined }, a.siteSearch, func() {
 			if localQuery == nil {
 				localQuery = ui.NewSignal(a.query.Peek())
 			}
@@ -608,7 +611,7 @@ func (a *app) siteSearch() {
 					ui.Button("清除").Style(touchStyle).Disabled(a.busy).OnClick(func() {
 						a.query.Set("")
 						a.submittedQuery.Set("")
-						a.results.Set(nil)
+						a.clearResultLists()
 						a.searched.Set(false)
 						a.notice.Set("")
 						onEdit()
@@ -640,6 +643,11 @@ func (a *app) siteSearch() {
 }
 
 func (a *app) resultCard(item searchResult) {
+	if item.builtin != nil {
+		meta := strings.Join(compactPlaybackMeta(item.SourceName, item.Year, item.Remarks), " · ")
+		posterCard(item.Title, meta, item.Poster, func() { a.openSearchChoice(item, nil) })
+		return
+	}
 	meta := make([]string, 0, 3)
 	if item.SourceName != "" {
 		meta = append(meta, item.SourceName)
@@ -1434,7 +1442,7 @@ func (a *app) signOut() {
 	a.signedIn.Set(false)
 	a.query.Set("")
 	a.submittedQuery.Set("")
-	a.results.Set(nil)
+	a.clearResultLists()
 	a.searched.Set(false)
 	a.busy.Set(false)
 	a.notice.Set("")
@@ -1442,6 +1450,13 @@ func (a *app) signOut() {
 
 func (a *app) searchNow() {
 	a.searchNowWithRefresh(false)
+}
+
+func (a *app) clearResultLists() {
+	a.results.Set(nil)
+	if a.builtinResults != nil {
+		a.builtinResults.Set(nil)
+	}
 }
 
 func (a *app) searchNowWithRefresh(refresh bool) {
@@ -1458,7 +1473,7 @@ func (a *app) searchNowWithRefresh(refresh bool) {
 	a.searched.Set(false)
 	a.submittedQuery.Set(query)
 	a.busy.Set(true)
-	a.results.Set(nil)
+	a.clearResultLists()
 
 	if a.cancelSearch != nil {
 		a.cancelSearch()
@@ -1466,9 +1481,27 @@ func (a *app) searchNowWithRefresh(refresh bool) {
 	current, stop := context.WithCancel(context.Background())
 	a.cancelSearch = stop
 	client := a.api
+	proxy := a.store.loadSettings().VODProxy
 	go func() {
 		ctx, cancel := context.WithTimeout(current, 30*time.Second)
 		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if client.currentToken() == "" || a.builtinResults == nil {
+				return
+			}
+			hc := vodHTTP(proxy, false)
+			defer hc.CloseIdleConnections()
+			p := vodProfile{http: hc, api: client}
+			p.searchBuiltins(ctx, query, func(items []searchResult) {
+				a.win.Update(func() {
+					if a.api == client && current.Err() == nil && a.submittedQuery.Peek() == query {
+						a.builtinResults.Set(items)
+					}
+				})
+			})
+		}()
 		go func() {
 			historyCtx, stop := context.WithTimeout(current, 10*time.Second)
 			defer stop()
@@ -1484,12 +1517,16 @@ func (a *app) searchNowWithRefresh(refresh bool) {
 			})
 		})
 
+		<-done
 		a.win.Update(func() {
 			if a.api != client || current.Err() != nil {
 				return
 			}
 			a.busy.Set(false)
 			if err != nil {
+				if a.builtinResults != nil && len(a.builtinResults.Peek()) > 0 {
+					a.searched.Set(true)
+				}
 				a.notice.Set(humanError(err))
 				return
 			}

@@ -777,9 +777,27 @@ func (a *app) searchResultsView() {
 // Filtering, sorting and grouping are identical for both scopes. Keep their
 // results and open handlers separate so local IDs never reach the site.
 func (a *app) resultPanel(submitted *ui.Signal[string], results *ui.Signal[[]searchResult], busy, searched *ui.Signal[bool], refresh func(), local func([]searchGroup)) {
+	// Only combine at display time. Account playback recovery must never
+	// submit a local ID to a remote detail endpoint.
+	visible := func() []searchResult {
+		items := results.Get()
+		if local == nil && a.builtinResults != nil && len(a.builtinResults.Get()) > 0 {
+			return append(slices.Clone(items), a.builtinResults.Get()...)
+		}
+		return items
+	}
 	source, title, year := ui.NewSignal(allSources), ui.NewSignal(allTitles), ui.NewSignal(allYears)
 	order, showFilters := ui.NewSignal(defaultOrder), ui.NewSignal(false)
+	selected := ui.NewSignal("")
+	var choose func([]searchResult)
+	if local == nil && a.mobileConfig != nil {
+		choose = a.mobileSourcePicker()
+	}
 	ui.Watch(submitted.Get, func(_, _ string) {
+		if choose != nil {
+			choose(nil)
+		}
+		selected.Set("")
 		source.Set(allSources)
 		title.Set(allTitles)
 		year.Set(allYears)
@@ -808,12 +826,12 @@ func (a *app) resultPanel(submitted *ui.Signal[string], results *ui.Signal[[]sea
 					a.searchToggle("按片名过滤", a.exactSearch, func(p *settings, value bool) { p.ExactSearch = value })
 				})
 				searchFilterRow(source, title, year, order, func() []searchResult {
-					return searchExactResults(results.Get(), submitted.Get(), a.exactSearch.Get())
+					return searchExactResults(visible(), submitted.Get(), a.exactSearch.Get())
 				}, func() bool { return a.aggregateSearch.Get() })
 			})
 		})
 		ui.Dynamic(func() {
-			items := results.Get()
+			items := visible()
 			query := submitted.Get()
 			exactItems := searchExactResults(items, query, a.exactSearch.Get())
 			if a.aggregateSearch.Get() {
@@ -829,15 +847,9 @@ func (a *app) resultPanel(submitted *ui.Signal[string], results *ui.Signal[[]sea
 					if local != nil {
 						local(groups)
 					} else if a.mobileConfig != nil {
-						a.mobileGroupResults(groups)
+						a.mobileGroupCards(groups, choose)
 					} else {
-						cards := make([]searchResult, 0, len(groups))
-						for _, group := range groups {
-							if len(group.items) > 0 {
-								cards = append(cards, group.items[0])
-							}
-						}
-						mediaGrid(cards, a.resultCard)
+						a.desktopSearchGroups(groups, selected)
 					}
 				}
 				return
@@ -923,7 +935,13 @@ func filterSearchResults(items []searchResult, query, source, year, kind, order 
 	return visible
 }
 func (a *app) mobileSearchField(edit func()) {
-	searchField(a.query, a.busy, a.searchNow, edit, func() { a.submittedQuery.Set(""); a.results.Set(nil); a.searched.Set(false); a.notice.Set(""); edit() })
+	searchField(a.query, a.busy, a.searchNow, edit, func() {
+		a.submittedQuery.Set("")
+		a.clearResultLists()
+		a.searched.Set(false)
+		a.notice.Set("")
+		edit()
+	})
 }
 func searchField(query *ui.Signal[string], busy *ui.Signal[bool], submit, edit, clear func()) {
 	ui.Row().Style(rowStyle, s.Height(48), s.Radius(24), s.Padding(0, 4), s.Gap(0), s.Background(s.Palette.Surface)).Children(func() {

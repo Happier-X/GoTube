@@ -50,6 +50,7 @@ var (
 // searchResult 是 SearchResult 的首版子集：只取界面会显示和播放要用的字段。
 // 字段来源：src/lib/types.ts:228-258。
 type searchResult struct {
+	builtin                 *vodSource // UI-only PandaTV binding, never populated by the server.
 	directors, actors, area string
 	spiderEpisodes          []spiderEpisode
 	spiderBackup            [2][]spiderEpisode

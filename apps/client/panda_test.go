@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -9,6 +10,67 @@ import (
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestBuiltinDefaultSearch(t *testing.T) {
+	p := testVOD(t, func(r *http.Request) string {
+		if r.URL.Host == "www.ikanpp.com" {
+			return "{}"
+		}
+		if r.URL.Query().Get("ids") != "" {
+			return `{"list":[{"vod_id":"7","vod_name":"心诉","vod_year":"2026"}]}`
+		}
+		return `{"list":[{"vod_id":"7","vod_name":"心诉","vod_year":"2026","vod_play_from":"正片","vod_play_url":"第4集$https://cdn.example/4.mp4"}]}`
+	})
+	var items []searchResult
+	p.searchBuiltins(t.Context(), "心诉", func(batch []searchResult) { items = batch })
+	if len(items) != len(pandaConfig(pandaGroups[1]).Sites) || !hasBuiltin(items) {
+		t.Fatal("missing built-in results", len(items))
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	p.searchBuiltins(ctx, "旧关键词", func([]searchResult) { t.Error("published canceled results") })
+	station := searchResult{Source: "site", SourceName: "饭太硬", Title: "心诉", Year: "2026", ID: "7"}
+	for _, phone := range []bool{false, true} {
+		a := &app{router: ui.NewRouter("/search"), api: newAPIClient("https://site.example", "test"),
+			aggregateSearch: ui.NewSignal(true), exactSearch: ui.NewSignal(false),
+			submittedQuery: ui.NewSignal("心诉"), searched: ui.NewSignal(true), busy: ui.NewSignal(false),
+			results: ui.NewSignalFunc([]searchResult{station}, nil), builtinResults: ui.NewSignalFunc(items[:1], nil)}
+		label := "心诉"
+		if phone {
+			a.mobileConfig = ui.NewSignal(androidHomeConfig{})
+			label = "心诉 2026 · 2 个片源"
+		}
+		tt := newTestUI(t, func() { ui.Column().Children(a.searchResultsView) }, 430, 900)
+		defer tt.Close()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(phone, err, tt.Texts())
+		}
+		tt.Advance(time.Second)
+		a.builtinResults.Set(items)
+		tt.Advance(time.Second)
+		if err := tt.Click(items[0].SourceName); err != nil {
+			t.Fatal(phone, err, tt.Texts())
+		}
+		entry := a.vodNav.find("1")
+		if a.router.Path() != "/detail/local/1/vod" || entry == nil || entry.hit.source.page.site.Key != items[0].builtin.page.site.Key ||
+			len(a.results.Peek()) != 1 || hasBuiltin(a.results.Peek()) {
+			t.Fatal("incorrect binding or account result pollution", a.router.Path())
+		}
+		for _, alt := range entry.alternatives {
+			if !pandaBuiltin(alt.source.sel.sub) {
+				t.Fatal("account source entered local playback")
+			}
+		}
+		film, err := p.film(t.Context(), entry.hit)
+		if err != nil || !film.hasEpisodes() || film.detail.Routes[0].Episodes[0].URL != "https://cdn.example/4.mp4" {
+			t.Fatal("lost inline episode", err)
+		}
+		a.clearResultLists()
+		if len(a.builtinResults.Peek()) != 0 {
+			t.Fatal("stale builtins")
+		}
+	}
+}
 
 func TestPandaSearchAndEpisode(t *testing.T) {
 	ctx := t.Context()

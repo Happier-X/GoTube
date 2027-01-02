@@ -4,7 +4,9 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Happier-X/MoonTVPlus/apps/client/internal/mytv/tvbox"
@@ -39,6 +41,102 @@ func pandaGroup(id string) (tvbox.Subscription, bool) {
 func pandaBuiltin(sub tvbox.Subscription) bool {
 	known, ok := pandaGroup(sub.ID)
 	return ok && known.URL == sub.URL
+}
+
+// Use the same readers as the PandaTV page, without the account's HTTP
+// transport, history or any of the user's local subscriptions.
+func (p vodProfile) searchBuiltins(ctx context.Context, word string, publish func([]searchResult)) {
+	var blocked []string
+	if p.api != nil {
+		if plan := p.api.directPlan(ctx); plan != nil {
+			blocked = plan.Blocked
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	last := 0
+	update := func(r *vodSearchResult) {
+		if r == nil || len(r.sources) == last || ctx.Err() != nil {
+			return
+		}
+		last = len(r.sources)
+		var items []searchResult
+		for _, g := range r.groups {
+			for _, item := range g.items {
+				if slices.ContainsFunc(blocked, func(word string) bool {
+					return word != "" && strings.Contains(item.TypeName, word)
+				}) {
+					continue
+				}
+				src := r.sources[item.Source]
+				if src.sel == nil || !pandaBuiltin(src.sel.sub) {
+					continue
+				}
+				item.builtin = &src
+				item.Source = "panda:" + src.sel.sub.ID + ":" + src.page.site.Key
+				item.SourceName = "PandaTV · " + src.page.site.Name
+				if !allowedVOD(item.Poster) {
+					item.Poster = ""
+				}
+				items = append(items, item)
+			}
+		}
+		// An undated hit can appear in several year groups.
+		publish(mergeSearchResults(nil, items))
+	}
+	r, _ := p.searchStream(ctx, tvbox.State{Subscriptions: pandaGroups}, word, nil, update)
+	update(r)
+}
+
+func hasBuiltin(items []searchResult) bool {
+	return slices.ContainsFunc(items, func(v searchResult) bool { return v.builtin != nil })
+}
+
+func (a *app) openSearchChoice(item searchResult, items []searchResult) {
+	if item.builtin == nil {
+		if a.mobileConfig != nil {
+			a.openWatch(item, true)
+		} else {
+			a.openDetail(item.Source, item.ID)
+		}
+		return
+	}
+	hit := func(v searchResult) vodHit {
+		src := *v.builtin
+		v.builtin = nil
+		return vodHit{src, v}
+	}
+	var choices []vodHit
+	for _, v := range items {
+		if v.builtin != nil {
+			choices = append(choices, hit(v))
+		}
+	}
+	a.openLocalFilm(hit(item), choices)
+}
+
+func (a *app) desktopSearchGroups(groups []searchGroup, selected *ui.Signal[string]) {
+	key := selected.Get()
+	for _, g := range groups {
+		if g.key == key && len(g.items) > 1 && hasBuiltin(g.items) {
+			ui.Button("返回搜索结果").Style(touchStyle).OnClick(func() { selected.Set("") })
+			ui.Text(g.items[0].Title).Style(titleStyle)
+			vodRows(g.items, func(v searchResult) {
+				ui.Button(searchSource(v)).Style(touchStyle).OnClick(func() { a.openSearchChoice(v, g.items) })
+			})
+			return
+		}
+	}
+	mediaGrid(groups, func(g searchGroup) {
+		item := g.items[0]
+		if len(g.items) > 1 && hasBuiltin(g.items) {
+			meta := strings.Join(compactPlaybackMeta(fmt.Sprintf("%d 个片源", len(g.items)), item.Year), " · ")
+			posterCard(item.Title, meta, item.Poster, func() { selected.Set(g.key) })
+			return
+		}
+		a.resultCard(item)
+	})
 }
 
 func pandaConfig(sub tvbox.Subscription) *tvbox.LoadedConfig {

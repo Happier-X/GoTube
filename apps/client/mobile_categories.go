@@ -195,8 +195,10 @@ func (a *app) mobileResults(matches, all []searchResult) {
 }
 
 func (a *app) mobileGroupResults(groups []searchGroup) {
-	open := ui.NewSignal(false)
-	var choices []searchResult
+	a.mobileGroupCards(groups, a.mobileSourcePicker())
+}
+
+func (a *app) mobileGroupCards(groups []searchGroup, choose func([]searchResult)) {
 	posterGrid(groups, 8, func(group searchGroup) {
 		if len(group.items) == 0 {
 			return
@@ -207,8 +209,12 @@ func (a *app) mobileGroupResults(groups []searchGroup) {
 			a.resultCard(item)
 			return
 		}
-		pick := func() { choices = sources; open.Set(true) }
+		pick := func() { choose(sources) }
 		badges := aggregateBadges(sources, item.Year)
+		if hasBuiltin(sources) {
+			badges.card(item.Title, item.Year, item.Poster, 2.0/3, -1, pick)
+			return
+		}
 		aggregate := searchResult{aggregate: true, Title: item.Title, Poster: item.Poster, Year: item.Year, Remarks: badges.source}
 		play := func() {
 			best, ok := a.api.speeds.watchSource(sources, item)
@@ -220,6 +226,12 @@ func (a *app) mobileGroupResults(groups []searchGroup) {
 		}
 		badges.card(item.Title, item.Year, item.Poster, 2.0/3, -1, play, a.holdCard(aggregate, false, pick))
 	})
+}
+
+// Keep the sheet mounted when a slower source adds another batch of cards.
+func (a *app) mobileSourcePicker() func([]searchResult) {
+	open := ui.NewSignal(false)
+	var choices []searchResult
 	mobile.Sheet(open, mobile.SheetOptions{Label: "选择片源", Detents: []float32{.6, .9}}, func() {
 		if len(choices) == 0 {
 			return
@@ -227,15 +239,21 @@ func (a *app) mobileGroupResults(groups []searchGroup) {
 		ui.ScrollView().Style(scrollBodyStyle).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Padding(12), s.Gap(8)).Children(func() {
 				ui.Text(choices[0].Title).Style(titleStyle)
-				a.aiButton(&choices[0], 0)
+				if choices[0].builtin == nil {
+					a.aiButton(&choices[0], 0)
+				}
 				for _, v := range choices {
 					label := searchSource(v)
 					if v.Remarks != "" {
 						label += " · " + v.Remarks
 					}
-					ui.Button(label).Style(touchStyle, s.Width(s.Fill)).OnClick(func() { open.Set(false); a.openWatch(v, true) })
+					ui.Button(label).Style(touchStyle, s.Width(s.Fill)).OnClick(func() { open.Set(false); a.openSearchChoice(v, choices) })
 				}
 			})
 		})
 	})
+	return func(items []searchResult) {
+		choices = items
+		open.Set(len(items) > 0)
+	}
 }
